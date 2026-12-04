@@ -50,8 +50,10 @@ class Hardware {
 public:
     Hardware();
 
+    // NPC, ALUOut, MDR and VEC are not part of the architecture, so the engine does not know them.
+    // They start as 0, or as they were after another instruction if `inner` is given.
     void load(const State& start, const std::vector<u8>& memory, const std::bitset<0x10000>& executable,
-              const std::vector<u16>& storage);
+              const std::vector<u16>& storage, const std::array<u16, REGS>* inner = nullptr);
     // Executes one instruction. Returns false if the CPU is stopped, or never finishes
     // (possible only with a fault injected).
     bool step(std::vector<Cycle>* cycles = nullptr);

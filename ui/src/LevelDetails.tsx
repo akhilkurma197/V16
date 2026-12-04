@@ -5,6 +5,7 @@ import { EquationLine } from "./board/Equation";
 import { levelOf } from "./board/levels";
 import { writeEnable } from "./board/Storage";
 import type { Live } from "./board/useSettling";
+import { Coverage, StuckAt, type Bench } from "./Faults";
 import { bitOf, type Circuit, type GateType, type Model, type Probe } from "./hardware";
 
 const ABOUT: Record<string, string> = {
@@ -49,12 +50,12 @@ function expression(c: Circuit, node: number, parent = ""): string {
   return not ? `¬(${body})` : !parent || parent === sign || (parent === "+" && sign === "·") ? body : `(${body})`;
 }
 
-interface Props { model: Model; probe: Probe | null; live: Live; level: string }
+interface Props { model: Model; probe: Probe | null; live: Live; level: string; bench: Bench }
 
-export function LevelDetails({ model, probe, live, level }: Props) {
+export function LevelDetails({ model, probe, live, level, bench }: Props) {
   const [kind, part, number] = level.split(":");
   const { title, source } = levelOf(model, level);
-  if (kind === "r" || kind === "f") return <Stored {...{ model, probe, title, register: part, bit: kind === "f" ? Number(number) : null }} />;
+  if (kind === "r" || kind === "f") return <Stored {...{ model, probe, title, bench, register: part, bit: kind === "f" ? Number(number) : null }} />;
   const c = model.circuit(part), g = Number(number), v = live.values(part);
   const name = c.groups[g].name;
   const within = (n: number): boolean => n === g || (n > 0 && within(c.groups[n].parent));
@@ -71,8 +72,9 @@ export function LevelDetails({ model, probe, live, level }: Props) {
       {shown.length > 0 && <>
         <h3>{shown.length > 1 ? "Equations" : "Equation"}</h3>
         {shown.map((i) => <EquationLine key={i} c={c} values={v} name={c.nodes[i][4]} text={expression(c, i)} />)}
-        <p className="hint">Bright names are 1. Choose a gate in the drawing for its truth table.</p>
+        <p className="hint">Bright names are 1. Choose a gate in the drawing for its truth table, or to break its wire.</p>
       </>}
+      {g === 0 && <Coverage model={model} part={part} bench={bench} />}
     </div>
   );
 }
@@ -107,7 +109,7 @@ function TruthTable({ circuit, model, c, v, bit }: { circuit: string; model: Mod
   );
 }
 
-function Stored({ model, probe, title, register, bit }: { model: Model; probe: Probe | null; title: string; register: string; bit: number | null }) {
+function Stored({ model, probe, title, register, bit, bench }: { bench: Bench; model: Model; probe: Probe | null; title: string; register: string; bit: number | null }) {
   const index = model.register(register);
   const text = (value: number) => (bit === null ? hex(value) : String(bitOf(value, bit)));
   return (
@@ -124,6 +126,11 @@ function Stored({ model, probe, title, register, bit }: { model: Model; probe: P
           <tr className={writeEnable(probe, register) ? "on" : ""}><th>Write signal</th><td>{writeEnable(probe, register)}</td></tr>
         </tbody></table>
       )}
+      {bit !== null && <>
+        <h3>Break it</h3>
+        <StuckAt bench={bench} part={-1} node={index * 16 + bit} name={`${register} bit ${bit}`} />
+        <p className="hint">A bit that is stuck reads the same whatever was stored in it.</p>
+      </>}
     </div>
   );
 }

@@ -205,6 +205,31 @@ its own registers and memory, so a wrong value spreads as it would on a real boa
 contains no fault code and stays the healthy reference. If the state machine is trapped in a
 loop, the model gives up after 32 states and reports that the instruction never finished.
 
+A broken board is used in three ways:
+
+* **Step and Run.** Each instruction starts from the engine's correct state, so every mistake is
+  seen by itself. The instruction is also executed on a healthy board. Wires and registers that
+  differ in the same clock cycle are red, with both values. Inside a broken part, its gates are
+  settled a second time without the fault, from the same inputs, and the differing wires are red.
+* **Find the first error.** The broken board and the engine run side by side, without corrections,
+  until their architectural states differ. The clock stops at the edge that first stored or sent
+  something wrong. From the start of the program, the broken board then also runs alone for up to
+  10,000 instructions, and its results are compared with the ones the program expects.
+* **Try every fault.** Each wire of one part is held at 0 and then at 1, and the program runs for
+  up to 1,000 instructions with each of those faults. The share that causes a difference is the
+  *fault coverage* of the program for that part. Constants in the netlist are left out.
+
+Coverage does not run the whole CPU for every fault. The inputs of the part are recorded once, in
+a healthy run. An instruction is executed again with the fault only if the fault changes an output
+of the part for one of those inputs, or if the one before it left something different in a register
+that the engine does not have, such as ALUOut. Otherwise both runs are identical, so this
+gives the same answer, and a test compares it with the slow method for every fault of six parts in
+four programs.
+
+For the ALU, the first demonstration program notices 598 of 1,834 faults (33%). `12_self_test.asm`
+uses chosen patterns and notices 1,789 (97.5%). It also checks itself: it combines all its results
+into one number and compares that with the known answer, as a power-on self-test does.
+
 ## Verification
 
 | Check | Coverage |
@@ -222,6 +247,7 @@ loop, the model gives up after 32 states and reports that the instruction never 
 | Flip-flop | 300 random changes of D and clock |
 | Netlist shown on screen | Re-evaluated in Python from the published wiring |
 | Lockstep | All programs with both adders and four cache shapes, every exception, and 400 random machine-code programs that must cover all 34 instructions, invalid opcodes and all vectors |
+| Fault coverage | Every fault of six parts in four programs, against running each one from the start without shortcuts |
 | Trace | A register changes only in a cycle where its write signal is 1 |
 
 Random tests alone would not be evidence that a circuit is correct. That is why everything

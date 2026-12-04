@@ -1,8 +1,10 @@
 // C interface to the hardware model and its circuits, called from v16/hardware.py.
 // Structures are returned as JSON because they are for display, not for the fast path.
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <map>
+#include <thread>
 #include "hardware.hpp"
 
 #if defined(_WIN32)
@@ -68,13 +70,16 @@ API const char* v16_hw_describe(Bench* b) {
 
 // Runs the latest `count` instructions of the engine's history through the hardware model,
 // starting from the engine's state before the first of them, and compares after each one.
+// A few instructions before them are run first, so that registers which the engine does not
+// have (ALUOut, MDR, ...) hold what they really held. Only a broken board makes use of them.
 API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count) {
     count = std::min(count, cpu->history_size());
+    const int total = std::min(count + 16, cpu->history_size());
     std::vector<u8> memory = cpu->memory();
     std::vector<u16> storage = cpu->storage();
     struct Redo { u16 address, value; bool storage; };
-    std::vector<std::vector<Redo>> redo(count);
-    for (int age = 0; age < count; age++) {
+    std::vector<std::vector<Redo>> redo(total);
+    for (int age = 0; age < total; age++) {
         const Record& r = cpu->record(age);
         for (int i = r.undo_count - 1; i >= 0; i--) {
             const u16 a = r.undo[i].address, high = u16(a + 1);
@@ -89,15 +94,17 @@ API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count) {
         }
     }
     b->reply = "[";
-    if (count) b->hw.load(cpu->record(count - 1).before, memory, cpu->executable(), storage);
-    for (int age = count - 1; age >= 0; age--) {
+    for (int age = total - 1; age >= 0; age--) {
+        if (age >= count - 1)
+            b->hw.load(cpu->record(age).before, memory, cpu->executable(), storage, age == total - 1 ? nullptr : &b->hw.regs);
         std::vector<Cycle> cycles;
         const u16 pc = b->hw.regs[X_PC];
-        b->hw.step(&cycles);
+        b->hw.step(age < count ? &cycles : nullptr);
         for (const Redo& w : redo[age]) {
             if (w.storage) { storage[w.address] = w.value; continue; }
             memory[w.address] = u8(w.value); memory[u16(w.address + 1)] = w.value >> 8;
         }
+        if (age >= count) continue;
         if (age) cpu->deliver(b->hw.devices, b->hw.instructions, b->hw.cycles);     // the next state already has them
         if (age && b->hw.status == READY) b->hw.devices.tick(b->hw.cycles);
         const State& after = age ? cpu->record(age - 1).before : cpu->state();
@@ -125,6 +132,109 @@ API u64 v16_hw_lockstep(Bench* b, Cpu* cpu, u64 limit) {
     return limit;
 }
 API const char* v16_hw_difference(Bench* b) { return b->difference.c_str(); }
+
+// Starts the hardware from the engine's current state and lets it execute alone, right or wrong.
+API const char* v16_hw_alone(Bench* b, const Cpu* cpu, u64 limit) {
+    b->hw.load(cpu->state(), cpu->memory(), cpu->executable(), cpu->storage());
+    for (u64 i = 0; i < limit && b->hw.step(); i++) {}
+    const Hardware& h = b->hw;
+    b->reply = "{\"status\":" + std::to_string(int(h.status)) + ",\"hung\":" + (h.hung ? "true" : "false") +
+               ",\"fault\":" + std::to_string(h.fault) + ",\"instructions\":" + std::to_string(h.instructions) +
+               ",\"pc\":" + std::to_string(h.regs[X_PC]) + ",\"r\":" + numbers(std::vector<u16>(h.regs.begin(), h.regs.begin() + 8)) + "}";
+    return b->reply.c_str();
+}
+API int v16_hw_read(const Bench* b, int address) {
+    return address < 0 || address > 0xFFFE || b->hw.memory.empty() ? 0 : b->hw.memory[address] | b->hw.memory[address + 1] << 8;
+}
+
+// Injects every possible single fault of one part in turn, while the program runs from the
+// engine's present state. `noticed` holds two numbers for each node, for stuck at 0 and stuck
+// at 1: the instructions that still agreed, -1 if nothing differed within `limit` instructions,
+// or -2 if the node is a constant.
+//
+// A fault can only matter in an instruction where it changes an output of its part. The healthy
+// run records the inputs of the part in every cycle, and 64 cycles at a time show where that is.
+// Only those instructions are then executed on the broken board and compared with the engine. The
+// board goes on with the next instruction if a register the engine does not have is now different.
+API int v16_hw_coverage(const Bench* b, const Cpu* cpu, int part, int limit, int* noticed) {
+    if (part < 0 || part >= PARTS) return 0;
+    const Circuit& c = *b->hw.part(part).circuit;
+    const int total = int(c.cells.size()) * 2;
+
+    struct Batch { Values inputs; std::vector<u64> outputs; std::vector<int> instruction; };
+    std::vector<Batch> batches;
+    std::vector<std::array<u16, REGS>> before;               // healthy registers before each instruction
+    size_t offset = 0;
+    for (int i = 0; i < part; i++) offset += b->hw.part(i).circuit->in.size() + b->hw.part(i).circuit->out.size();
+    {
+        Hardware hw = b->hw;
+        hw.set_faults({});
+        Cpu engine = *cpu;
+        hw.load(engine.state(), engine.memory(), engine.executable(), engine.storage());
+        std::vector<Cycle> cycles;
+        for (int done = 0; done < limit; done++) {
+            before.push_back(hw.regs);
+            if (!hw.step(&cycles)) break;
+            for (const Cycle& cycle : cycles) {
+                if (batches.empty() || batches.back().instruction.size() == 64) batches.push_back({Values(c.cells.size()), {}, {}});
+                Batch& to = batches.back();
+                const int lane = int(to.instruction.size());
+                for (size_t p = 0; p < c.in.size(); p++)
+                    for (size_t i = 0; i < c.in[p].nodes.size(); i++)
+                        to.inputs[c.in[p].nodes[i]] |= (cycle.ports[offset + p] >> i & 1) << lane;
+                to.instruction.push_back(done);
+            }
+            cycles.clear();
+        }
+        for (Batch& to : batches) {
+            Values v = to.inputs;
+            c.evaluate(v);
+            for (const Port& port : c.out) for (int n : port.nodes) to.outputs.push_back(v[n]);
+        }
+    }
+
+    std::atomic<int> next{0};
+    const auto work = [&] {
+        Hardware hw = b->hw;
+        for (int i; (i = next++) < total;) {
+            const Gate type = c.cells[i / 2].type;
+            noticed[i] = type == Gate::Zero || type == Gate::One ? -2 : -1;
+            if (noticed[i] == -2) continue;
+            hw.set_faults({{part, i / 2, i % 2 != 0}});
+            Cpu engine = *cpu;
+            engine.enable_history(false);
+            int at = 0;                                      // instructions the engine has executed
+            bool running = false;                            // the board is at the same place, with its own inner registers
+            const auto execute = [&](int instruction) {
+                if (!running) {
+                    for (; at < instruction; at++) engine.step();
+                    hw.load(engine.state(), engine.memory(), engine.executable(), engine.storage(), &before[instruction]);
+                }
+                engine.step();
+                hw.step();
+                at++;
+                if (!hw.compare(engine.state(), engine.memory(), engine.storage()).empty()) noticed[i] = instruction;
+                running = at < int(before.size()) && hw.regs != before[at];
+            };
+            for (const Batch& batch : batches) {
+                Values v = batch.inputs;
+                c.evaluate(v, {{i / 2, i % 2 != 0}});
+                u64 changed = 0;
+                size_t o = 0;
+                for (const Port& port : c.out) for (int n : port.nodes) changed |= v[n] ^ batch.outputs[o++];
+                for (size_t lane = 0; lane < batch.instruction.size() && noticed[i] == -1; lane++) {
+                    const int instruction = batch.instruction[lane];
+                    while (running && at < instruction && noticed[i] == -1) execute(at);
+                    if (noticed[i] == -1 && at <= instruction && (running || changed >> lane & 1)) execute(instruction);
+                }
+            }
+        }
+    };
+    std::vector<std::thread> crew(std::max(1u, std::thread::hardware_concurrency()));
+    for (std::thread& t : crew) t = std::thread(work);
+    for (std::thread& t : crew) t.join();
+    return total;
+}
 
 // faults: triples of part, node, value
 API int v16_hw_set_faults(Bench* b, const int* f, int count) {

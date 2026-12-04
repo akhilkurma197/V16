@@ -127,7 +127,15 @@ export function schematic(c: Circuit, group: number): Schematic {
   const used = new Set(c.nodes.flatMap((_, i) => (member.has(i) ? [] : inputsOf(i))));
   for (const port of c.out) for (const n of port.nodes) used.add(n);
   const ends = inside.filter((i) => used.has(i));
-  const w = 150 + last * STEP + GATE.w + 190, h = Math.max(...y.values()) + 70;
+  // An output from an early column needs a free row to reach the right edge.
+  const row = new Map<number, number>();
+  for (const n of [...ends].sort((a, b) => column.get(b)! - column.get(a)!)) {
+    const busy = [...inside.filter((i) => column.get(i)! > column.get(n)!).map((i) => y.get(i)!), ...row.values()];
+    let at = y.get(n)!;
+    if (busy.some((b) => Math.abs(b - at) < GAP * 0.7)) at = Math.max(...y.values(), ...row.values()) + GAP;
+    row.set(n, at);
+  }
+  const w = 150 + last * STEP + GATE.w + 190, h = Math.max(...y.values(), ...row.values()) + 70;
 
   const nets: Net[] = [];
   const lane = new Map<string, number>();
@@ -143,9 +151,12 @@ export function schematic(c: Circuit, group: number): Schematic {
       nets.push({ from: n, points: [[sx, sy], [cx, sy], [cx, ty], [tx, ty]] });
     });
   }
-  for (const n of ends) nets.push({ from: n, points: [[x(n) + GATE.w, y.get(n)!], [w - 120, y.get(n)!]] });
+  for (const n of ends) {
+    const sx = x(n) + GATE.w, from = y.get(n)!, to = row.get(n)!;
+    nets.push({ from: n, points: from === to ? [[sx, from], [w - 120, from]] : [[sx, from], [sx + 10, from], [sx + 10, to], [w - 120, to]] });
+  }
   const at = (n: number): PlacedGate => ({ node: n, x: x(n), y: y.get(n)! });
-  const result = { w, h, gates: inside.map(at), pins: pins.map(at), ends: ends.map((n) => ({ ...at(n), x: w - 120 })), nets };
+  const result = { w, h, gates: inside.map(at), pins: pins.map(at), ends: ends.map((n) => ({ node: n, x: w - 120, y: row.get(n)! })), nets };
   known.set(group, result);
   return result;
 }

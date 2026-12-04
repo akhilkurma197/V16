@@ -329,6 +329,21 @@ main {
 .equation .nought, .board .equation .nought { color: #84908d; fill: #84908d; }
 .equation .op, .board .equation .op { color: #c3ccc8; fill: #c3ccc8; }
 
+/* ---------- a broken board ---------- */
+
+.part.broken .body { stroke: var(--fault); stroke-width: 3; }
+.broken-mark circle { fill: var(--fault); }
+.broken-mark path { stroke: #15191a; stroke-width: 4; stroke-linecap: round; }
+.copper.live.wrong { stroke: var(--fault); }
+.tag.wrong { color: var(--fault); }
+.board .value.wrong, .board .sum.wrong { fill: var(--fault); }
+.net.wrong, .net.on.wrong, .carry.wrong, .carry.on.wrong { stroke: var(--fault); }
+.cell.wrong { stroke: var(--fault); stroke-width: 3; }
+.block.wrong > rect { stroke: var(--fault); }
+.gate.wrong .gate-body, .gate.on.wrong .gate-body { stroke: var(--fault); }
+.board .gate.wrong .gate-value, .board .pin-in.wrong .v, .board .pin-out.wrong .v { fill: var(--fault); }
+.pin-in.wrong circle, .pin-out.wrong circle { fill: var(--fault); stroke: var(--fault); }
+
 /* ---------- instruction strip ---------- */
 
 .bench + .strip, .strip { min-width: 0; }
@@ -368,6 +383,22 @@ section.strip { background: var(--panel); border: 1px solid var(--rule); border-
 .signals .on b { color: var(--control); }
 .signals .on span { color: var(--text); }
 .signals em { font-style: normal; }
+
+.segments { width: 100%; border: 0; margin: 0; padding: 0; }
+.segments > div { display: flex; }
+.segments legend { padding: 0 0 4px; font: 12px var(--mono); color: var(--quiet); }
+.segments label { position: relative; flex: 1; }
+.segments span { display: block; padding: 4px 2px; border: 1px solid var(--rule); margin-left: -1px; text-align: center; font-size: 12px; color: var(--quiet); cursor: pointer; }
+.segments span:hover { color: var(--text); }
+.segments input { position: absolute; opacity: 0; }
+.segments input:checked + span { background: #455052; color: #fff; }
+.segments.broken input:checked + span { background: var(--fault); border-color: var(--fault); color: #15191a; font-weight: 700; }
+.segments input:focus-visible + span { outline: 2px solid var(--address); outline-offset: 1px; }
+.coverage { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 100%; }
+.coverage .wrong { color: var(--fault); }
+.meter { display: block; width: 100%; height: 6px; background: #2b3233; }
+.meter i { display: block; height: 100%; background: var(--good); }
+.missed { font: 12px/1.8 var(--mono); }
 
 /* ---------- memory ---------- */
 

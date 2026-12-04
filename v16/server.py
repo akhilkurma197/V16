@@ -24,6 +24,7 @@ PORT = 8016
 MEMORY_WINDOW = 128      # words
 LOG_LENGTH = 24
 LOCKSTEP_LIMIT = 100_000   # instructions, about seven seconds
+ALONE_LIMIT = 10_000      # instructions a broken board may run by itself
 SECOND = 2_400_000         # clock cycles
 
 app = FastAPI(title="V16")
@@ -36,12 +37,29 @@ class Session:
 
     def __init__(self):
         self.machine = Machine()
-        self.hardware = Hardware()
+        self.hardware = Hardware()                           # the board on screen, with its faults
+        self.healthy = Hardware()
+        self.faults: list[tuple[int, int, bool]] = []
         self.lock = threading.Lock()
         self.saved: deque[Machine] = deque(maxlen=90)        # the machine once a second, to go back in time
         self.computer = False                                # the monitor was started, not a single program
         self.images = dict(disk.original_images())           # programs we can recognise in memory
         self.sources = {"MONITOR": disk.monitor_source(), **disk.app_sources()}
+
+    def board(self) -> Hardware:
+        """Another board with the same faults, free to run away from the one on screen."""
+        twin = Hardware()
+        twin.set_faults(self.faults)
+        return twin
+
+    def replay(self, back: int) -> dict | None:
+        """An instruction as the board on screen executes it, and as a healthy one does if they may differ."""
+        steps = self.hardware.replay(self.machine, back)
+        if len(steps) < back:
+            return None
+        if self.faults:
+            steps[0]["healthy"] = self.healthy.replay(self.machine, back)[0]["cycles"]
+        return steps[0]
 
     def boot(self, new_disk: bool = False) -> None:
         now = time.localtime()
@@ -133,6 +151,11 @@ class Frame(BaseModel):
     trace: bool = False
 
 
+class Faults(View):
+    """Wires held at 0 or 1: (part, node, value). Part -1 is a register bit, node = register * 16 + bit."""
+    faults: list[tuple[int, int, bool]] = Field(max_length=8)
+
+
 class Boot(View):
     new_disk: bool = False
 
@@ -147,6 +170,14 @@ class Install(Source):
 
 class Check(Source):
     here: bool = False       # from the present state of this session's machine, not from the start of the source
+
+
+class Diagnose(View, Check):
+    pass
+
+
+class Coverage(Check):
+    part: int
 
 
 class Run(View):
@@ -197,7 +228,6 @@ def look(session: Session) -> dict:
 def snapshot(session: Session, view: View, **extra) -> dict:
     machine = session.machine
     state = machine.state()
-    steps = session.hardware.replay(machine, 1) if view.trace else []
     memory = min(view.memory & 0xFFF0, isa.MEMORY_SIZE - 2 * MEMORY_WINDOW)
     stack = max(0, state["sp"])
     return {
@@ -207,7 +237,8 @@ def snapshot(session: Session, view: View, **extra) -> dict:
         "stack": machine.read(stack, max(0, min(64, (isa.STACK_TOP - stack) // 2))),
         "cache": {"shape": machine.cache, "lines": machine.cache_lines()},
         "checks": machine.check_expectations() if state["status"] == "halted" else [],
-        "hardware": steps[0] if steps else None,
+        "hardware": session.replay(1) if view.trace else None,
+        "faults": session.faults,
         "computer": look(session),
         **extra,
     }
@@ -275,10 +306,10 @@ def back(body: View, session: Current) -> dict:
 def past(body: Past, session: Current) -> dict:
     """Execute an earlier instruction again in the hardware model, from the state saved before it."""
     with session.lock:
-        steps = session.hardware.replay(session.machine, body.back)
-    if len(steps) < body.back:
+        step = session.replay(body.back)
+    if step is None:
         raise HTTPException(422, "That instruction is no longer saved")
-    return steps[0]
+    return step
 
 
 @app.post("/api/run")
@@ -413,19 +444,77 @@ def install(body: Install, session: Current) -> dict:
     return {"name": file.name, "slot": slot, "words": len(words), "code": code}
 
 
+def start(body: Check, session: Session) -> Machine:
+    """A machine about to run the given program, or a copy of this session's machine as it is now."""
+    if body.here:
+        return session.machine.copy()
+    program = assemble(body.source)
+    if not program.ok:
+        raise HTTPException(422, "The program has errors")
+    machine = Machine(history=False, cache=session.machine.cache)
+    machine.load(program)
+    return machine
+
+
+@app.post("/api/faults")
+def faults(body: Faults, session: Current) -> dict:
+    """Break the board on screen, or repair it with an empty list. The engine is never touched."""
+    with session.lock:
+        try:
+            session.hardware.set_faults(body.faults)
+        except ValueError as error:
+            raise HTTPException(422, str(error).capitalize()) from None
+        session.faults = body.faults
+        return snapshot(session, body)
+
+
+@app.post("/api/diagnose")
+def diagnose(body: Diagnose, session: Current) -> dict:
+    """Find the first instruction the board gets wrong, put it on screen, and see how the board ends up."""
+    with session.lock:
+        first = start(body, session)
+        agreed, difference = session.board().lockstep(first.copy(), LOCKSTEP_LIMIT)
+        if not difference:
+            return {"agreed": agreed, "difference": "", "alone": None, "snapshot": None}
+        board = session.board()
+        alone = board.alone(first, ALONE_LIMIT)
+        alone["instructions"] -= first.state()["instructions"]
+        alone["checks"] = [] if body.here or alone["status"] != "halted" else [
+            {"name": f"[0x{e['target']:04X}]" if isinstance(e["target"], int) else e["target"], "expected": e["value"],
+             "actual": actual, "ok": actual == e["value"]}
+            for e in first.program.meta["expect"]
+            for actual in [board.read(e["target"]) if isinstance(e["target"], int) else alone["r"][int(e["target"][1])]]]
+        # Up to here both machines agreed, so the engine's state is also the board's.
+        marks = session.machine.breakpoints
+        session.machine.set_breakpoints(set())
+        if not body.here:
+            session.machine.load(first.program)
+            session.computer = False
+            session.saved.clear()
+        session.machine.run(agreed + 1)
+        session.machine.set_breakpoints(marks)
+        return {"agreed": agreed, "difference": difference, "alone": alone, "snapshot": snapshot(session, body)}
+
+
+@app.post("/api/coverage")
+def coverage(body: Coverage, session: Current) -> dict:
+    """Which broken wires of a part would this program notice?"""
+    with session.lock:
+        machine = start(body, session)
+        if not 0 <= body.part < len(session.hardware.describe()["parts"]):
+            raise HTTPException(422, "There is no such part")
+    found = Hardware().coverage(machine, body.part)
+    tried = [n for pair in found for n in pair if n != -2]
+    return {"tried": len(tried), "noticed": sum(n >= 0 for n in tried),
+            "missed": [[node, value] for node, pair in enumerate(found) for value in (0, 1) if pair[value] == -1]}
+
+
 @app.post("/api/lockstep")
 def lockstep(body: Check, session: Current) -> dict:
     """Run a program in the engine and the hardware model, comparing after each instruction."""
-    if body.here:
-        with session.lock:
-            machine = session.machine.copy()
-    else:
-        program = assemble(body.source)
-        if not program.ok:
-            raise HTTPException(422, "The program has errors")
-        machine = Machine(history=False)
-        machine.load(program)
-    agreed, difference = Hardware().lockstep(machine, LOCKSTEP_LIMIT)
+    with session.lock:
+        machine, board = start(body, session), session.board()
+    agreed, difference = board.lockstep(machine, LOCKSTEP_LIMIT)
     return {"agreed": agreed, "difference": difference, "finished": machine.state()["status"] != "ready"}
 
 

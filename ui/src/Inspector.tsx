@@ -6,6 +6,8 @@ import { writeEnable } from "./board/Storage";
 import type { Live } from "./board/useSettling";
 import { LevelDetails } from "./LevelDetails";
 import { Address } from "./computer/Devices";
+import { Coverage, StuckAt, type Bench } from "./Faults";
+import { wireName } from "./board/faults";
 import { SIGNALS, deviceOf, signalText, type GateType, type Model, type Probe } from "./hardware";
 
 /** Definition of each gate: its output for inputs 00, 01, 10 and 11, or 0 and 1. */
@@ -15,12 +17,12 @@ const TRUTH: Partial<Record<GateType, string>> = {
 const OPERATOR: Partial<Record<GateType, string>> = { AND: "·", OR: "+", XOR: "⊕", NAND: "·", NOR: "+", XNOR: "⊕" };
 const PORT: Record<string, string> = { Zero: "0", One: "1", Count: "shift count", Vector: "VEC × 2", Fetch: "fetch address" };
 
-interface Props { path: string[]; model: Model; probe: Probe | null; live: Live; selection: Selection | null; select: (s: Selection) => void }
+interface Props { path: string[]; model: Model; probe: Probe | null; live: Live; selection: Selection | null; select: (s: Selection) => void; bench: Bench }
 
-export function Inspector({ path, model, probe, live, selection, select }: Props) {
-  if (selection?.kind === "gate") return <GateDetails {...{ model, live, selection }} />;
-  if (selection?.kind === "signal") return <SignalDetails {...{ model, probe, live, select }} name={selection.name} />;
-  if (path.length > 2) return <LevelDetails {...{ model, probe, live }} level={path.at(-1)!} />;
+export function Inspector({ path, model, probe, live, selection, select, bench }: Props) {
+  if (selection?.kind === "gate") return <GateDetails {...{ model, live, selection, bench }} />;
+  if (selection?.kind === "signal") return <SignalDetails {...{ model, probe, live, select, bench }} name={selection.name} />;
+  if (path.length > 2) return <LevelDetails {...{ model, probe, live, bench }} level={path.at(-1)!} />;
   if (!selection) {
     return (
       <div className="inspector">
@@ -72,6 +74,7 @@ export function Inspector({ path, model, probe, live, selection, select }: Props
       )}
       {signals.length > 0 && <><h3>Controlled by</h3><SignalList model={model} probe={probe} select={select} names={signals} /></>}
       {c.id === "control" && <><h3>Signals that are on</h3>{probe && <SignalList model={model} probe={probe} select={select} names={SIGNALS.filter((s) => probe.sig(s.name)).map((s) => s.name)} />}</>}
+      {c.part && c.kind !== "bank" && <Coverage model={model} part={c.part} bench={bench} />}
     </div>
   );
 }
@@ -113,10 +116,10 @@ function SignalList({ model, probe, names, select }: { model: Model; probe: Prob
   );
 }
 
-function SignalDetails({ model, probe, live, name, select }: Omit<Props, "selection" | "path"> & { name: string }) {
+function SignalDetails({ model, probe, live, name, select, bench }: Omit<Props, "selection" | "path"> & { name: string }) {
   const info = SIGNALS.find((s) => s.name === name)!;
   const c = model.circuit(info.part), v = live.values(info.part);
-  const equations = c.out.find((o) => o.name === name)!.equations;
+  const port = c.out.find((o) => o.name === name)!, equations = port.equations;
   const target = COMPONENT.get(info.target)!;
   return (
     <div className="inspector">
@@ -131,14 +134,17 @@ function SignalDetails({ model, probe, live, name, select }: Omit<Props, "select
       {equations.map((e, i) => <EquationLine key={i} c={c} values={v} name={equations.length > 1 ? `${name}${i}` : name} text={e} />)}
       {[...new Map(equations.flatMap((e) => definitions(c, e)))].map(([n, text]) => <EquationLine key={n} c={c} values={v} name={n} text={text} />)}
       <p className="hint">Bright names are 1. · is AND, + is OR, ⊕ is XOR, ¬ is NOT.</p>
+      <h3>Break it</h3>
+      {port.nodes.map((node, i) => <StuckAt key={node} bench={bench} part={model.partIndex.get(info.part)!} node={node} name={port.nodes.length > 1 ? `${name}${i}` : name} />)}
     </div>
   );
 }
 
-function GateDetails({ model, live, selection }: { model: Model; live: Live; selection: { part: string; node: number } }) {
+function GateDetails({ model, live, selection, bench }: { model: Model; live: Live; selection: { part: string; node: number }; bench: Bench }) {
   const c = model.circuit(selection.part);
   const [type, a, b, , label, depth] = c.nodes[selection.node];
   const v = live.values(selection.part);
+  const index = model.partIndex.get(selection.part)!, stuck = bench.faults.find((f) => f[0] === index && f[1] === selection.node);
   const name = (n: number) => c.nodes[n][4] || `${c.nodes[n][0]} gate ${n}`;
   const table = TRUTH[type] ?? "", two = table.length === 4;
   const row = v ? (two ? v[a] * 2 + v[b] : v[a]) : -1;
@@ -155,6 +161,10 @@ function GateDetails({ model, live, selection }: { model: Model; live: Live; sel
       </table>
       <p className="hint">The bright row is what this gate sees now.</p>
       <p>Up to {depth} {depth === 1 ? "gate" : "gates"} from an input of this part, so it can take that many gate delays to settle.</p>
+      <h3>Break it</h3>
+      <StuckAt bench={bench} part={index} node={selection.node} name={`Wire ${wireName(model, index, selection.node)}`} />
+      <p className="hint">{stuck ? `The gate still works, but its output wire is held at ${stuck[2] ? 1 : 0}. Red wires differ from those of a healthy part with the same inputs.`
+        : "A wire that touches the supply or ground keeps one value, whatever its gate does. The engine is not affected, so a mistake shows as a difference."}</p>
     </div>
   );
 }

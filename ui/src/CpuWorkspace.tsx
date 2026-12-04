@@ -6,6 +6,8 @@ import { COMPONENT } from "./board/layout";
 import type { Selection } from "./board/Level";
 import { levelOf } from "./board/levels";
 import { useSettling, type Live } from "./board/useSettling";
+import { pathTo } from "./board/faults";
+import { FaultBar, type Bench } from "./Faults";
 import { Probe, SIGNALS, type Model } from "./hardware";
 import { Inspector } from "./Inspector";
 import { MemoryPanel } from "./MemoryPanel";
@@ -39,7 +41,7 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle, 
   const cycle = moment?.step.cycles[moment.index];
   const probe = useMemo(() => (cycle ? new Probe(model, cycle, moment!.edge) : null), [model, cycle, moment?.edge]);
   const interrupted = moment ? new Probe(model, moment.step.cycles[0], false).out("interrupt", "Take") === 1 : false;
-  const live = useSettling(model, moment, partsIn(path, selection), path.length > 1);
+  const live = useSettling(model, moment, partsIn(path, selection), path.length > 1, snap.faults);
 
   const open = (next: string[]) => {
     setPath(next);
@@ -47,6 +49,18 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle, 
     setSide("Inspect");
   };
   const select = (s: Selection | null) => { setSelection(s); if (s) setSide("Inspect"); };
+  const bench: Bench = {
+    faults: snap.faults, source, valid,
+    stick: (part, node, value) => {
+      const others = snap.faults.filter((f) => f[0] !== part || f[1] !== node);
+      void machine.setFaults(value === null ? others : [...others, [part, node, value]]);
+    },
+    enter: (part, node) => {
+      setPath(pathTo(model, part, node));
+      setSelection(part < 0 ? null : { kind: "gate", part: model.structure.parts[part].name, node });
+      setSide("Inspect");
+    },
+  };
   const shown = useRef(visible);
   shown.current = visible;
   const out = useRef(() => {});
@@ -67,7 +81,7 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle, 
   const text = moment && !moment.whole && probe ? narrate(probe) : "";
   const said = machine.message?.text || text || idle;
   const tone = machine.message?.tone ?? "";
-  const checks = status === "halted" && !machine.clocking ? snap.checks : [];
+  const checks = machine.message?.checks ?? (status === "halted" && !machine.clocking ? snap.checks : []);
 
   return (
     <>
@@ -82,9 +96,9 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle, 
             ))}
           </nav>
           <span className={`source s${label[0]}`} title={SOURCES[label[0]]}>{label}</span>
-          <Lockstep machine={machine} source={source} valid={valid} />
+          {snap.faults.length ? <FaultBar model={model} machine={machine} bench={bench} /> : <Lockstep machine={machine} source={source} valid={valid} />}
         </div>
-        <Board model={model} state={snap.state} moment={moment} live={live} path={path} open={open} selection={selection} select={select} />
+        <Board model={model} state={snap.state} moment={moment} live={live} faults={snap.faults} path={path} open={open} selection={selection} select={select} />
         {deep && <GateClock live={live} kind={path.at(-1)![0]} />}
       </section>
 
@@ -123,7 +137,7 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle, 
           {(["Inspect", "Memory", "Display"] as const).map((name) => <button key={name} role="tab" aria-selected={side === name} onClick={() => setSide(name)}>{name}</button>)}
         </header>
         {side === "Inspect"
-          ? <div className="scroll" role="tabpanel"><Inspector path={path} model={model} probe={probe} live={live} selection={selection} select={select} /></div>
+          ? <div className="scroll" role="tabpanel"><Inspector path={path} model={model} probe={probe} live={live} selection={selection} select={select} bench={bench} /></div>
           : side === "Memory" ? <MemoryPanel snap={snap} look={machine.look} />
           : <Display machine={machine} />}
       </aside>

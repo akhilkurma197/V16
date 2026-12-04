@@ -1,5 +1,5 @@
 // Types and calls for the local server (v16/server.py).
-import type { HardwareStep, Settling, Structure } from "./hardware";
+import type { Fault, HardwareStep, Settling, Structure } from "./hardware";
 
 export type EventKind =
   | "fetch" | "decode" | "reg_read" | "immediate" | "alu" | "flags" | "mem_read"
@@ -63,6 +63,7 @@ export interface Snapshot {
   cache: { shape: [number, number, number]; lines: CacheLine[] };
   checks: Check[];
   hardware: HardwareStep | null;
+  faults: Fault[];
   computer: Look;
   moved?: boolean;
   stop?: Stop;
@@ -85,6 +86,13 @@ export interface Sample { name: string; title: string; about: string; source: st
 export interface Comparison {
   instructions: number; stop: string; hits: number; misses: number;
   designs: { name: string; cycles: number; cpi: number }[];
+}
+
+/** How a broken board first goes wrong, and how it ends when nobody corrects it. */
+export interface Diagnosis {
+  agreed: number; difference: string;
+  alone: { status: "ready" | "halted" | "fault" | "never finishes an instruction"; instructions: number; pc: number; r: number[]; checks: Check[] } | null;
+  snapshot: Snapshot | null;
 }
 
 const session = crypto.randomUUID();
@@ -126,6 +134,10 @@ export const api = {
   settle: (target: { part: number } | { circuit: string }, sets: number[][]) => call<Settling>("settle", { ...target, sets }),
   /** Checks a program from its start, or the machine from where it is now. */
   lockstep: (source: string, here: boolean) => call<{ agreed: number; difference: string; finished: boolean }>("lockstep", { source, here }),
+  faults: (memory: number, faults: Fault[]) => call<Snapshot>("faults", { memory, faults, trace: true }),
+  diagnose: (memory: number, source: string, here: boolean) => call<Diagnosis>("diagnose", { memory, source, here, trace: true }),
+  coverage: (source: string, here: boolean, part: number) =>
+    call<{ tried: number; noticed: number; missed: [number, number][] }>("coverage", { source, here, part }),
   boot: (memory: number, new_disk: boolean) => call<Snapshot>("boot", { memory, new_disk, trace: true }),
   frame: (cycles: number, keys: [boolean, number][], resume: boolean, watch: Unit[]) =>
     call<Frame>("frame", { cycles, keys, resume, watch }),

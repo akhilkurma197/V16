@@ -4,7 +4,7 @@ import ctypes as C
 import json
 from functools import lru_cache
 
-from .engine import Machine, lib
+from .engine import STATUS, Machine, lib
 
 u16, u64 = C.c_uint16, C.c_uint64
 _bench, _text, _ints, _words = C.c_void_p, C.c_char_p, C.POINTER(C.c_int), C.POINTER(u64)
@@ -12,6 +12,8 @@ for _name, (_result, _arguments) in {
     "hw_create": (_bench, []), "hw_destroy": (None, [_bench]), "hw_describe": (_text, [_bench]),
     "hw_replay": (_text, [_bench, C.c_void_p, C.c_int]),
     "hw_lockstep": (u64, [_bench, C.c_void_p, u64]), "hw_difference": (_text, [_bench]),
+    "hw_alone": (_text, [_bench, C.c_void_p, u64]), "hw_read": (C.c_int, [_bench, C.c_int]),
+    "hw_coverage": (C.c_int, [_bench, C.c_void_p, C.c_int, C.c_int, _ints]),
     "hw_set_faults": (C.c_int, [_bench, _ints, C.c_int]),
     "hw_install_adder": (None, [_bench, C.c_int]),
     "hw_settle": (_text, [_bench, C.c_int, _words, C.c_int]),
@@ -95,6 +97,26 @@ class Hardware:
         """Run hardware and engine side by side: (instructions that agreed, first difference)."""
         agreed = lib.v16_hw_lockstep(self._bench, machine._cpu, limit)
         return agreed, lib.v16_hw_difference(self._bench).decode()
+
+    def alone(self, machine: Machine, limit: int) -> dict:
+        """Let the hardware execute by itself from the engine's present state, right or wrong."""
+        end = json.loads(lib.v16_hw_alone(self._bench, machine._cpu, limit))
+        status = "never finishes an instruction" if end.pop("hung") else STATUS[end["status"]]
+        return end | {"status": status}
+
+    def read(self, address: int) -> int:
+        return lib.v16_hw_read(self._bench, address)
+
+    def coverage(self, machine: Machine, part: int, limit: int = 1000) -> list[tuple[int, int]]:
+        """Try every single stuck wire of a part with the program that `machine` is about to run.
+
+        For each node: how many instructions agreed before a fault at 0 and at 1 was noticed,
+        -1 if it was not noticed within `limit` instructions, -2 for a constant.
+        """
+        nodes = len(circuit(self.describe()["parts"][part]["circuit"])["nodes"])
+        found = (C.c_int * (nodes * 2))()
+        lib.v16_hw_coverage(self._bench, machine._cpu, part, limit, found)
+        return [(found[2 * i], found[2 * i + 1]) for i in range(nodes)]
 
     def set_faults(self, faults: list[tuple[int, int, bool]]) -> None:
         """Each fault is (part, node, value); part -1 is a register bit, node = register * 16 + bit."""

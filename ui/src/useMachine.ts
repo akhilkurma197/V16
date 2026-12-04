@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type Frame, type Snapshot, type Stop, type Unit } from "./api";
+import { api, type Check, type Frame, type Snapshot, type Stop, type Unit } from "./api";
 import { frames } from "./computer/display";
-import type { HardwareStep } from "./hardware";
+import type { Fault, HardwareStep } from "./hardware";
 
 export type Speed = "slow" | "normal" | "quick" | "real" | "turbo";
 /** Stands for the monitor and its disk where the source of a program is expected. */
@@ -13,7 +13,7 @@ const CYCLE_MS: Partial<Record<Speed, number>> = { slow: 1900, normal: 650 };
 const QUICK_MS = 110;
 const TURBO_BATCH = 50_000;
 
-export interface Message { tone: "info" | "good" | "bad"; text: string }
+export interface Message { tone: "info" | "good" | "bad"; text: string; checks?: Check[] }
 
 /** The clock cycle on show: while signals settle, or after the edge that stored them. */
 export interface Moment {
@@ -107,6 +107,13 @@ export function useMachine(source: string, breakpoints: number[]) {
       const help = fault < 16 ? ` No handler is installed for vector ${fault}.` : "";
       setMessage({ tone: "bad", text: `CPU fault at ${pc.toString(16).toUpperCase().padStart(4, "0")}: ${fault_name}.${help}` });
     }
+  }, []);
+
+  /** Says what a broken board just did wrong. */
+  const mistake = useCallback((next: Snapshot) => {
+    const step = next.hardware;
+    if (next.faults.length && step?.difference)
+      setMessage({ tone: "bad", text: `The broken board got this instruction wrong. ${step.difference}. The next instruction starts from the correct state again.` });
   }, []);
 
   /** Plays the rest of an instruction, clock cycle by clock cycle. */
@@ -210,7 +217,8 @@ export function useMachine(source: string, breakpoints: number[]) {
     }
     await play(next);
     announce(next);
-  }), [announce, enqueue, ensureLoaded, play, settle, verify]);
+    mistake(next);
+  }), [announce, enqueue, ensureLoaded, mistake, play, settle, verify]);
 
   /** One clock edge, then the signals of the following cycle. */
   const clock = useCallback(() => enqueue(async () => {
@@ -232,11 +240,12 @@ export function useMachine(source: string, breakpoints: number[]) {
       const next = n.pending;
       settle(next);
       announce(next);
+      mistake(next);
       return;
     }
     await sleep(420);
     look({ step: m.step, index: m.index + 1, edge: false, ms: travel });
-  }), [announce, enqueue, ensureLoaded, look, settle, verify]);
+  }), [announce, enqueue, ensureLoaded, look, mistake, settle, verify]);
 
   const back = useCallback(() => enqueue(async () => {
     const next = await api.back(now.current.memoryBase);
@@ -304,6 +313,7 @@ export function useMachine(source: string, breakpoints: number[]) {
         if (next.stop !== "breakpoint" || turbo) verify(next);
         if (turbo || next.stop === "breakpoint") settle(next);
         else await play(next);
+        if (!turbo && next.faults.length && next.hardware?.difference) { mistake(next); break; }
         if (next.stop !== "limit") {
           if (next.stop === "breakpoint") setMessage({ tone: "info", text: "Stopped at a breakpoint." });
           else announce(next);
@@ -314,7 +324,7 @@ export function useMachine(source: string, breakpoints: number[]) {
       now.current.running = false;
       setRunning(false);
     });
-  }, [announce, enqueue, ensureLoaded, live, look, play, settle, takeKeys, verify]);
+  }, [announce, enqueue, ensureLoaded, live, look, mistake, play, settle, takeKeys, verify]);
 
   /** Switches the computer on, or off and on again. */
   const boot = useCallback(async (newDisk = false) => {
@@ -357,6 +367,55 @@ export function useMachine(source: string, breakpoints: number[]) {
     if (!now.current.running) run();
   }, [run]);
 
+  /** Breaks or repairs wires of the board. The instruction and the clock cycle on show stay where they are. */
+  const setFaults = useCallback(async (faults: Fault[]) => {
+    const going = now.current.running;
+    pause();
+    await enqueue(async () => {
+      const n = now.current, seen = n.moment, next = await api.faults(n.memoryBase, faults);
+      setMessage(null);
+      setChecked({ count: 0, difference: "" });
+      verify(next);
+      settle(next);
+      if (!seen || seen.whole) return;
+      const step = seen.past ? await api.past(next.state.instructions - seen.past + 1) : next.hardware;
+      if (step) look({ ...seen, step, index: Math.min(seen.index, step.cycles.length - 1), ms: 0 });
+    });
+    if (going) run();
+  }, [enqueue, look, pause, run, settle, verify]);
+
+  /** Runs the broken board beside the engine, and puts the first instruction it gets wrong on show. */
+  const diagnose = useCallback((source: string, here: boolean) => {
+    pause();
+    return enqueue(async () => {
+      const n = now.current;
+      if (n.pending) settle(n.pending);
+      const d = await api.diagnose(n.memoryBase, source, here);
+      if (!d.snapshot || !d.alone) {
+        const count = `${d.agreed.toLocaleString()} ${d.agreed === 1 ? "instruction agrees" : "instructions agree"}`;
+        setMessage({ tone: "info", text: `This fault changes nothing here: ${count}. ${here ? "Use the computer some more, then try again." : "Another program may notice it, such as ALU self-test."}` });
+        return;
+      }
+      if (!here) { n.loaded = source; setLoaded(source); }
+      setChecked({ count: 0, difference: "" });
+      verify(d.snapshot);
+      settle(d.snapshot);
+      // Stop the clock at the edge that first stored something wrong.
+      const step = d.snapshot.hardware, healthy = step?.healthy;
+      const at = step && healthy ? step.cycles.findIndex((c, i) => {
+        const h = healthy[i];
+        return !h || c.after.some((v, r) => v !== h.after[r]) || c.access !== h.access || (c.access === 2 && (c.address !== h.address || c.data !== h.data));
+      }) : -1;
+      if (step && at >= 0) look({ step, index: at, edge: true, ms: 0 });
+      const { alone } = d, wrong = alone.checks.some((c) => !c.ok), many = alone.instructions.toLocaleString();
+      const end = alone.status === "halted" ? `it halts after ${many} instructions${!alone.checks.length ? "" : wrong ? " with a wrong result" : " and still gives the right results"}`
+        : alone.status === "fault" ? `it stops with a CPU fault after ${many} instructions`
+        : alone.status === "ready" ? `it was still running after ${many} instructions`
+        : `it gets stuck in instruction ${(alone.instructions + 1).toLocaleString()} and never finishes it`;
+      setMessage({ tone: "bad", checks: alone.checks, text: `First error: instruction ${(d.agreed + 1).toLocaleString()}${here ? " from there" : ""}, ${d.snapshot.log[0]?.text ?? "a device interrupt"}. ${d.difference}. Left alone, ${end}.` });
+    });
+  }, [enqueue, look, pause, settle, verify]);
+
   const configureCache = useCallback((lines: number, ways: number, lineBytes: number) => enqueue(async () => {
     settle(await api.cache(now.current.memoryBase, lines, ways, lineBytes));
     setMessage({ tone: "info", text: "Cache changed. The program restarted so the counts are fair." });
@@ -392,7 +451,7 @@ export function useMachine(source: string, breakpoints: number[]) {
   return {
     snap, moment, loaded, running, online, speed, message, checked, clocking, caught,
     key, type, boot, rewind, catchDevice,
-    setSpeed, setMessage, load, step, clock, back, reset, run, pause, inspect, recall, configureCache, look: lookAtMemory,
+    setSpeed, setMessage, load, step, clock, back, reset, run, pause, inspect, recall, setFaults, diagnose, configureCache, look: lookAtMemory,
   };
 }
 

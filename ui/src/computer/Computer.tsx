@@ -1,6 +1,6 @@
 // V16 Computer: the same machine as CPU Lab, seen from the chair in front of it.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, hex, type ComputerFile, type DiskFile, type Unit } from "../api";
+import { api, hex, type Assembly, type ComputerFile, type DiskFile, type Unit } from "../api";
 import { COMPUTER, type MachineControls } from "../useMachine";
 import { Devices } from "./Devices";
 import { frames } from "./display";
@@ -11,12 +11,12 @@ import { useSound } from "./sound";
 
 interface Props {
   machine: MachineControls; visible: boolean; sound: boolean;
-  files: ComputerFile[];
+  files: ComputerFile[]; own: Assembly | null;     // the monitor and its disk, or the program from CPU Lab
   title: string;                                  // what is loaded when it is not the monitor
   switchOn: () => void; examine: () => void; stopAt: (unit: Unit) => void;
 }
 
-export function Computer({ machine, visible, sound, files, title, switchOn, examine, stopAt }: Props) {
+export function Computer({ machine, visible, sound, files, own, title, switchOn, examine, stopAt }: Props) {
   const { snap, loaded, running, speed, message } = machine;
   const on = loaded !== null, booted = loaded === COMPUTER;
   const [held, setHeld] = useState<ReadonlySet<number>>(new Set());
@@ -35,9 +35,9 @@ export function Computer({ machine, visible, sound, files, title, switchOn, exam
 
   const program = snap?.computer.program ?? "";
   const source = useCallback((pc: number) => {
-    const file = files.find((f) => f.name === (pc >= 0x4000 ? program : "MONITOR"));
-    return file?.assembly.rows.find((r) => r.address === pc && r.kind === "code")?.source ?? "";
-  }, [files, program]);
+    const code = booted ? files.find((f) => f.name === (pc >= 0x4000 ? program : "MONITOR"))?.assembly : own;
+    return code?.rows.find((r) => r.address === pc && r.kind === "code")?.source ?? "";
+  }, [booted, files, own, program]);
 
   const pc = snap?.state.pc ?? 0, status = snap?.state.status;
   const name = booted ? (program === "MONITOR" ? "Monitor" : program) : title;
@@ -70,7 +70,7 @@ export function Computer({ machine, visible, sound, files, title, switchOn, exam
             <>
               <p><b>{name}</b> {state}<Rate running={running} /></p>
               <p className="next">
-                {running ? "Last seen at" : "Next instruction"} <code className="address">{hex(pc)}</code> <code>{source(pc) || (booted ? "" : snap?.log[0]?.text)}</code>
+                {running ? "Last seen at" : "Next instruction"} <code className="address">{hex(pc)}</code> <code>{source(pc)}</code>
                 <button onClick={examine}>{running ? "Pause and open in CPU Lab" : "Open in CPU Lab"}</button>
               </p>
               {message && <p className="said">{message.text}</p>}

@@ -52,7 +52,8 @@ Hardware::Hardware() : memory(0x10000), storage(DISK_WORDS) {
 }
 
 void Hardware::load(const State& s, const std::vector<u8>& mem, const std::bitset<0x10000>& executable,
-                    const std::vector<u16>& disk) {
+                    const std::vector<u16>& disk, const std::array<u16, REGS>* inner) {
+    const std::array<u16, REGS> kept = inner ? *inner : std::array<u16, REGS>{};      // `inner` may be our own registers
     memory = mem;
     storage = disk;
     storage_written_ = false;
@@ -62,6 +63,7 @@ void Hardware::load(const State& s, const std::vector<u8>& mem, const std::bitse
     regs = {};
     std::copy(s.r, s.r + 8, regs.begin());
     regs[X_PC] = regs[X_NPC] = s.pc;
+    if (inner) for (Reg r : {X_NPC, X_AO, X_MDR, X_VEC}) regs[r] = kept[r];
     regs[X_SP] = s.sp;
     regs[X_FLAGS] = s.flags;
     regs[X_IR] = s.ir;

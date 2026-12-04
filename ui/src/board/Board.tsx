@@ -1,15 +1,16 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { bits, hex, type CpuState } from "../api";
-import { CHIPS, Probe, SIGNALS, bitOf, deviceOf, signalText, type Model } from "../hardware";
+import { CHIPS, Probe, SIGNALS, bitOf, deviceOf, signalText, type Fault, type Model } from "../hardware";
 import type { Moment } from "../useMachine";
 import { BOARD, COMPONENTS, WIRES, settleOrder, trace, usage, type Component, type Rect, type Wire } from "./layout";
-import { LevelView, type LevelContext, type Selection } from "./Level";
+import { componentOf, healthyCycle, wrongRegister } from "./faults";
+import { Broken, LevelView, type LevelContext, type Selection } from "./Level";
 import { fit, firstLevel, levelOf, windowOf } from "./levels";
 import { writeEnable } from "./Storage";
 import type { Live } from "./useSettling";
 
 interface Props {
-  model: Model; state: CpuState; moment: Moment | null; live: Live;
+  model: Model; state: CpuState; moment: Moment | null; live: Live; faults: Fault[];
   path: string[];                               // component, then the levels entered
   open: (path: string[]) => void;
   selection: Selection | null;
@@ -112,24 +113,29 @@ function useCamera(target: Rect, depth: number) {
   return { svg, handlers, refit: () => fly(goal()) };
 }
 
-export function Board({ model, state, moment, live, path, open, selection, select }: Props) {
+export function Board({ model, state, moment, live, faults, path, open, selection, select }: Props) {
   const target = useMemo(() => placeOf(model, path), [model, path]);
   const camera = useCamera(target, path.length);
   const cycle = moment?.step.cycles[moment.index];
   const probe = useMemo(() => (cycle ? new Probe(model, cycle, moment!.edge) : null), [model, cycle, moment?.edge]);
-  const ctx: LevelContext = { model, probe, live, path, open, selection, select };
+  const healthy = useMemo(() => {
+    const twin = moment && healthyCycle(model, moment.step, moment.index);
+    return twin && new Probe(model, twin, moment.edge);
+  }, [model, moment]);
+  const broken = new Set(faults.map(([part, node]) => componentOf(model, part, node)));
+  const ctx: LevelContext = { model, probe, live, path, open, selection, select, faults, healthy };
   const inside = path.length > 1;
 
   return (
     <svg ref={camera.svg} className={inside ? "board deep" : "board"} role="img" aria-label="Circuit board of the V16 processor"
          {...camera.handlers} onClick={() => select(null)} onDoubleClick={camera.refit}>
       <Substrate />
-      <Copper moment={moment} probe={probe} model={model} />
+      <Copper moment={moment} probe={probe} healthy={healthy} model={model} />
       {COMPONENTS.map((c) => {
         const chosen = (selection?.kind === "component" && selection.id === c.id) || (selection?.kind === "signal" && SIGNALS.find((s) => s.name === selection.name)!.target === c.id);
         const opened = path[0] === c.id && inside;
         return (
-          <g key={c.id} className={`part ${c.kind} ${chosen ? "chosen" : ""} ${opened ? "opened" : ""}`} role="button" tabIndex={-1} aria-label={c.name}
+          <g key={c.id} className={`part ${c.kind} ${chosen ? "chosen" : ""} ${opened ? "opened" : ""} ${broken.has(c.id) ? "broken" : ""}`} role="button" tabIndex={-1} aria-label={c.name}
              onClick={(e) => {
                e.stopPropagation();
                if (opened) return;
@@ -137,13 +143,14 @@ export function Board({ model, state, moment, live, path, open, selection, selec
                const first = firstLevel(c.id);
                if (first) open([c.id, first]);
              }}>
-            <Face c={c} p={probe} state={state} model={model} opened={opened} />
+            <Face c={c} p={probe} healthy={healthy} state={state} model={model} opened={opened} />
             {(opened || (c.id === "alu" && !inside)) && <Inside c={c} ctx={opened ? ctx : { ...ctx, path: ["alu", "g:alu:0"] }} mini={!opened} />}
             {chosen && !opened && <Corners {...c} />}
+            {broken.has(c.id) && !opened && <Broken x={c.x + c.w} y={c.y + (c.kind === "alu" ? 70 : 0)} />}
           </g>
         );
       })}
-      <Tags moment={moment} probe={probe} />
+      <Tags moment={moment} probe={probe} healthy={healthy} />
     </svg>
   );
 }
@@ -211,7 +218,10 @@ function controlRoute(index: number, target: Component): [number, number][] {
   return [[px, 190], [px, lane], [x, lane], [x, y], [target.x + target.w, y]];
 }
 
-function Copper({ moment, probe, model }: { moment: Moment | null; probe: Probe | null; model: Model }) {
+/** Does this trace carry another value than on a healthy board? */
+const wrongWire = (wire: Wire, p: Probe | null, healthy: Probe | null) => Boolean(p && healthy && wire.value(p) !== wire.value(healthy));
+
+function Copper({ moment, probe, healthy, model }: { moment: Moment | null; probe: Probe | null; healthy: Probe | null; model: Model }) {
   const active = useMemo(() => activeWires(model, moment), [model, moment]);
   const touched = new Set(active.flatMap((w) => [w.from, w.to]));
   const order = useMemo(() => settleOrder(active), [active]);
@@ -222,15 +232,16 @@ function Copper({ moment, probe, model }: { moment: Moment | null; probe: Probe 
       {probe && !moment!.whole && SIGNALS.map((s, i) => {
         const target = COMPONENTS.find((c) => c.id === s.target)!;
         const steers = target.kind === "mux" || s.target === "alu" || s.target === "spStep";
-        return probe.sig(s.name) > 0 && (!steers || touched.has(s.target))
-          && <path key={s.name} className="copper control live" d={trace(controlRoute(i, target), 6)} />;
+        const wrong = healthy !== null && probe.sig(s.name) !== healthy.sig(s.name);
+        return (wrong || (probe.sig(s.name) > 0 && (!steers || touched.has(s.target))))
+          && <path key={s.name} className={`copper control live ${wrong ? "wrong" : ""}`} d={trace(controlRoute(i, target), 6)} />;
       })}
       {active.map((wire) => {
         const delay = `${order.get(wire.id)! * each}ms`, duration = `${each}ms`;
         const d = PATHS.get(wire.id);
         return (
           <g key={wire.id + name}>
-            <path className={`copper ${wire.family} live ${ms ? "travel" : ""}`} d={d} pathLength={1} style={ms ? { animationDelay: delay, animationDuration: duration } : undefined} />
+            <path className={`copper ${wire.family} live ${ms ? "travel" : ""} ${!moment?.whole && wrongWire(wire, probe, healthy) ? "wrong" : ""}`} d={d} pathLength={1} style={ms ? { animationDelay: delay, animationDuration: duration } : undefined} />
             {ms > 0 && <path className={`head ${wire.family}`} d={d} pathLength={1} style={{ animationDelay: delay, animationDuration: duration }} />}
           </g>
         );
@@ -240,7 +251,7 @@ function Copper({ moment, probe, model }: { moment: Moment | null; probe: Probe 
 }
 
 /** Values written beside the traces that carry them. */
-function Tags({ moment, probe }: { moment: Moment | null; probe: Probe | null }) {
+function Tags({ moment, probe, healthy }: { moment: Moment | null; probe: Probe | null; healthy: Probe | null }) {
   const active = useMemo(() => (probe && moment && !moment.whole ? activeWires(probe.model, moment) : []), [moment, probe]);
   const order = useMemo(() => settleOrder(active), [active]);
   if (!probe || !moment) return null;
@@ -250,10 +261,12 @@ function Tags({ moment, probe }: { moment: Moment | null; probe: Probe | null })
       {active.map((wire) => {
         const value = wire.value(probe);
         if (value === "") return null;
-        const text = typeof value === "string" ? value : wire.id === "trapVec" ? String(value) : hex(value);
+        const say = (v: string | number) => (typeof v === "string" ? v : wire.id === "trapVec" ? String(v) : hex(v));
+        const wrong = wrongWire(wire, probe, healthy);
+        const text = wrong ? `${say(value)} not ${say(wire.value(healthy!)) || "0"}` : say(value);
         const width = text.length * 12.6 + 14;
         return (
-          <g key={wire.id + moment.step.cycles[moment.index].number} className={`tag ${wire.family} ${moment.ms ? "arrive" : ""}`}
+          <g key={wire.id + moment.step.cycles[moment.index].number} className={`tag ${wire.family} ${moment.ms ? "arrive" : ""} ${wrong ? "wrong" : ""}`}
              transform={`translate(${wire.tag[0]} ${wire.tag[1]})`} style={moment.ms ? { animationDelay: `${(order.get(wire.id)! + 0.6) * each}ms` } : undefined}>
             <rect x={-width / 2} y={-13} width={width} height={26} rx={3} /><text y={7}>{text}</text>
           </g>
@@ -265,7 +278,7 @@ function Tags({ moment, probe }: { moment: Moment | null; probe: Probe | null })
 
 // ---------------------------------------------------------------- faces of the parts
 
-interface FaceProps { c: Component; p: Probe | null; state: CpuState; model: Model; opened: boolean }
+interface FaceProps { c: Component; p: Probe | null; healthy: Probe | null; state: CpuState; model: Model; opened: boolean }
 
 function Cells({ value, x, y, size = 8, rows = 2, width = 16 }: { value: number; x: number; y: number; size?: number; rows?: number; width?: number }) {
   const perRow = width / rows;
@@ -280,10 +293,11 @@ function resting(state: CpuState, name: string): number {
   return known[name] ?? (/^R\d$/.test(name) ? state.r[Number(name[1])] : 0);
 }
 
-function Face({ c, p, state, model, opened }: FaceProps) {
+function Face({ c, p, healthy, state, model, opened }: FaceProps) {
   const value = c.reg ? (p ? p.reg(c.reg) : resting(state, c.reg)) : 0;
   const store = p && c.reg ? writeEnable(p, c.reg) === 1 : false;
   const latched = store && p!.edge;
+  const bad = c.reg && wrongRegister(p, healthy, c.reg) ? "wrong" : "";
   const { x, y, w, h } = c;
   const body = <rect className="body" x={x} y={y} width={w} height={h} rx={5} />;
   const flash = latched && <rect key={p!.cycle.number} className="edge" x={x} y={y} width={w} height={h} rx={5} />;
@@ -295,7 +309,7 @@ function Face({ c, p, state, model, opened }: FaceProps) {
           {body}{flash}
           <text className="label" x={x + 12} y={y + 23}>{c.name}</text>
           {store && !p!.edge && <text className="ready" x={x + w - 10} y={y + 21} textAnchor="end">store</text>}
-          <text className="value" x={x + 11} y={y + h - 13}>{hex(value)}</text>
+          <text className={`value ${bad}`} x={x + 11} y={y + h - 13}>{hex(value)}</text>
           {c.id === "flags"
             ? ["Z", "C", "N", "V"].map((name, i) => <g key={name} className={value >> i & 1 ? "flag on" : "flag"} transform={`translate(${x + 92 + i * 23} ${y + h - 34})`}><rect width={20} height={24} rx={2} /><text x={10} y={18}>{name}</text></g>)
             : <Cells value={value} x={x + 90} y={y + h - 30} />}
@@ -308,7 +322,7 @@ function Face({ c, p, state, model, opened }: FaceProps) {
         <>
           {body}{flash}
           <text className="label" x={x + 12} y={y + 23}>{c.name}</text>
-          <text className="value small" x={x + w - 12} y={y + 24} textAnchor="end">{hex(value)}</text>
+          <text className={`value small ${bad}`} x={x + w - 12} y={y + 24} textAnchor="end">{hex(value)}</text>
           {fields.map(([name, count, first], f) => {
             const left = x + 12 + first * 18.4 + f * 7;
             return (
@@ -358,7 +372,7 @@ function Face({ c, p, state, model, opened }: FaceProps) {
           <>
             {body}
             <text className="label" x={x + 14} y={y + 26}>{c.name}</text>
-            <text className="state" x={x + 14} y={y + 66}>{now || "idle"}</text>
+            <text className={`state ${wrongRegister(p, healthy, "STATE") ? "alarm" : ""}`} x={x + 14} y={y + 66}>{now || "idle"}</text>
             <text className="note" x={x + 14} y={y + 92}>{!p ? "" : p.state === "FETCH" ? "reading the next instruction" : `executing ${p.instruction}`}</text>
             {model.structure.states.slice(0, 10).map((name, i) => <rect key={name} className={name === now ? "bit violet on" : "bit"} x={x + 14 + i * 25} y={y + 112} width={19} height={19} rx={2}><title>{name}</title></rect>)}
             {SIGNALS.map((s, i) => <rect key={s.name} className={p && p.sig(s.name) ? "bit violet on" : "bit"} x={x + 286 + (i % 8) * 22} y={y + 36 + Math.floor(i / 8) * 36} width={17} height={26} rx={2}><title>{p ? `${s.name} = ${signalText(s, p.sig(s.name))}` : s.name}</title></rect>)}
@@ -461,7 +475,7 @@ function Face({ c, p, state, model, opened }: FaceProps) {
                 {writes && (p!.edge ? <rect key={p!.cycle.number} className="edge" x={x + 8} y={top} width={w - 16} height={43} rx={3} /> : <rect className="waiting" x={x + 8} y={top} width={w - 16} height={43} rx={3} />)}
                 <text className="label" x={x + 18} y={top + 29}>R{i}</text>
                 <Cells value={held} x={x + 60} y={top + 11} size={8} />
-                <text className="value" x={x + w - 17} y={top + 31} textAnchor="end">{hex(held)}</text>
+                <text className={`value ${wrongRegister(p, healthy, `R${i}`) ? "wrong" : ""}`} x={x + w - 17} y={top + 31} textAnchor="end">{hex(held)}</text>
               </g>
             );
           })}
@@ -495,7 +509,7 @@ function Face({ c, p, state, model, opened }: FaceProps) {
           <text className="value" x={x + 30} y={y + 340}>{u?.alu ? hex(p!.in("alu", "B")) : ""}</text>
           <text className="value" x={x + 30} y={y + 58}>{u?.alu ? hex(p!.in("alu", "A")) : ""}</text>
           <text className="note" x={x + 154} y={y + 316}>result</text>
-          <text className="value large" x={x + 154} y={y + 350}>{u?.alu ? hex(p!.out("alu", "R")) : "----"}</text>
+          <text className={`value large ${u?.alu && healthy && p!.out("alu", "R") !== healthy.out("alu", "R") ? "wrong" : ""}`} x={x + 154} y={y + 350}>{u?.alu ? hex(p!.out("alu", "R")) : "----"}</text>
         </>
       );
     }

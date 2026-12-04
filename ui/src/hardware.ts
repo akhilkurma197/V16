@@ -22,7 +22,12 @@ export interface Cycle {
   address: number; data: number; access: 0 | 1 | 2; outcome: 0 | 1 | 2 | 3; external: number;
   ports: number[];                              // each part's inputs and outputs
 }
-export interface HardwareStep { pc: number; difference: string; cycles: Cycle[] }
+export interface HardwareStep {
+  pc: number; difference: string; cycles: Cycle[];
+  healthy?: Cycle[];                            // the same instruction on an unbroken board, when this one is broken
+}
+/** A wire held at 0 or 1. Part -1 is the registers, where the node is register * 16 + bit. */
+export type Fault = [part: number, node: number, value: boolean];
 
 /** Gate-by-gate settling. A change is [time in gate delays, node, value]. */
 export interface Settling { start: number[]; steps: { stable: boolean; changes: [number, number, number][] }[] }

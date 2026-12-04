@@ -1,6 +1,7 @@
 // The drawings inside each part, from the blocks of the ALU down to single gates.
 import { hex } from "../api";
-import { bitOf, type Circuit, type Model, type Probe } from "../hardware";
+import { bitOf, type Circuit, type Fault, type Model, type Probe } from "../hardware";
+import { marksOf } from "./faults";
 import { trace } from "./layout";
 import { fit, groupOutputs, levelOf, schematic, wire, GATE, type Level, type Place } from "./levels";
 import { GateSymbol } from "./Gate";
@@ -15,6 +16,7 @@ export type Selection =
 
 export interface LevelContext {
   model: Model; probe: Probe | null; live: Live; path: string[];
+  faults: Fault[]; healthy: Probe | null;       // what is broken, and the same moment on an unbroken board
   open: (path: string[]) => void;
   selection: Selection | null;
   select: (s: Selection) => void;
@@ -57,12 +59,14 @@ export function LevelView({ levelKey, depth, ctx }: { levelKey: string; depth: n
         </g>
       );
     }
+    const marks = marksOf(ctx.model, place.key, ctx.faults, ctx.live.wrong, ctx.probe, ctx.healthy);
     return (
-      <g key={place.key} className={`block ${className}`} transform={`translate(${place.x} ${place.y})`} role="button" aria-label={`Open ${place.title}`}
+      <g key={place.key} className={`block ${className} ${marks.wrong ? "wrong" : ""}`} transform={`translate(${place.x} ${place.y})`} role="button" aria-label={`Open ${place.title}`}
          onClick={(e) => { e.stopPropagation(); ctx.open([...ctx.path.slice(0, depth + 1), place.key]); }}>
         <title>{`Open ${place.title}`}</title>
         <rect width={place.w} height={place.h} rx={6} />
         {face}
+        {marks.stuck && <Broken x={place.w - 4} y={4} size={Math.min(20, place.w / 5)} />}
       </g>
     );
   };
@@ -80,6 +84,11 @@ export function LevelView({ levelKey, depth, ctx }: { levelKey: string; depth: n
 }
 
 // ---------------------------------------------------------------- ALU
+
+/** Marks the place of a broken wire. */
+export const Broken = ({ x, y, size = 14 }: { x: number; y: number; size?: number }) => (
+  <g className="broken-mark" transform={`translate(${x} ${y}) scale(${size / 14})`}><title>The broken wire is here</title><circle r={14} /><path d="M-5 -5 L5 5 M5 -5 L-5 5" /></g>
+);
 
 /** A value spread over wires with the same name, low bit first. */
 function busValue(c: Circuit, values: number[] | null, label: string): number | null {
@@ -152,7 +161,7 @@ function AluView({ level, ctx, block }: ViewProps) {
       </>, on(0) ? "on" : "")}
       {block(place("adder"), <>
         <text className="block-title" x={16} y={30}>{place("adder").title}</text>
-        <MiniAdder c={c} v={v} sub={sub} />
+        <MiniAdder c={c} v={v} sub={sub} wrong={ctx.live.wrong("alu")} />
       </>, on(0) ? "on" : "")}
       {(["shl", "shr"] as const).map((name, i) => block(place(name), <>
         <text className="block-title" x={14} y={30}>{i ? "Right shifter" : "Left shifter"}</text>
@@ -176,16 +185,17 @@ function AluView({ level, ctx, block }: ViewProps) {
 }
 
 /** Sum and carry of all sixteen stages, at the size of the ALU view. */
-function MiniAdder({ c, v, sub }: { c: Circuit; v: number[] | null; sub: number }) {
+function MiniAdder({ c, v, sub, wrong }: { c: Circuit; v: number[] | null; sub: number; wrong: Set<number> | null }) {
   return (
     <g transform="translate(16 48)">
       {Array.from({ length: 16 }, (_, i) => {
         const carry = v?.[wire(c, `C${i + 1}`)] ?? 0, s = v?.[wire(c, `S${i}`)] ?? 0;
+        const bad = (label: string) => (wrong?.has(wire(c, label)) ? "wrong" : "");
         return (
           <g key={i} transform={`translate(${496 - i * 33} 0)`}>
-            <rect className={s ? "cell one" : "cell"} width={25} height={68} rx={3} />
+            <rect className={`cell ${s ? "one" : ""} ${bad(`S${i}`)}`} width={25} height={68} rx={3} />
             <text className="cell-bit" x={12.5} y={43}>{v && s}</text>
-            <path className={carry ? "carry on" : "carry"} d="M25 88 H-8" />
+            <path className={`carry ${carry ? "on" : ""} ${bad(`C${i + 1}`)}`} d="M25 88 H-8" />
             <text className={carry ? "carry-bit on" : "carry-bit"} x={12.5} y={114}>{v && carry}</text>
           </g>
         );
@@ -201,6 +211,7 @@ function AdderView({ level, ctx, part, block }: ViewProps) {
   const c = ctx.model.circuit(part);
   const v = ctx.live.values(part);
   const value = (label: string) => (v ? v[wire(c, label)] : null);
+  const wrong = ctx.live.wrong(part), bad = (label: string) => (wrong?.has(wire(c, label)) ? "wrong" : "");
   return (
     <>
       <text className="heading" x={32} y={40}>A and B' enter at the top, the carry moves from right to left, the sum leaves below</text>
@@ -212,10 +223,10 @@ function AdderView({ level, ctx, part, block }: ViewProps) {
           <g key={p.key}>
             <path className={a ? "net on" : "net"} d={`M${x - 20} 82 V${p.y}`} /><path className={b ? "net on" : "net"} d={`M${x + 20} 82 V${p.y}`} />
             <text className={a ? "pin-value one" : "pin-value"} x={x - 20} y={76}>{a}</text><text className={b ? "pin-value one" : "pin-value"} x={x + 20} y={76}>{b}</text>
-            <path className={cin ? "net wide on" : "net wide"} d={`M${p.x + p.w + (i ? 19 : 22)} ${y} H${p.x + p.w}`} />
-            {i === 15 && <path className={cout ? "net wide on" : "net wide"} d={`M${p.x} ${y} H6`} />}
-            <path className={s ? "net on" : "net"} d={`M${x} ${p.y + p.h} V336`} />
-            <text className={s ? "sum one" : "sum"} x={x} y={374}>{s}</text>
+            <path className={`net wide ${cin ? "on" : ""} ${i ? bad(`C${i}`) : ""}`} d={`M${p.x + p.w + (i ? 19 : 22)} ${y} H${p.x + p.w}`} />
+            {i === 15 && <path className={`net wide ${cout ? "on" : ""} ${bad("C16")}`} d={`M${p.x} ${y} H6`} />}
+            <path className={`net ${s ? "on" : ""} ${bad(`S${i}`)}`} d={`M${x} ${p.y + p.h} V336`} />
+            <text className={`sum ${s ? "one" : ""} ${bad(`S${i}`)}`} x={x} y={374}>{s}</text>
             {block(p, <>
               <text className="block-note" x={p.w / 2} y={26} textAnchor="middle">bit {i}</text>
               <text className={generate ? "stage on" : "stage"} x={p.w / 2} y={64}>{!v ? "" : generate ? "generate" : propagate ? "propagate" : "stop"}</text>
@@ -304,27 +315,31 @@ function Schematic({ ctx, part, number }: ViewProps) {
   const c = ctx.model.circuit(part);
   const v = ctx.live.values(part);
   const s = schematic(c, number);
+  const index = ctx.model.partIndex.get(part), wrong = ctx.live.wrong(part);
+  const bad = (n: number) => (wrong?.has(n) ? "wrong" : "");
+  const stuck = new Set(ctx.faults.filter((f) => f[0] === index).map((f) => f[1]));
   const chosen = ctx.selection?.kind === "gate" && ctx.selection.part === part ? ctx.selection.node : -1;
   const pick = (node: number) => (e: React.MouseEvent) => { e.stopPropagation(); ctx.select({ kind: "gate", part, node }); };
   return (
     <>
-      {s.nets.map((net, i) => <path key={i} className={`net ${v?.[net.from] ? "on" : ""} ${net.from === chosen ? "chosen" : ""}`} d={trace(net.points, 5)} />)}
+      {s.nets.map((net, i) => <path key={i} className={`net ${v?.[net.from] ? "on" : ""} ${net.from === chosen ? "chosen" : ""} ${bad(net.from)}`} d={trace(net.points, 5)} />)}
       {s.pins.map((p) => (
-        <g key={p.node} className={v?.[p.node] ? "pin-in on" : "pin-in"}>
+        <g key={p.node} className={`pin-in ${v?.[p.node] ? "on" : ""} ${bad(p.node)}`}>
           <circle cx={p.x} cy={p.y} r={5} />
           <text x={p.x - 34} y={p.y + 5}>{c.nodes[p.node][4]}</text><text className="v" x={p.x - 13} y={p.y + 5}>{v?.[p.node]}</text>
         </g>
       ))}
       {s.gates.map((g) => (
         <g key={g.node} transform={`translate(${g.x} ${g.y})`} onClick={pick(g.node)} role="button" aria-label={`${c.nodes[g.node][0]} gate ${c.nodes[g.node][4]}`}
-           className={`gate ${v?.[g.node] ? "on" : ""} ${g.node === chosen ? "chosen" : ""}`}>
+           className={`gate ${v?.[g.node] ? "on" : ""} ${g.node === chosen ? "chosen" : ""} ${bad(g.node)}`}>
           <rect className="hit" x={-10} y={-24} width={GATE.w + 20} height={48} />
           <GateSymbol type={c.nodes[g.node][0]} />
           <text className="gate-value" x={GATE.w + 3} y={-6}>{v?.[g.node]}</text>
+          {stuck.has(g.node) && <Broken x={GATE.w + 2} y={14} size={9} />}
         </g>
       ))}
       {s.ends.map((p) => (
-        <g key={p.node} className={v?.[p.node] ? "pin-out on" : "pin-out"}>
+        <g key={p.node} className={`pin-out ${v?.[p.node] ? "on" : ""} ${bad(p.node)}`}>
           <circle cx={p.x} cy={p.y} r={5} /><text className="v" x={p.x + 13} y={p.y + 5}>{v?.[p.node]}</text><text x={p.x + 32} y={p.y + 5}>{c.nodes[p.node][4]}</text>
         </g>
       ))}

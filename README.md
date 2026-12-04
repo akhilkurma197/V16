@@ -40,7 +40,7 @@ Switching between them never changes what is being executed.
 | `engine/devices.hpp` | The devices |
 | `system/monitor.asm` | Operating software: boot, commands, program loader, services |
 | `apps/` | Snake, lights, draw, bounce, music, clock, calculator, text editor, primes |
-| `programs/` | 11 demonstration programs with their expected results |
+| `programs/` | 12 demonstration programs with their expected results |
 | `tests/` | Automated tests |
 
 There are two CPUs in `engine/`. The **engine** is the fast reference. The **hardware
@@ -88,6 +88,15 @@ returns to the monitor with `RET`.
 - Choose an instruction in the execution trace or the machine code to put it back on the board.
 - *Check whole program* runs the program on the engine and the hardware model together.
 
+### Breaking it
+
+- Choose a gate, a control signal or a bit of a register, and set it to *Stuck at 0* or *Stuck at
+  1*. Only the hardware model breaks. The engine stays correct, so mistakes show in red.
+- *Find the first error* runs both until they differ and stops the clock at the edge where it
+  happened. It also says how the program ends if nobody corrects the broken board.
+- *Try every fault*, on the page of a part made of gates, breaks each of its wires in turn and
+  counts how many of those faults the program notices. *ALU self-test* is written to notice them.
+
 The label beside the breadcrumb says what you are looking at: gate simulation, register
 transfer, or a timing model.
 
@@ -102,7 +111,9 @@ transfer, or a timing model.
    rate. Use *Performance → Run on all four designs*.
 7. **V16 Computer**: switch on, start Snake, then choose PICTURE and *Stop at the next use*. One
    STORE, one pixel: follow it from the register through the address decoder.
-8. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
+8. **Arithmetic and the ALU** again: open the ALU, the adder and full adder 3, break `S3`, then
+   *Find the first error*. Repair it, and compare *Try every fault* with **ALU self-test**.
+9. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
 
 ## Development
 

@@ -201,7 +201,7 @@ export function App() {
         </p>
       </header>
 
-      <Computer machine={machine} visible={space === "computer"} sound={sound} files={files} switchOn={switchOn} examine={examine} stopAt={stopAt}
+      <Computer machine={machine} visible={space === "computer"} sound={sound} files={files} own={assembly?.source === machine.loaded ? assembly.result : null} switchOn={switchOn} examine={examine} stopAt={stopAt}
                 title={samples.find((s) => s.source === machine.loaded)?.title ?? "Your program"} />
 
       <main className={drawer ? "with-drawer" : ""} hidden={space !== "lab"}>
