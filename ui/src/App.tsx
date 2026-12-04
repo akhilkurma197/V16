@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, decimal, hex, type Assembly, type Sample } from "./api";
-import { Analysis } from "./Analysis";
-import { Board } from "./Board";
+import { api, hex, type Assembly, type Sample } from "./api";
+import { Analysis, TABS, type Tab } from "./Analysis";
+import { CpuWorkspace } from "./CpuWorkspace";
 import { Editor } from "./Editor";
+import { Model } from "./hardware";
 import { Listing } from "./Listing";
-import { MemoryPanel } from "./MemoryPanel";
-import { BEAT_MS, useMachine, type Speed } from "./useMachine";
+import { useMachine, type Speed } from "./useMachine";
 
 const SPEEDS: [Speed, string, string][] = [
-  ["slow", "Slow", "Every phase, slow enough to explain"],
-  ["normal", "Normal", "Every phase, animated"],
+  ["slow", "Slow", "Every clock cycle, slow enough to explain"],
+  ["normal", "Normal", "Every clock cycle, animated"],
   ["quick", "Quick", "Several instructions a second"],
   ["turbo", "Turbo", "As fast as the engine can go"],
 ];
@@ -20,6 +20,9 @@ export function App() {
   const [source, setSource] = useState(() => localStorage.getItem(STORAGE) ?? "");
   const [assembly, setAssembly] = useState<{ source: string; result: Assembly } | null>(null);
   const [breakLines, setBreakLines] = useState<number[]>([]);
+  const [model, setModel] = useState<Model | null>(null);
+  const [left, setLeft] = useState<"Program" | "Machine code">("Program");
+  const [drawer, setDrawer] = useState<Tab | null>(null);
   const file = useRef<HTMLInputElement>(null);
 
   const current = assembly?.source === source ? assembly.result : null;
@@ -29,13 +32,15 @@ export function App() {
   }, [assembly, breakLines]);
 
   const machine = useMachine(source, breakpoints);
-  const { snap, view, running, speed, message } = machine;
+  const { snap, running, speed, moment } = machine;
 
   useEffect(() => {
+    const failed = (e: Error) => machine.setMessage({ tone: "bad", text: e.message });
     api.samples().then((list) => {
       setSamples(list);
       setSource((text) => text || list[0]?.source || "");
-    }).catch((e: Error) => machine.setMessage({ tone: "bad", text: e.message }));
+    }).catch(failed);
+    api.hardware().then((structure) => setModel(new Model(structure))).catch(failed);
     void machine.reset();
   }, []);
 
@@ -68,15 +73,24 @@ export function App() {
   const isLoaded = machine.loaded !== null && machine.loaded === source;
   const broken = Boolean(current?.errors.length) || !source.trim();
   const status = snap?.state.status ?? "ready";
-  const canStep = !running && !broken && (!isLoaded || status === "ready");
-  const pc = isLoaded && snap ? snap.state.pc : null;
-  const next = pc === null ? undefined : current?.rows.find((r) => r.address === pc && r.kind === "code");
+  const canStep = !running && !broken && (!isLoaded || status === "ready" || machine.clocking);
+  // The line to mark: the instruction being clocked through, otherwise the next one.
+  const pc = !isLoaded || !snap ? null : machine.clocking || moment?.past || (running && moment) ? moment!.step.pc : snap.state.pc;
+  const rowAt = (address: number | null) => (address === null ? undefined : current?.rows.find((r) => r.address === address && r.kind === "code"));
+  const marked = rowAt(pc);
+  const shown = isLoaded && moment ? rowAt(moment.step.pc)?.source ?? hex(moment.step.pc) : "";
+
+  const recall = (address: number) => {
+    const at = isLoaded && !running && snap ? snap.log.findIndex((t) => t.pc === address) : -1;
+    return at < 0 ? null : () => void machine.recall(at + 1);
+  };
 
   const keys = useRef<Record<string, () => void>>({});
   keys.current = {
     F8: () => { if (running) machine.pause(); else if (!broken) machine.run(); },
     F9: () => { if (!running && snap?.state.history) void machine.back(); },
     F10: () => { if (canStep) void machine.step(); },
+    F7: () => { if (canStep) void machine.clock(); },
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -96,14 +110,10 @@ export function App() {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
 
-  // The line under the board: what is happening now, else the last result, else what to do next.
   const about = samples.find((s) => s.source === source)?.about;
-  const idle = pc === null
-    ? about ?? "Press Step to load this program and execute its first instruction."
-    : status === "ready" ? `Next instruction: ${next?.source ?? hex(pc)}` : "";
-  const status_line = view?.note || message?.text || idle;
-  const tone = view?.note ? "" : message?.tone ?? "";
-  const checks = isLoaded && status === "halted" && !view?.note ? snap!.checks : [];
+  const idle = pc === null || !moment
+    ? about ?? "Press Clock to load this program and run its first clock cycle."
+    : status === "ready" ? `Next instruction: ${marked?.source ?? hex(pc)}` : "";
 
   return (
     <div className="app">
@@ -112,14 +122,15 @@ export function App() {
         <div className="group">
           <button onClick={assemble} disabled={!source.trim()}>Assemble</button>
           <button onClick={() => void machine.load()} disabled={running || broken}>Load</button>
-        </div>
-        <div className="group">
-          <button onClick={() => void machine.back()} disabled={running || !snap?.state.history} title="F9">Step back</button>
-          <button onClick={() => void machine.step()} disabled={!canStep} title="F10">Step</button>
-          {running
-            ? <button className="primary" onClick={machine.pause} title="F8">Pause</button>
-            : <button className="primary" onClick={machine.run} disabled={broken} title="F8">Run</button>}
           <button onClick={() => void machine.reset()} disabled={running}>Reset</button>
+        </div>
+        <div className="group transport">
+          <button onClick={() => void machine.back()} disabled={running || !snap?.state.history} title="Undo one instruction (F9)">Step back</button>
+          <button onClick={() => void machine.clock()} disabled={!canStep} title="One clock cycle (F7)">Clock</button>
+          <button onClick={() => void machine.step()} disabled={!canStep} title="One instruction (F10)">Step</button>
+          {running
+            ? <button className="primary" onClick={machine.pause} title="Pause (F8)">Pause</button>
+            : <button className="primary" onClick={machine.run} disabled={broken} title="Run the program (F8)">Run</button>}
         </div>
         <fieldset className="speed">
           <legend>Speed</legend>
@@ -131,60 +142,55 @@ export function App() {
           ))}
         </fieldset>
         <p className="counts">
-          <span><b>{(snap?.state.instructions ?? 0).toLocaleString()}</b> instructions</span>
+          <span><b>{(snap?.state.instructions ?? 0).toLocaleString()}</b> {snap?.state.instructions === 1 ? "instruction" : "instructions"}</span>
           <span><b>{(snap?.state.cycles ?? 0).toLocaleString()}</b> cycles</span>
         </p>
       </header>
 
-      <main>
-        <div className="column left">
-          <section className="panel source">
-            <header>
-              <h2>Assembly</h2>
-              <select aria-label="Sample programs" value={samples.find((s) => s.source === source)?.name ?? ""}
-                      onChange={(e) => choose(samples.find((s) => s.name === e.target.value)!.source)}>
-                <option value="" disabled>Your program</option>
-                {samples.map((s) => <option key={s.name} value={s.name}>{s.title}</option>)}
-              </select>
-              <button onClick={() => file.current!.click()}>Open</button>
-              <button onClick={save} disabled={!source}>Save</button>
-              <input ref={file} type="file" accept=".asm,.s,.txt" hidden onChange={async (e) => {
-                const picked = e.target.files?.[0];
-                const text = await picked?.text();
-                e.target.value = "";
-                if (text !== undefined) choose(text.replace(/\r\n/g, "\n"));
-              }} />
-            </header>
-            <Editor source={source} errors={current?.errors ?? NO_ERRORS} current={next?.line ?? null}
+      <main className={drawer ? "with-drawer" : ""}>
+        <section className="panel program">
+          <header role="tablist">
+            {(["Program", "Machine code"] as const).map((name) => (
+              <button key={name} role="tab" aria-selected={left === name} onClick={() => setLeft(name)}>{name}</button>
+            ))}
+          </header>
+          <div className="files">
+            <select aria-label="Sample programs" value={samples.find((s) => s.source === source)?.name ?? ""}
+                    onChange={(e) => choose(samples.find((s) => s.name === e.target.value)!.source)}>
+              <option value="" disabled>Your program</option>
+              {samples.map((s) => <option key={s.name} value={s.name}>{s.title}</option>)}
+            </select>
+            <button onClick={() => file.current!.click()}>Open</button>
+            <button onClick={save} disabled={!source}>Save</button>
+            <input ref={file} type="file" accept=".asm,.s,.txt" hidden onChange={async (e) => {
+              const picked = e.target.files?.[0];
+              const text = await picked?.text();
+              e.target.value = "";
+              if (text !== undefined) choose(text.replace(/\r\n/g, "\n"));
+            }} />
+          </div>
+          <div className="pane" hidden={left !== "Program"}>
+            <Editor source={source} errors={current?.errors ?? NO_ERRORS} current={marked?.line ?? null}
                     onChange={setSource} onBreakpoints={setBreakLines} />
-            <footer>{breakpoints.length
-              ? `${breakpoints.length} ${breakpoints.length === 1 ? "breakpoint" : "breakpoints"} set`
-              : "Click left of a line number to set a breakpoint"}</footer>
-          </section>
-          <section className="panel code">
-            <header><h2>Machine code</h2></header>
-            <div className="scroll"><Listing assembly={assembly?.result ?? null} pc={pc} /></div>
-          </section>
-        </div>
+          </div>
+          {left === "Machine code" && <div className="scroll"><Listing assembly={assembly?.result ?? null} pc={pc} recall={recall} /></div>}
+          <footer>{breakpoints.length
+            ? `${breakpoints.length} ${breakpoints.length === 1 ? "breakpoint" : "breakpoints"} set`
+            : "Click left of a line number to set a breakpoint"}</footer>
+        </section>
 
-        <div className="column centre">
-          <section className="pcb">
-            {view && <Board view={view} beatMs={BEAT_MS[speed] ?? 0} />}
-            <div className={`status ${tone}`} role="status">
-              <p>{status_line}</p>
-              {checks.length > 0 && (
-                <ul>{checks.map((c) => (
-                  <li key={c.name} className={c.ok ? "ok" : "wrong"}>
-                    {c.name} = {decimal(c.actual)}{c.ok ? " ✓" : `, expected ${decimal(c.expected)}`}
-                  </li>
-                ))}</ul>
-              )}
-            </div>
-          </section>
-          {snap && <Analysis snap={snap} assembly={current} source={source} machine={machine} />}
-        </div>
+        {snap && model
+          ? <CpuWorkspace model={model} snap={snap} machine={machine} source={source} valid={!broken} line={shown} idle={idle} />
+          : <section className="bench"><p className="empty">{machine.message?.text ?? "Connecting to the hardware model…"}</p></section>}
 
-        <div className="column right">{snap && <MemoryPanel snap={snap} look={machine.look} />}</div>
+        <section className={drawer ? "panel drawer open" : "panel drawer"}>
+          <header role="tablist">
+            {TABS.map((name) => (
+              <button key={name} role="tab" aria-selected={drawer === name} onClick={() => setDrawer(drawer === name ? null : name)}>{name}</button>
+            ))}
+          </header>
+          {drawer && snap && <Analysis tab={drawer} snap={snap} assembly={current} source={source} machine={machine} />}
+        </section>
       </main>
     </div>
   );

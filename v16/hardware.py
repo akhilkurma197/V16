@@ -77,6 +77,7 @@ class Hardware:
 
     def __init__(self):
         self._bench = lib.v16_hw_create()
+        self._ports: list[int] = []      # input ports of each part
 
     def __del__(self):
         if getattr(self, "_bench", None):
@@ -106,5 +107,8 @@ class Hardware:
 
     def settle(self, part: int, *sets: list[int]) -> dict:
         """Like settle(), for one part of this machine with its faults and installed adder."""
-        ports = len(circuit(self.describe()["parts"][part]["circuit"])["in"])
-        return json.loads(lib.v16_hw_settle(self._bench, part, _flatten(ports, list(sets)), len(sets)))
+        if not self._ports:
+            self._ports = [len(circuit(p["circuit"])["in"]) for p in self.describe()["parts"]]
+        if not 0 <= part < len(self._ports):
+            raise IndexError("no such part")
+        return json.loads(lib.v16_hw_settle(self._bench, part, _flatten(self._ports[part], list(sets)), len(sets)))

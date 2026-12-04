@@ -30,13 +30,13 @@ const language = StreamLanguage.define({
 });
 
 const colours = HighlightStyle.define([
-  { tag: tags.comment, color: "#66736c" },
-  { tag: tags.keyword, color: "#0b5c45", fontWeight: "700" },
-  { tag: tags.variableName, color: "#a63c1e" },
-  { tag: tags.number, color: "#2a55a0" },
-  { tag: tags.string, color: "#2a55a0" },
-  { tag: tags.labelName, color: "#6d3f8f" },
-  { tag: tags.meta, color: "#7b5a00" },
+  { tag: tags.comment, color: "#82908a" },
+  { tag: tags.keyword, color: "#7cc7ee", fontWeight: "700" },
+  { tag: tags.variableName, color: "#ffc862" },
+  { tag: tags.number, color: "#e6e8e2" },
+  { tag: tags.string, color: "#b9d8a4" },
+  { tag: tags.labelName, color: "#c9a0f5" },
+  { tag: tags.meta, color: "#9aa5a3" },
 ]);
 
 // Breakpoints live in the document, so they move with the lines they mark.
@@ -117,6 +117,7 @@ export function Editor({ source, errors, current, onChange, onBreakpoints }: Pro
               },
             },
           }),
+          EditorView.theme({}, { dark: true }),
           lineNumbers(), history(), drawSelection(), highlightActiveLine(),
           language, syntaxHighlighting(colours),
           EditorState.tabSize.of(8),

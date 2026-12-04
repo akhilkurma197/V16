@@ -1,4 +1,5 @@
 // Types and calls for the local server (v16/server.py).
+import type { HardwareStep, Settling, Structure } from "./hardware";
 
 export type EventKind =
   | "fetch" | "decode" | "reg_read" | "immediate" | "alu" | "flags" | "mem_read"
@@ -34,6 +35,7 @@ export interface Snapshot {
   stack: number[];
   cache: { shape: [number, number, number]; lines: CacheLine[] };
   checks: Check[];
+  hardware: HardwareStep | null;
   moved?: boolean;
   stop?: "limit" | "halted" | "fault" | "breakpoint";
 }
@@ -78,15 +80,19 @@ export const api = {
   samples: () => call<Sample[]>("programs"),
   assemble: (source: string) => call<Assembly>("assemble", { source }),
   load: (source: string, memory: number) => call<Snapshot>("load", { source, memory }),
-  view: (memory: number) => call<Snapshot>("view", { memory }),
-  step: (memory: number) => call<Snapshot>("step", { memory }),
-  back: (memory: number) => call<Snapshot>("back", { memory }),
-  run: (memory: number, limit: number, resume: boolean) => call<Snapshot>("run", { memory, limit, resume }),
-  reset: (memory: number) => call<Snapshot>("reset", { memory }),
+  view: (memory: number) => call<Snapshot>("view", { memory, trace: true }),
+  step: (memory: number) => call<Snapshot>("step", { memory, trace: true }),
+  back: (memory: number) => call<Snapshot>("back", { memory, trace: true }),
+  run: (memory: number, limit: number, resume: boolean) => call<Snapshot>("run", { memory, limit, resume, trace: true }),
+  reset: (memory: number) => call<Snapshot>("reset", { memory, trace: true }),
   breakpoints: (addresses: number[]) => call<unknown>("breakpoints", { addresses }),
   cache: (memory: number, lines: number, ways: number, line_bytes: number) =>
     call<Snapshot>("cache", { memory, lines, ways, line_bytes }),
   compare: (source: string) => call<Comparison>("compare", { source }),
+  hardware: () => call<Structure>("hardware"),
+  past: (back: number) => call<HardwareStep>("past", { back }),
+  settle: (target: { part: number } | { circuit: string }, sets: number[][]) => call<Settling>("settle", { ...target, sets }),
+  lockstep: (source: string) => call<{ agreed: number; difference: string; finished: boolean }>("lockstep", { source }),
 };
 
 export const hex = (value: number, digits = 4) => value.toString(16).toUpperCase().padStart(digits, "0");

@@ -1,34 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import { api, hex, type Assembly, type Comparison, type Snapshot } from "./api";
-import { effect } from "./datapath";
+import { effect } from "./narrate";
 import type { MachineControls } from "./useMachine";
 
-const TABS = ["Execution trace", "Pipeline", "Performance"] as const;
-type Tab = (typeof TABS)[number];
+export const TABS = ["Execution trace", "Pipeline", "Performance"] as const;
+export type Tab = (typeof TABS)[number];
 
-interface Props { snap: Snapshot; assembly: Assembly | null; source: string; machine: MachineControls }
+interface Props { tab: Tab; snap: Snapshot; assembly: Assembly | null; source: string; machine: MachineControls }
 
-export function Analysis({ snap, assembly, source, machine }: Props) {
-  const [tab, setTab] = useState<Tab>("Execution trace");
+export function Analysis({ tab, snap, assembly, source, machine }: Props) {
   const sources = new Map(assembly?.rows.map((r) => [r.address, r.source]));
   return (
-    <section className="panel analysis">
-      <header role="tablist">
-        {TABS.map((name) => (
-          <button key={name} role="tab" aria-selected={tab === name} onClick={() => setTab(name)}>{name}</button>
-        ))}
-      </header>
-      <div className="scroll" role="tabpanel" aria-label={tab}>
-        {tab === "Execution trace" && <TraceTable snap={snap} sources={sources} />}
-        {tab === "Pipeline" && <PipelineChart snap={snap} sources={sources} />}
-        {tab === "Performance" &&
-          <Performance snap={snap} source={source} machine={machine} valid={Boolean(assembly && !assembly.errors.length)} />}
-      </div>
-    </section>
+    <div className="scroll analysis" role="tabpanel" aria-label={tab}>
+      {tab === "Execution trace" && <TraceTable snap={snap} sources={sources} machine={machine} />}
+      {tab === "Pipeline" && <PipelineChart snap={snap} sources={sources} />}
+      {tab === "Performance" &&
+        <Performance snap={snap} source={source} machine={machine} valid={Boolean(assembly && !assembly.errors.length)} />}
+    </div>
   );
 }
 
-function TraceTable({ snap, sources }: { snap: Snapshot; sources: Map<number, string> }) {
+function TraceTable({ snap, sources, machine }: { snap: Snapshot; sources: Map<number, string>; machine: MachineControls }) {
+  const shown = machine.moment?.past ?? snap.state.instructions;
   if (!snap.log.length)
     return <p className="empty">Press Step to execute the first instruction. Each one is listed here with what it changed.</p>;
   return (
@@ -36,10 +29,10 @@ function TraceTable({ snap, sources }: { snap: Snapshot; sources: Map<number, st
       <thead><tr><th>No.</th><th>Address</th><th>Instruction</th><th>Effect</th><th>Cycles</th></tr></thead>
       <tbody>
         {snap.log.map((t, i) => (
-          <tr key={snap.state.instructions - i} className={i === 0 ? "current" : ""}>
+          <tr key={snap.state.instructions - i} className={snap.state.instructions - i === shown ? "current" : ""}>
             <td>{snap.state.instructions - i}</td>
             <td>{hex(t.pc)}</td>
-            <td>{sources.get(t.pc) ?? t.text}</td>
+            <td><button disabled={machine.running} onClick={() => void machine.recall(i + 1)} title="Show what the hardware did">{sources.get(t.pc) ?? t.text}</button></td>
             <td>{effect(t)}</td>
             <td>{t.cycles}</td>
           </tr>
@@ -63,7 +56,8 @@ function PipelineChart({ snap, sources }: { snap: Snapshot; sources: Map<number,
   return (
     <>
       <p className="hint">
-        Each column is one clock cycle. A faded cell means the instruction is still in that stage: waiting for data,
+        <span className="source sT">Timing model</span> A different machine from the board: it calculates when each
+        instruction would pass through five stages. Each column is one clock cycle. A faded cell means the instruction is still in that stage: waiting for data,
         for memory, or for the stage ahead.
       </p>
       <div className="pipeline" ref={box}>

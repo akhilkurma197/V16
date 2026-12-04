@@ -26,12 +26,16 @@ every value moving through the CPU.
 | `engine/alu.hpp` | Arithmetic and flags |
 | `engine/cpu.cpp` | Fetch, decode, execute, traps, step back |
 | `engine/cache.hpp`, `engine/pipeline.hpp` | Timing models |
+| `docs/HARDWARE.md` | The gate-level CPU: datapath, states, control equations, proofs, limits |
+| `engine/netlist.cpp`, `engine/circuits.cpp` | Gate simulator and the circuits built from gates |
+| `engine/hardware.cpp` | The clocked machine: registers, control unit, datapath |
 | `programs/` | 11 demonstration programs with their expected results |
 | `tests/` | Automated tests |
 
-The CPU engine reports every internal transfer (register read, ALU operation, memory
-access and so on) as an event. The board animates those events, so what you see is
-what the engine did, not a separate drawing of it.
+There are two CPUs in `engine/`. The **engine** is the fast reference. The **hardware
+model** is a second machine made of registers, multiplexers and gates, and it works out
+each instruction by itself, one clock cycle at a time. After every instruction the two
+are compared. The board shows the hardware model.
 
 ## Using the simulator
 
@@ -39,6 +43,7 @@ what the engine did, not a separate drawing of it.
 |---|---|---|
 | Assemble | | Translate the source and report errors |
 | Load | | Put the machine code in memory and reset the CPU |
+| Clock | F7 | One clock edge |
 | Step | F10 | Execute one instruction |
 | Step back | F9 | Undo one instruction (up to 8192) |
 | Run / Pause | F8 | Execute continuously |
@@ -47,15 +52,29 @@ what the engine did, not a separate drawing of it.
 Step and Run load the program first if it has changed. Click left of a line number to
 set a breakpoint. Use Slow while explaining and Turbo for long programs.
 
+### Looking inside
+
+- Click a part to move into it, and Escape to come out. The ALU opens to its blocks, the
+  blocks to full adders, and those to gates. Registers open to flip-flops.
+- The slider under a gate drawing replays how the gates settled, one gate delay at a time.
+- In the control unit, choose a signal to see its Boolean equation with live values.
+- Choose a clock cycle in the strip under the board to look at it again.
+- Choose an instruction in the execution trace or the machine code to put it back on the board.
+- *Check whole program* runs the program on the engine and the hardware model together.
+
+The label beside the breadcrumb says what you are looking at: gate simulation, register
+transfer, or a timing model.
+
 ## Suggested demonstration
 
-1. **Arithmetic and the ALU**, Slow: step through `ADD` and name each phase.
-2. **Sum of 1 to 10**, Quick: watch the Zero flag end the loop.
-3. **Recursive factorial**, Quick: the stack grows and shrinks.
-4. **Processor exceptions**, Slow for the first trap, then Turbo: four faults caught, and the program still finishes.
-5. **Matrix by rows**, then **by columns**, Turbo: same instructions, different cache hit
+1. **Arithmetic and the ALU**: press Clock through `ADD`. Nothing is stored until the edge.
+2. Click the ALU, then the adder, and replay the carry of `SUB`. Open one full adder.
+3. Click the control unit and choose `RegWrite`, then `PCWrite`.
+4. **Recursive factorial**, Quick: the stack grows and shrinks.
+5. **Processor exceptions**: press Clock through the `DIV` to see a trap being entered, then Turbo.
+6. **Matrix by rows**, then **by columns**, Turbo: same instructions, different cache hit
    rate. Use *Performance → Run on all four designs*.
-6. Type an instruction the evaluator chooses, and step it.
+7. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
 
 ## Development
 

@@ -1,13 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type Snapshot } from "./api";
-import { beats, play, playAll, restingView, type BoardView } from "./datapath";
+import type { HardwareStep } from "./hardware";
 
 export type Speed = "slow" | "normal" | "quick" | "turbo";
-export const BEAT_MS: Partial<Record<Speed, number>> = { slow: 1500, normal: 550 };
+/** Screen time for one clock cycle. */
+const CYCLE_MS: Partial<Record<Speed, number>> = { slow: 1900, normal: 650 };
 const QUICK_MS = 110;
 const TURBO_BATCH = 50_000;
 
 export interface Message { tone: "info" | "good" | "bad"; text: string }
+
+/** The clock cycle on show: while signals settle, or after the edge that stored them. */
+export interface Moment {
+  step: HardwareStep; index: number; edge: boolean;
+  ms: number;                             // time the signals have to travel; 0 shows them in place
+  whole?: boolean;                        // light everything the instruction used
+  past?: number;                          // number of an earlier instruction called back to the board
+}
 
 /**
  * Drives the CPU. Commands run one at a time: a command given while an instruction
@@ -15,16 +24,20 @@ export interface Message { tone: "info" | "good" | "bad"; text: string }
  */
 export function useMachine(source: string, breakpoints: number[]) {
   const [snap, setSnap] = useState<Snapshot | null>(null);
-  const [view, setView] = useState<BoardView | null>(null);
+  const [moment, setMoment] = useState<Moment | null>(null);
   const [loaded, setLoaded] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [speed, setSpeed] = useState<Speed>("normal");
-  const [memoryBase, setMemoryBase] = useState(0x2000);
   const [message, setMessage] = useState<Message | null>(null);
+  const [checked, setChecked] = useState({ count: 0, difference: "" });
 
-  // The run loop outlives renders, so it reads the current values from here.
-  const now = useRef({ source, speed, memoryBase, loaded, snap, running: false });
-  Object.assign(now.current, { source, speed, memoryBase });
+  // The run loop outlives renders, so it reads the current values from here. `pending` is an
+  // instruction the engine has finished while the board is still clocking through it.
+  const now = useRef({
+    source, speed, memoryBase: 0x2000, loaded, snap, running: false,
+    moment: null as Moment | null, pending: null as Snapshot | null,
+  });
+  Object.assign(now.current, { source, speed });
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const hurry = useRef<(() => void) | null>(null);
   const skipping = useRef(false);
@@ -54,33 +67,24 @@ export function useMachine(source: string, breakpoints: number[]) {
     return next;
   }, []);
 
-  const settle = useCallback((next: Snapshot) => {
-    now.current.snap = next;
-    setSnap(next);
-    setView(restingView(next.state, next.log[0]));
+  const look = useCallback((moment: Moment | null) => {
+    now.current.moment = moment;
+    setMoment(moment);
   }, []);
 
-  const show = useCallback(async (next: Snapshot) => {
-    const trace = next.log[0];
-    const before = now.current.snap;
-    const ms = BEAT_MS[now.current.speed];
-    if (!trace || !before) return settle(next);
-    let v = restingView(before.state, before.log[0]);
-    if (ms) {
-      for (const beat of beats(trace)) {
-        v = play(v, beat, trace);
-        setView(v);
-        await sleep(ms);
-        if (skipping.current) break;
-      }
-    } else if (now.current.speed === "quick") {
-      now.current.snap = next;
-      setSnap(next);
-      setView(playAll(v, trace));
-      await sleep(QUICK_MS);
-    }
-    settle(next);
-  }, [settle]);
+  /** The instruction is over: show the real state, with its last clock cycle still on the board. */
+  const settle = useCallback((next: Snapshot) => {
+    now.current.snap = next;
+    now.current.pending = null;
+    setSnap(next);
+    const step = next.hardware;
+    look(step && { step, index: step.cycles.length - 1, edge: true, ms: 0 });
+  }, [look]);
+
+  const verify = useCallback((next: Snapshot) => {
+    const step = next.hardware;
+    if (step) setChecked((c) => ({ count: c.count + 1, difference: c.difference || step.difference }));
+  }, []);
 
   const announce = useCallback((next: Snapshot) => {
     const { status, instructions, fault_name, fault, pc } = next.state;
@@ -96,11 +100,35 @@ export function useMachine(source: string, breakpoints: number[]) {
     }
   }, []);
 
+  /** Plays the rest of an instruction, clock cycle by clock cycle. */
+  const play = useCallback(async (next: Snapshot) => {
+    const step = next.hardware;
+    const ms = CYCLE_MS[now.current.speed];
+    const at = now.current.pending ? now.current.moment : null;
+    if (step && ms) {
+      for (let index = at?.index ?? 0; index < step.cycles.length && !skipping.current; index++) {
+        if (!(at && index === at.index)) {
+          look({ step, index, edge: false, ms: ms * 0.6 });
+          await sleep(ms * 0.75);
+        }
+        look({ step, index, edge: true, ms: 0 });
+        await sleep(ms * 0.25);
+      }
+    } else if (step && now.current.speed === "quick") {
+      now.current.snap = next;
+      setSnap(next);
+      look({ step, index: step.cycles.length - 1, edge: true, ms: 0, whole: true });
+      await sleep(QUICK_MS);
+    }
+    settle(next);
+  }, [look, settle]);
+
   const loadNow = useCallback(async () => {
     const text = now.current.source;
     const next = await api.load(text, now.current.memoryBase);
     now.current.loaded = text;
     setLoaded(text);
+    setChecked({ count: 0, difference: "" });
     settle(next);
   }, [settle]);
 
@@ -116,10 +144,40 @@ export function useMachine(source: string, breakpoints: number[]) {
   const step = useCallback(() => enqueue(async () => {
     await ensureLoaded();
     setMessage(null);
-    const next = await api.step(now.current.memoryBase);
-    if (next.moved) await show(next);
+    let next = now.current.pending;
+    if (!next) {
+      next = await api.step(now.current.memoryBase);
+      if (!next.moved) { settle(next); return; }
+      verify(next);
+    }
+    await play(next);
     announce(next);
-  }), [announce, enqueue, ensureLoaded, show]);
+  }), [announce, enqueue, ensureLoaded, play, settle, verify]);
+
+  /** One clock edge, then the signals of the following cycle. */
+  const clock = useCallback(() => enqueue(async () => {
+    await ensureLoaded();
+    setMessage(null);
+    const n = now.current, travel = 620;
+    if (!n.pending) {
+      const next = await api.step(n.memoryBase);
+      if (!next.moved || !next.hardware) { settle(next); announce(next); return; }
+      verify(next);
+      n.pending = next;
+      look({ step: next.hardware, index: 0, edge: false, ms: travel });
+      return;
+    }
+    const m = n.moment!;
+    look({ ...m, edge: true, ms: 0 });
+    if (m.index === m.step.cycles.length - 1) {
+      const next = n.pending;
+      settle(next);
+      announce(next);
+      return;
+    }
+    await sleep(420);
+    look({ step: m.step, index: m.index + 1, edge: false, ms: travel });
+  }), [announce, enqueue, ensureLoaded, look, settle, verify]);
 
   const back = useCallback(() => enqueue(async () => {
     const next = await api.back(now.current.memoryBase);
@@ -131,6 +189,24 @@ export function useMachine(source: string, breakpoints: number[]) {
     settle(await api.reset(now.current.memoryBase));
     setMessage(null);
   }), [enqueue, settle]);
+
+  /** Look at another cycle of the instruction on the board. */
+  const inspect = useCallback((index: number) => enqueue(async () => {
+    const m = now.current.moment;
+    if (!m) return;
+    // Cycles that have not happened yet on the board cannot be shown as finished.
+    const finished = !now.current.pending;
+    setMessage(null);
+    look({ step: m.step, index, edge: finished && !m.past && index === m.step.cycles.length - 1, ms: finished ? 620 : 0, past: m.past });
+  }), [enqueue, look]);
+
+  /** Put an instruction that has already finished back on the board. 1 is the latest. */
+  const recall = useCallback((back: number) => enqueue(async () => {
+    if (now.current.pending) settle(now.current.pending);
+    const step = await api.past(back);
+    setMessage(null);
+    look({ step, index: 0, edge: false, ms: 620, past: now.current.snap!.state.instructions - back + 1 });
+  }), [enqueue, look, settle]);
 
   const pause = useCallback(() => {
     now.current.running = false;
@@ -144,14 +220,16 @@ export function useMachine(source: string, breakpoints: number[]) {
     setMessage(null);
     void enqueue(async () => {
       await ensureLoaded();
+      if (now.current.pending) settle(now.current.pending);
       if (now.current.snap?.state.status !== "ready") settle(await api.reset(now.current.memoryBase));
       let resume = true;
       while (now.current.running) {
         const turbo = now.current.speed === "turbo";
         const next = await api.run(now.current.memoryBase, turbo ? TURBO_BATCH : 1, resume);
         resume = false;
+        if (next.stop !== "breakpoint" || turbo) verify(next);
         if (turbo || next.stop === "breakpoint") settle(next);
-        else await show(next);
+        else await play(next);
         if (next.stop !== "limit") {
           if (next.stop === "breakpoint") setMessage({ tone: "info", text: "Stopped at a breakpoint." });
           else announce(next);
@@ -162,20 +240,21 @@ export function useMachine(source: string, breakpoints: number[]) {
       now.current.running = false;
       setRunning(false);
     });
-  }, [announce, enqueue, ensureLoaded, settle, show]);
+  }, [announce, enqueue, ensureLoaded, play, settle, verify]);
 
   const configureCache = useCallback((lines: number, ways: number, lineBytes: number) => enqueue(async () => {
     settle(await api.cache(now.current.memoryBase, lines, ways, lineBytes));
     setMessage({ tone: "info", text: "Cache changed. The program restarted so the counts are fair." });
   }), [enqueue, settle]);
 
-  const look = useCallback((address: number) => {
+  const lookAtMemory = useCallback((address: number) => {
     const base = Math.max(0, Math.min(0xff00, address & 0xfff0));
-    setMemoryBase(base);
     now.current.memoryBase = base;
     if (now.current.running) return;                     // the loop will pick it up
     void enqueue(async () => {
-      const next = await api.view(base);
+      const { memory } = await api.view(base);
+      if (now.current.pending) now.current.pending = { ...now.current.pending, memory };
+      const next = now.current.snap && { ...now.current.snap, memory };
       now.current.snap = next;
       setSnap(next);
     });
@@ -186,9 +265,10 @@ export function useMachine(source: string, breakpoints: number[]) {
     void api.breakpoints(key ? key.split(",").map(Number) : []).catch(() => {});
   }, [key]);
 
+  const clocking = now.current.pending !== null;
   return {
-    snap, view, loaded, running, speed, message, memoryBase,
-    setSpeed, setMessage, load, step, back, reset, run, pause, configureCache, look,
+    snap, moment, loaded, running, speed, message, checked, clocking,
+    setSpeed, setMessage, load, step, clock, back, reset, run, pause, inspect, recall, configureCache, look: lookAtMemory,
   };
 }
 
