@@ -607,7 +607,9 @@ Circuit make_address_decoder() {
     c.open("video", "Video memory");
     const E picture = named(device * !a[11], "PICTURE");
     const E text = named(device * (a[11] * a[10]), "TEXT");
-    const E registers = named(device * (a[11] * !a[10]) * !(a[9] + a[8] + a[7]), "REGISTERS");
+    const E registers = device * (a[11] * !a[10]) * !(a[9] + a[8]);
+    const E first = named(registers * !a[7], "REGISTERS");
+    const E second = named(registers * a[7] * !a[6], "REGISTERS2");
     c.close();
 
     c.open("blocks", "Register blocks (3 to 8)");
@@ -615,7 +617,8 @@ Circuit make_address_decoder() {
     c.close();
 
     c.open("select", "Device select");
-    static const char* const NAMES[8] = {"KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM"};
+    static const char* const NAMES[12] = {"KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM",
+                                          "MOUSE", "GRAPHICS", "BLITTER", "PANEL"};
     Bus lines = {picture.node, text.node};
     std::vector<std::string> equations = {"PICTURE", "TEXT"};
     for (int i = 0; i < 8; i++) {
@@ -623,8 +626,12 @@ Circuit make_address_decoder() {
         std::string product;
         for (int b = 2; b >= 0; b--) product += std::string(product.empty() ? "" : "·") + (i >> b & 1 ? "" : "¬") + "A" + n(4 + b);
         c.terms.push_back({"Y" + n(i), product});
-        lines.push_back(c.And(registers.node, block[i], NAMES[i]));
+        lines.push_back(c.And(first.node, block[i], NAMES[i]));
         equations.push_back("REGISTERS·Y" + n(i));
+    }
+    for (int i = 0; i < 4; i++) {
+        lines.push_back(c.And(second.node, block[i], NAMES[8 + i]));
+        equations.push_back("REGISTERS2·Y" + n(i));
     }
     c.close();
     c.output("CS", lines, equations);
@@ -639,18 +646,19 @@ Circuit make_address_decoder() {
 Circuit make_interrupt() {
     Control k("interrupt", "Interrupt unit");
     Circuit& c = k.c;
-    const std::vector<E> asks = k.bus("Ask", 3, {"ASK_KEYBOARD", "ASK_TIMER", "ASK_SOUND"});
-    const std::vector<E> enable = k.bus("Enable", 3, {"EN_KEYBOARD", "EN_TIMER", "EN_SOUND"});
+    const std::vector<E> asks = k.bus("Ask", 4, {"ASK_KEYBOARD", "ASK_TIMER", "ASK_SOUND", "ASK_PANEL"});
+    const std::vector<E> enable = k.bus("Enable", 4, {"EN_KEYBOARD", "EN_TIMER", "EN_SOUND", "EN_PANEL"});
     const E busy = k.in("Busy"), fetch = k.in("FETCH");
     const std::vector<E> v = k.bus("V", 4, {"V0", "V1", "V2", "V3"});
     const E trap = k.in("Trap"), bad = k.in("Bad");
     c.open("request", "Request");
     const E want = named(asks[0] * enable[0] + asks[1] * enable[1] + asks[2] * enable[2], "REQUEST");
-    k.signal("Take", want * !busy * fetch);
+    const E panel = named(asks[3] * enable[3], "PANEL");
+    k.signal("Take", (want + panel) * !busy * fetch);
     c.close();
     const E take{&c, c.out[0].nodes[0], "Take"};
-    c.open("merge", "Vector 13 and trap request");
-    k.signal("VEC", {v[0] + take, v[1], v[2] + take, v[3] + take});
+    c.open("merge", "Vector 13 or 14, trap request");
+    k.signal("VEC", {v[0] + take * !panel, v[1] + take * panel, v[2] + take, v[3] + take});
     k.signal("TrapReq", trap + take);
     k.signal("FetchBad", bad + take);
     c.close();

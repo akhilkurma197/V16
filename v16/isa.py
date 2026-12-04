@@ -73,10 +73,12 @@ DATA_BASE = 0x2000
 STACK_TOP = 0xF000
 MEMORY_SIZE = 0x10000
 
-DISK_WORDS = 0x10000
+DISK_WORDS = 0x80000        # 2048 blocks of 256 words
+SURFACES, SURFACE_WORDS = 8, 0x8000
 APP_BASE = 0x4000         # where the monitor loads a program
 APP_WORDS = 4096
-UNITS = ("PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM")
+UNITS = ("PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM",
+         "MOUSE", "GRAPHICS", "BLITTER", "PANEL")
 
 FLAG_Z, FLAG_C, FLAG_N, FLAG_V = 1, 2, 4, 8
 
@@ -87,6 +89,7 @@ VECTOR_NAMES = {
     11: "Stack overflow",
     12: "Stack underflow",
     13: "Device interrupt",
+    14: "Front panel request",
 }
 DOUBLE_FAULT = 16
 

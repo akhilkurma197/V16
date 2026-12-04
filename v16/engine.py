@@ -14,7 +14,8 @@ MAX_LINES = 64
 
 STATUS = ("ready", "halted", "fault")
 STOP = ("limit", "halted", "fault", "breakpoint", "device")
-INPUTS = ("down", "up", "time")
+INPUTS = ("down", "up", "time", "mouse", "request", "date")
+MOUSE = ("move", "press", "release", "wheel up", "wheel down", "leave")
 EVENT_KINDS = ("", "fetch", "decode", "reg_read", "immediate", "alu", "flags", "mem_read",
                "mem_write", "reg_write", "pc", "sp", "trap", "branch", "halt")
 
@@ -59,8 +60,12 @@ class _Devices(C.Structure):
     _fields_ = [
         ("keys", C.c_uint8 * 16), ("key_count", u16), ("held", u16), ("mode", u16), ("cursor", u16),
         ("period", u16), ("alarm", u16), ("next_alarm", u64), ("midnight", u32),
-        ("tone", u16), ("length", u16), ("sounding", u16), ("tone_end", u64), ("disk", u16), ("random", u16),
+        ("tone", u16), ("length", u16), ("sounding", u16), ("tone_end", u64), ("disk", u32), ("random", u16),
         ("enable", u16), ("busy", u16), ("code_base", u16), ("code_end", u16), ("inputs", u32),
+        ("day", u32), ("volume", u16), ("wave", u16), ("down", u64 * 4), ("ask", u16), ("events", u32 * 16),
+        *((n, u16) for n in ("event_count", "lost", "mouse_x", "mouse_y", "buttons", "inside", "event_x", "event_y",
+                             "surface", "show_row", "draw_row", "size", "x", "y", "w", "h", "colour", "sx", "sy")),
+        ("requests", u16 * 8), ("request_count", u16), ("listen", u16), ("post", u16), ("active", u16),
     ]
 
 
@@ -87,6 +92,7 @@ def _open() -> C.CDLL:
         "devices": (None, [cpu, C.POINTER(_Devices)]), "is_code": (C.c_int, [cpu, u16]),
         "bus": (None, [cpu, C.POINTER(_BusUse), C.c_int]), "watch": (None, [cpu, u32]),
         "storage": (None, [cpu, C.c_int, C.c_int, C.POINTER(u16), C.c_int]),
+        "video": (None, [cpu, C.c_int, C.c_int, C.POINTER(u16)]),
         "state": (None, [cpu, C.POINTER(_State)]),
         "read": (None, [cpu, u16, C.c_int, C.POINTER(u16)]),
         "recent": (C.c_int, [cpu, C.c_int, C.POINTER(_Trace)]),
@@ -186,6 +192,18 @@ class Machine:
         """Tell the clock how many seconds have passed since midnight."""
         lib.v16_input(self._cpu, INPUTS.index("time"), seconds)
 
+    def set_date(self, days: int) -> None:
+        """Tell the clock how many days have passed since 1 January 2000."""
+        lib.v16_input(self._cpu, INPUTS.index("date"), days)
+
+    def mouse(self, event: str, x: int = 0, y: int = 0, button: int = 0) -> None:
+        """The mouse is at a dot of the display (0-255, 0-191). Buttons: 1 left, 2 right, 3 middle."""
+        lib.v16_input(self._cpu, INPUTS.index("mouse"), x | y << 8 | MOUSE.index(event) << 16 | button << 24)
+
+    def request(self, word: int) -> None:
+        """Something was pressed on the front panel."""
+        lib.v16_input(self._cpu, INPUTS.index("request"), word)
+
     @property
     def inputs(self) -> list[tuple[int, str, int]]:
         """Everything that arrived from outside: (instructions executed before it, kind, value)."""
@@ -201,7 +219,9 @@ class Machine:
     def devices(self) -> dict:
         d = _Devices()
         lib.v16_devices(self._cpu, d)
-        return {name: getattr(d, name) for name, _ in _Devices._fields_ if name != "keys"} | {"keys": list(d.keys[:d.key_count])}
+        return {name: getattr(d, name) for name, _ in _Devices._fields_ if name not in ("keys", "down", "events", "requests")} | {
+            "keys": list(d.keys[:d.key_count]), "events": list(d.events[:d.event_count]), "requests": list(d.requests[:d.request_count]),
+            "down": [code for code in range(256) if d.down[code >> 6] >> (code & 63) & 1]}
 
     def bus(self, clear: bool = False) -> dict[str, dict]:
         """Data accesses for each device, and for memory ("RAM"), since the last clear."""
@@ -213,6 +233,19 @@ class Machine:
     def watch(self, *units: str) -> None:
         """Make run() stop after the next access to one of these devices. None: do not stop."""
         lib.v16_watch(self._cpu, sum(1 << isa.UNITS.index(u) for u in units))
+
+    def read_video(self, surface: int = 0, row: int = 0, rows: int = 192) -> list[int]:
+        """Words of the graphics controller's memory, 64 for each row of 256 dots."""
+        if not (0 <= surface < isa.SURFACES and 0 <= row and 0 <= rows and row + rows <= 512):
+            raise ValueError("outside the video memory")
+        buffer = (u16 * (rows * 64))()
+        lib.v16_video(self._cpu, surface * isa.SURFACE_WORDS + row * 64, rows * 64, buffer)
+        return list(buffer)
+
+    def dots(self, surface: int = 0, row: int = 0, rows: int = 192) -> list[list[int]]:
+        """The same as colours, one list for each row."""
+        words = self.read_video(surface, row, rows)
+        return [[w >> s & 15 for w in words[64 * y:64 * y + 64] for s in (12, 8, 4, 0)] for y in range(rows)]
 
     def read_disk(self, at: int = 0, count: int = isa.DISK_WORDS) -> list[int]:
         self._check_disk(at, count)

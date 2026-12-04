@@ -53,7 +53,7 @@ public:
     // NPC, ALUOut, MDR and VEC are not part of the architecture, so the engine does not know them.
     // They start as 0, or as they were after another instruction if `inner` is given.
     void load(const State& start, const std::vector<u8>& memory, const std::bitset<0x10000>& executable,
-              const std::vector<u16>& storage, const std::array<u16, REGS>* inner = nullptr);
+              const World& world, const std::array<u16, REGS>* inner = nullptr);
     // Executes one instruction. Returns false if the CPU is stopped, or never finishes
     // (possible only with a fault injected).
     bool step(std::vector<Cycle>* cycles = nullptr);
@@ -71,10 +71,10 @@ public:
     std::vector<u8> memory;
     Cache cache;
     Devices devices;                 // its own set, reached through the gates of the address decoder
-    std::vector<u16> storage;
+    World world;
 
     // Empty if this machine's architectural state equals the engine's, else the first difference.
-    std::string compare(const State& engine, const std::vector<u8>& engine_memory, const std::vector<u16>& engine_storage) const;
+    std::string compare(const State& engine, const std::vector<u8>& engine_memory, const World& engine_world) const;
     std::string describe() const;    // JSON: parts, circuits, registers
 
 private:
@@ -95,7 +95,6 @@ private:
     std::vector<u64> ports_;
     std::bitset<0x10000> executable_;
     u64 now_ = 0;                    // cycle in which the instruction began
-    bool storage_written_ = false;
 };
 
 // Word-level multiply and divide block (not gates). Returns result, carry and overflow.

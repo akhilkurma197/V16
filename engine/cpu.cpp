@@ -8,10 +8,10 @@ static int unit_at(u16 address) {
     if (address < REGISTER_BASE) return U_PICTURE;
     if (address >= TEXT_BASE_ADDRESS) return U_TEXT;
     const int block = (address - REGISTER_BASE) / 16;
-    return block < 8 ? U_KEYS + block : UNITS;
+    return block < 12 ? U_KEYS + block : UNITS;
 }
 
-Cpu::Cpu() : memory_(0x10000), storage_(DISK_WORDS) { enable_history(true); }
+Cpu::Cpu() : memory_(0x10000) { enable_history(true); }
 
 void Cpu::clear() {
     const Cache old = s_.cache;
@@ -24,6 +24,7 @@ void Cpu::clear() {
     s_.cache.line_bytes = old.line_bytes;
     head_ = size_ = 0;
     inputs_.clear();
+    world_.reset_video();
 }
 
 void Cpu::load(u16 address, const u16* words, int count, bool executable) {
@@ -47,6 +48,9 @@ void Cpu::enable_history(bool on) {
     keep_history_ = on;
     history_.clear();
     if (on) history_.resize(HISTORY);
+    log_.clear();
+    log_.shrink_to_fit();
+    logged_ = 0;
     head_ = size_ = 0;
 }
 
@@ -117,7 +121,7 @@ u16 Cpu::read_memory(u16 address, u16 purpose) {
         value = peek(address);                         // video memory
     } else if (unit < UNITS) {
         const int reg = address / 2 % 8;
-        value = s_.devices.read(unit, reg, now_, storage_);
+        value = s_.devices.read(unit, reg, now_, world_);
         s_.devices.read_done(unit, reg);
     }
     if (address < DEVICE_BASE || unit < UNITS) note(unit, address, value, false);
@@ -134,14 +138,18 @@ void Cpu::write_memory(u16 address, u16 value, u16) {
     if (address < DEVICE_BASE) outcome = s_.cache.access(address, true, cycles);
     if (address < DEVICE_BASE || unit <= U_TEXT) {
         old = peek(address);
-        save(address, old, false);
+        undo_[undo_count_++] = {address, old};
         memory_[address] = u8(value);
         memory_[u16(address + 1)] = value >> 8;
     } else if (unit < UNITS) {
         const int reg = address / 2 % 8;
-        old = s_.devices.read(unit, reg, now_, storage_);
-        if (unit == U_DISK) save(s_.devices.disk, storage_[s_.devices.disk], true);
-        s_.devices.write(unit, reg, value, now_, storage_);
+        old = s_.devices.read(unit, reg, now_, world_);
+        cycles = s_.devices.write_cycles(unit, reg, value);
+        s_.devices.write(unit, reg, value, now_, world_, [this](const World::Change& c) {
+            if (!keep_history_) return;
+            if (log_.empty()) log_.resize(LOG);
+            log_[logged_++ % LOG] = c;
+        });
     }
     if (address < DEVICE_BASE || unit < UNITS) note(unit, address, value, true);
     event(MEMORY, EV_MEM_WRITE, address, value, old, outcome);
@@ -155,8 +163,6 @@ void Cpu::note(int unit, u16 address, u16 value, bool wrote) {
     use.address = address; use.value = value; use.pc = trace_.pc; use.wrote = wrote;
     if (watch_ >> unit & 1) watched_ = true;
 }
-
-void Cpu::save(u16 address, u16 old, bool storage) { undo_[undo_count_++] = {address, old, storage}; }
 
 void Cpu::push(u16 value, u16 purpose) {
     retired_.reads |= 1 << REG_SP;
@@ -302,9 +308,9 @@ void Cpu::enter_trap(u16 vector, u16 address, u16 resume) {
 }
 
 // Taken instead of an instruction, after one fetch cycle whose word is thrown away.
-void Cpu::interrupt() {
+void Cpu::interrupt(u16 vector) {
     trace_.words = 0;
-    enter_trap(VEC_DEVICE, s_.pc, s_.pc);
+    enter_trap(vector, s_.pc, s_.pc);
     if (s_.status == READY) s_.devices.busy = 1;
     trace_.cycles = 1 + retired_.memory;
 }
@@ -331,14 +337,16 @@ bool Cpu::step() {
     if (keep_history_) {
         record = &history_[head_];
         record->before = s_;
+        record->log = logged_;
     }
     trace_ = Trace{};
     trace_.pc = s_.pc;
     retired_ = Retired{};
     undo_count_ = 0;
 
-    if (s_.devices.pending(now_) & s_.devices.enable && !s_.devices.busy) {
-        interrupt();
+    const u16 asking = s_.devices.asks(now_) & s_.devices.enabled();
+    if (asking && !s_.devices.busy) {
+        interrupt(asking & IRQ_PANEL ? VEC_PANEL : VEC_DEVICE);
     } else {
         try {
             execute();
@@ -360,6 +368,7 @@ bool Cpu::step() {
         record->undo_count = undo_count_;
         head_ = (head_ + 1) % HISTORY;
         if (size_ < HISTORY) size_++;
+        while (size_ && logged_ - this->record(size_ - 1).log > LOG) size_--;      // the oldest changes were overwritten
     }
     return true;
 }
@@ -389,15 +398,16 @@ StopReason Cpu::run_cycles(u64 cycles, bool resume) {
 
 bool Cpu::step_back() {
     if (size_ == 0) return false;
+    changes(0, [this](const World::Change& c) { world_.undo(c); });
     head_ = (head_ + HISTORY - 1) % HISTORY;
     size_--;
     const Record& record = history_[head_];
     for (int i = record.undo_count - 1; i >= 0; i--) {
         const MemoryUndo& u = record.undo[i];
-        if (u.storage) { storage_[u.address] = u.old; continue; }
         memory_[u.address] = u8(u.old);
         memory_[u16(u.address + 1)] = u.old >> 8;
     }
+    logged_ = record.log;
     s_ = record.before;
     return true;
 }

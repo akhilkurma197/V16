@@ -7,6 +7,7 @@ namespace v16 {
 
 using u8 = std::uint8_t;
 using u16 = std::uint16_t;
+using i16 = std::int16_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
@@ -31,6 +32,7 @@ enum Mode : u8 { DIRECT, REGISTER, INDEXED, STACK };
 enum Vector : u16 {
     VEC_DIV_ZERO = 8, VEC_BAD_OPCODE, VEC_BAD_MEMORY, VEC_STACK_OVERFLOW, VEC_STACK_UNDERFLOW,
     VEC_DEVICE,          // taken between instructions when an enabled device asks (devices.hpp)
+    VEC_PANEL,           // the same for a request of the front panel
     DOUBLE_FAULT = 16,
 };
 

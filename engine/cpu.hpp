@@ -59,10 +59,7 @@ struct State {
     Devices devices;
 };
 
-struct MemoryUndo {
-    u16 address, old;
-    bool storage;            // a word of the disk, not of memory
-};
+struct MemoryUndo { u16 address, old; };
 
 // One executed instruction: enough to show it again, and to undo it.
 struct Record {
@@ -70,6 +67,7 @@ struct Record {
     Trace trace;
     MemoryUndo undo[4];
     int undo_count = 0;
+    u64 log = 0;             // its changes to disk and video memory begin here in the log
 };
 
 enum StopReason : int { STOP_LIMIT, STOP_HALTED, STOP_FAULT, STOP_BREAKPOINT, STOP_DEVICE };
@@ -83,6 +81,7 @@ struct BusUse {
 class Cpu {
 public:
     static constexpr int HISTORY = 8192;
+    static constexpr u64 LOG = 1 << 20;                  // changes of disk and video memory that are kept
 
     Cpu();
 
@@ -103,8 +102,11 @@ public:
     void set_inputs(const std::vector<Input>& inputs) { inputs_ = inputs; }
     const std::vector<Input>& inputs() const { return inputs_; }
     void deliver(Devices& to, u64 instructions, u64 now) const;
-    std::vector<u16>& storage() { return storage_; }     // survives clear()
-    const std::vector<u16>& storage() const { return storage_; }
+    World& world() { return world_; }                    // the disk survives clear()
+    const World& world() const { return world_; }
+    template <class F> void changes(int age, F f) const {           // newest first, of one recorded instruction
+        for (u64 i = age ? record(age - 1).log : logged_; i > record(age).log; i--) f(log_[(i - 1) % LOG]);
+    }
 
     const State& state() const { return s_; }
     const Trace* recent(int age) const;                  // 0 = latest
@@ -122,9 +124,8 @@ private:
     struct Trap { u16 vector, address, resume; };
 
     void execute();
-    void interrupt();
+    void interrupt(u16 vector);
     void note(int unit, u16 address, u16 value, bool wrote);
-    void save(u16 address, u16 old, bool storage);
     void enter_trap(u16 vector, u16 address, u16 resume);
     void event(Phase phase, EventKind kind, u16 a = 0, u16 b = 0, u16 c = 0, u16 d = 0);
     u16 fetch(u16 address, u16 index);
@@ -142,7 +143,7 @@ private:
 
     State s_;
     std::vector<u8> memory_;
-    std::vector<u16> storage_;
+    World world_;
     std::vector<Input> inputs_;
     std::bitset<0x10000> executable_, breakpoints_;
     BusUse bus_[UNITS + 1] = {};
@@ -158,6 +159,8 @@ private:
     int undo_count_ = 0;
 
     std::vector<Record> history_;
+    std::vector<World::Change> log_;
+    u64 logged_ = 0;
     int head_ = 0, size_ = 0;
     bool keep_history_ = true;
 };

@@ -581,7 +581,7 @@ def computer(session: Current) -> list[dict]:
 @app.get("/api/disk")
 def directory(session: Current) -> list[dict]:
     with session.lock:
-        there = disk.files(session.machine.read_disk())
+        there = disk.files(session.machine.read_disk(0, disk.MONITOR_WORDS))
     return [{"slot": slot, "name": f.name, "kind": "program" if f.kind == disk.PROGRAM else "text", "words": len(f.words), "code": f.code}
             for slot, f in there.items()]
 
@@ -596,7 +596,7 @@ def install(body: Install, session: Current) -> dict:
     with session.lock:
         if not any(session.machine.read_disk(0, 8)):
             session.machine.write_disk(list(disk.original()))
-        contents = session.machine.read_disk()
+        contents = session.machine.read_disk(0, disk.MONITOR_WORDS)
         try:
             file = disk.File(disk.clean_name(body.name), disk.PROGRAM, tuple(words), code)
             if file.name in ("MONITOR", *disk.COMMANDS):

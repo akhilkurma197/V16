@@ -88,8 +88,11 @@ API void v16_get_inputs(const Cpu* cpu, Input* out) { std::copy(cpu->inputs().be
 API void v16_set_inputs(Cpu* cpu, const Input* in, int count) { cpu->set_inputs({in, in + count}); }
 API void v16_devices(const Cpu* cpu, Devices* out) { *out = cpu->state().devices; }
 API void v16_storage(Cpu* cpu, int at, int count, u16* words, int write) {
-    if (write) std::copy(words, words + count, cpu->storage().begin() + at);
-    else std::copy_n(cpu->storage().begin() + at, count, words);
+    Store& disk = cpu->world().disk;
+    for (int i = 0; i < count; i++) if (write) disk.set(at + i, words[i]); else words[i] = disk[at + i];
+}
+API void v16_video(const Cpu* cpu, int at, int count, u16* words) {
+    for (int i = 0; i < count; i++) words[i] = cpu->world().video[at + i];
 }
 API void v16_bus(Cpu* cpu, BusUse* out, int clear) {
     std::copy(cpu->bus(), cpu->bus() + UNITS + 1, out);

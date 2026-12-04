@@ -15,7 +15,7 @@ namespace address_decoder { enum { CS, RAM, IO, Reg }; }
 namespace seq { enum { IRWrite, PendSet, EXTWrite, NPCWrite, AOWrite, FlagWrite, MDRWrite, RegWrite, SPWrite, PCWrite,
                        PCSrc, Taken, EnterTrap, StopCPU, NS }; }
 
-Hardware::Hardware() : memory(0x10000), storage(DISK_WORDS) {
+Hardware::Hardware() : memory(0x10000) {
     auto make = [](Circuit c) { return std::make_shared<const Circuit>(std::move(c)); };
     const auto read_mux = make(make_register_read());
     parts_ = {
@@ -52,11 +52,10 @@ Hardware::Hardware() : memory(0x10000), storage(DISK_WORDS) {
 }
 
 void Hardware::load(const State& s, const std::vector<u8>& mem, const std::bitset<0x10000>& executable,
-                    const std::vector<u16>& disk, const std::array<u16, REGS>* inner) {
+                    const World& outside, const std::array<u16, REGS>* inner) {
     const std::array<u16, REGS> kept = inner ? *inner : std::array<u16, REGS>{};      // `inner` may be our own registers
     memory = mem;
-    storage = disk;
-    storage_written_ = false;
+    world = outside;
     devices = s.devices;
     executable_ = executable;
     cache = s.cache;
@@ -172,7 +171,7 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     run(P_TRAP, {lines, state, b, u64(ir & 15), r[X_PENDING], fetch_odd, not_executable, result & 1,
                  u64(is_code(u16(result))), pushed < STACK_LIMIT || r[X_SP] > STACK_TOP,
                  r[X_SP] >= STACK_TOP, r[X_SP] >= STACK_TOP - 2});
-    run(P_INTERRUPT, {devices.pending(now_), devices.enable, devices.busy, state >> ST_FETCH & 1,
+    run(P_INTERRUPT, {devices.asks(now_), devices.enabled(), devices.busy, state >> ST_FETCH & 1,
                       out(P_TRAP, trap::VEC), out(P_TRAP, trap::TrapReq), out(P_TRAP, trap::FetchBad)});
     const u16 vector = u16(out(P_INTERRUPT, interrupt::VEC) * 2);
     const bool trap_req = out(P_INTERRUPT, interrupt::TrapReq), fetch_bad = out(P_INTERRUPT, interrupt::FetchBad);
@@ -208,6 +207,7 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     u8 outcome = 0;
     if (device) {
         duration = DEVICE_CYCLES;
+        if (writes) for (int unit = U_KEYS; unit < UNITS; unit++) if (select >> unit & 1) duration = std::max(duration, devices.write_cycles(unit, reg, data));
         outcome = DEVICE;
     } else if (ram) outcome = u8(cache.access(address, writes, duration));
     if (r[X_STATE] == ST_EXECUTE && operation != NOP && !trap_req) duration = operation == MUL ? 4 : 12;
@@ -274,7 +274,7 @@ u16 Hardware::bus_read(u64 select, bool ram, u16 address, int reg) const {
     if (select >> U_PICTURE & 1) data |= read(DEVICE_BASE | (address & 0x7FF));
     if (select >> U_TEXT & 1) data |= read(TEXT_BASE_ADDRESS | (address & 0x3FF));
     for (int unit = U_KEYS; unit < UNITS; unit++)
-        if (select >> unit & 1) data |= devices.read(unit, reg, now_, storage);
+        if (select >> unit & 1) data |= devices.read(unit, reg, now_, world);
     return data;
 }
 
@@ -284,8 +284,7 @@ void Hardware::bus_write(u64 select, bool ram, u16 address, int reg, u16 value) 
     if (select >> U_PICTURE & 1) put(DEVICE_BASE | (address & 0x7FF));
     if (select >> U_TEXT & 1) put(TEXT_BASE_ADDRESS | (address & 0x3FF));
     for (int unit = U_KEYS; unit < UNITS; unit++)
-        if (select >> unit & 1) devices.write(unit, reg, value, now_, storage);
-    storage_written_ |= select >> U_DISK & 1;
+        if (select >> unit & 1) devices.write(unit, reg, value, now_, world, [](const World::Change&) {});
 }
 
 bool Hardware::step(std::vector<Cycle>* trace) {
@@ -309,7 +308,7 @@ bool Hardware::step(std::vector<Cycle>* trace) {
     return false;
 }
 
-std::string Hardware::compare(const State& e, const std::vector<u8>& engine_memory, const std::vector<u16>& engine_storage) const {
+std::string Hardware::compare(const State& e, const std::vector<u8>& engine_memory, const World& engine_world) const {
     char text[160];
     const auto differ = [&](const char* what, unsigned mine, unsigned theirs) {
         std::snprintf(text, sizeof text, "%s: hardware %04X, engine %04X", what, mine, theirs);
@@ -332,7 +331,7 @@ std::string Hardware::compare(const State& e, const std::vector<u8>& engine_memo
                               engine_memory[i] | engine_memory[i + 1] << 8);
                 return text;
             }
-    std::array<u64, 64> mine{};
+    std::array<u64, 160> mine{};
     int at = 0;
     devices.each([&](const char*, u64 v) { mine[at++] = v; });
     at = 0;
@@ -342,9 +341,8 @@ std::string Hardware::compare(const State& e, const std::vector<u8>& engine_memo
         at++;
     });
     if (!wrong.empty()) return wrong;
-    // Both disks start equal, so they can only differ if this machine or (seen above, in the
-    // position) the engine has written a word.
-    if (storage_written_ && storage != engine_storage) return "Storage: a different word was written";
+    if (!(world.disk == engine_world.disk)) return "Storage: a different word was written";
+    if (!(world.video == engine_world.video)) return "Video memory: a different dot was drawn";
     if (cycles != e.cycles) return "Cycle count: hardware " + std::to_string(cycles) + ", engine " + std::to_string(e.cycles);
     if (instructions != e.instructions) return "Instruction count";
     return "";

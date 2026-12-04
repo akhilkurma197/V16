@@ -77,42 +77,39 @@ API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count, int keep) {
     count = std::min(count, cpu->history_size());
     const int total = std::min(count + 16, cpu->history_size());
     std::vector<u8> memory = cpu->memory();
-    std::vector<u16> storage = cpu->storage();
-    struct Redo { u16 address, value; bool storage; };
-    std::vector<std::vector<Redo>> redo(total);
+    World world = cpu->world();
+    std::vector<std::vector<MemoryUndo>> redo(total);
+    std::vector<std::vector<World::Change>> drawn(total);       // the same for disk and video memory
     for (int age = 0; age < total; age++) {
         const Record& r = cpu->record(age);
         for (int i = r.undo_count - 1; i >= 0; i--) {
             const u16 a = r.undo[i].address, high = u16(a + 1);
-            if (r.undo[i].storage) {
-                redo[age].insert(redo[age].begin(), {a, storage[a], true});
-                storage[a] = r.undo[i].old;
-                continue;
-            }
-            redo[age].insert(redo[age].begin(), {a, u16(memory[a] | memory[high] << 8), false});
+            redo[age].insert(redo[age].begin(), {a, u16(memory[a] | memory[high] << 8)});
             memory[a] = u8(r.undo[i].old);
             memory[high] = r.undo[i].old >> 8;
         }
+        cpu->changes(age, [&](const World::Change& c) {
+            drawn[age].push_back({c.at, (c.video ? world.video : world.disk)[c.at], c.video});
+            world.undo(c);
+        });
     }
     b->reply = "[";
     bool correct = false;                                    // the board may go on from where it is
     for (int age = total - 1; age >= std::max(0, count - keep); age--) {
         if (age >= count - 1 || !correct)
-            b->hw.load(cpu->record(age).before, memory, cpu->executable(), storage, age == total - 1 ? nullptr : &b->hw.regs);
+            b->hw.load(cpu->record(age).before, memory, cpu->executable(), world, age == total - 1 ? nullptr : &b->hw.regs);
         std::vector<Cycle> cycles;
         const u16 pc = b->hw.regs[X_PC];
         b->hw.step(age < count ? &cycles : nullptr);
-        for (const Redo& w : redo[age]) {
-            if (w.storage) { storage[w.address] = w.value; continue; }
-            memory[w.address] = u8(w.value); memory[u16(w.address + 1)] = w.value >> 8;
-        }
+        for (const MemoryUndo& w : redo[age]) { memory[w.address] = u8(w.old); memory[u16(w.address + 1)] = w.old >> 8; }
+        for (auto c = drawn[age].rbegin(); c != drawn[age].rend(); ++c) world.undo(*c);
         if (age >= count) continue;
         if (age) cpu->deliver(b->hw.devices, b->hw.instructions, b->hw.cycles);     // the next state already has them
         if (age && b->hw.status == READY) b->hw.devices.tick(b->hw.cycles);
         const State& after = age ? cpu->record(age - 1).before : cpu->state();
         std::string text;
         for (const Cycle& c : cycles) text += (text.empty() ? "" : ",") + write(c);
-        const std::string difference = b->hw.compare(after, memory, storage);
+        const std::string difference = b->hw.compare(after, memory, world);
         correct = difference.empty();
         b->reply += std::string(age == count - 1 ? "" : ",") + "{\"pc\":" + std::to_string(pc) + ",\"difference\":" +
                     quote(difference) + ",\"cycles\":[" + text + "]}";
@@ -125,12 +122,12 @@ API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count, int keep) {
 // comparing everything after every instruction. Returns how many instructions agreed.
 API u64 v16_hw_lockstep(Bench* b, Cpu* cpu, u64 limit) {
     b->difference.clear();
-    b->hw.load(cpu->state(), cpu->memory(), cpu->executable(), cpu->storage());
+    b->hw.load(cpu->state(), cpu->memory(), cpu->executable(), cpu->world());
     for (u64 i = 0; i < limit; i++) {
         if (cpu->state().status == READY) cpu->deliver(b->hw.devices, b->hw.instructions, b->hw.cycles);
         if (!cpu->step()) return i;
         b->hw.step();
-        b->difference = b->hw.compare(cpu->state(), cpu->memory(), cpu->storage());
+        b->difference = b->hw.compare(cpu->state(), cpu->memory(), cpu->world());
         if (!b->difference.empty()) return i;
     }
     return limit;
@@ -139,7 +136,7 @@ API const char* v16_hw_difference(Bench* b) { return b->difference.c_str(); }
 
 // Starts the hardware from the engine's current state and lets it execute alone, right or wrong.
 API const char* v16_hw_alone(Bench* b, const Cpu* cpu, u64 limit) {
-    b->hw.load(cpu->state(), cpu->memory(), cpu->executable(), cpu->storage());
+    b->hw.load(cpu->state(), cpu->memory(), cpu->executable(), cpu->world());
     for (u64 i = 0; i < limit && b->hw.step(); i++) {}
     const Hardware& h = b->hw;
     b->reply = "{\"status\":" + std::to_string(int(h.status)) + ",\"hung\":" + (h.hung ? "true" : "false") +
@@ -174,7 +171,7 @@ API int v16_hw_coverage(const Bench* b, const Cpu* cpu, int part, int limit, int
         Hardware hw = b->hw;
         hw.set_faults({});
         Cpu engine = *cpu;
-        hw.load(engine.state(), engine.memory(), engine.executable(), engine.storage());
+        hw.load(engine.state(), engine.memory(), engine.executable(), engine.world());
         std::vector<Cycle> cycles;
         for (int done = 0; done < limit; done++) {
             before.push_back(hw.regs);
@@ -212,12 +209,12 @@ API int v16_hw_coverage(const Bench* b, const Cpu* cpu, int part, int limit, int
             const auto execute = [&](int instruction) {
                 if (!running) {
                     for (; at < instruction; at++) engine.step();
-                    hw.load(engine.state(), engine.memory(), engine.executable(), engine.storage(), &before[instruction]);
+                    hw.load(engine.state(), engine.memory(), engine.executable(), engine.world(), &before[instruction]);
                 }
                 engine.step();
                 hw.step();
                 at++;
-                if (!hw.compare(engine.state(), engine.memory(), engine.storage()).empty()) noticed[i] = instruction;
+                if (!hw.compare(engine.state(), engine.memory(), engine.world()).empty()) noticed[i] = instruction;
                 running = at < int(before.size()) && hw.regs != before[at];
             };
             for (const Batch& batch : batches) {

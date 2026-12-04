@@ -10,6 +10,7 @@ from .engine import Machine
 
 ROOT = Path(__file__).resolve().parent.parent
 SLOT_WORDS = 4096
+MONITOR_WORDS = 0x10000      # the part of the disk with this layout; the rest belongs to the operating system (v16/system.py)
 FREE, PROGRAM, TEXT = range(3)
 COMMANDS = ("HELP", "FILES", "TYPE", "DELETE", "DEVICES", "MEM", "DUMP", "TIME", "CLS", "REBOOT")
 
@@ -92,7 +93,7 @@ def app_sources() -> dict[str, str]:
 @lru_cache
 def original() -> tuple[int, ...]:
     """The disk the computer is delivered with: every program in apps/ and every text in apps/*.txt."""
-    disk = [0] * isa.DISK_WORDS
+    disk = [0] * MONITOR_WORDS
     disk[0:8] = [ord(c) for c in "V16 DISK"]
     for name, source in app_sources().items():
         program = assemble_app(source)

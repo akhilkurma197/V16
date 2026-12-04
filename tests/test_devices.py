@@ -10,7 +10,7 @@ from v16 import isa
 from v16.hardware import Hardware, evaluate
 
 FRAME, MS, SECOND = 40_000, 2_400, 2_400_000
-FIXED = list(range(0xF800, 0xF880, 2))
+FIXED = list(range(0xF800, 0xF8C0, 2))
 WAIT = "LOADI R7, {n}\nW{l}: DEC R7\nJNZ W{l}\n"
 
 
@@ -42,7 +42,7 @@ def expected_device(address):
         return 0
     if address >= 0xFC00:
         return 1
-    return 2 + (address - 0xF800) // 16 if address < 0xF880 else None
+    return 2 + (address - 0xF800) // 16 if address < 0xF8C0 else None
 
 
 def test_address_decoder_for_every_address():
@@ -56,7 +56,7 @@ def test_address_decoder_for_every_address():
 
 
 def test_interrupt_unit_for_every_input():
-    cases = list(itertools.product(range(8), range(8), (0, 1), (0, 1), range(16), (0, 1), (0, 1)))
+    cases = list(itertools.product(range(16), range(16), (0, 1), (0, 1), range(16), (0, 1), (0, 1)))
     for (ask, enable, busy, fetch, v, trap, bad), out in zip(cases, evaluate("interrupt", cases)):
         take = int(bool(ask & enable) and not busy and fetch)
         assert out[0] == take
@@ -64,7 +64,7 @@ def test_interrupt_unit_for_every_input():
         if not take:
             assert out[1] == v
         elif v == 0:                        # the exception logic is silent in FETCH
-            assert out[1] == 13
+            assert out[1] == (14 if ask & enable & 8 else 13)       # the front panel goes first
 
 
 def test_sequencer_starts_a_trap_from_fetch():
@@ -80,7 +80,7 @@ def test_sequencer_starts_a_trap_from_fetch():
 
 
 def test_unused_addresses_read_zero_and_keep_nothing():
-    m = finish("LOADI R1, 77\nSTORE R1, [0xF880]\nLOAD R2, [0xF880]\nSTORE R1, [0xFBFE]\nLOAD R3, [0xFBFE]\n"
+    m = finish("LOADI R1, 77\nSTORE R1, [0xF8C0]\nLOAD R2, [0xF8C0]\nSTORE R1, [0xFBFE]\nLOAD R3, [0xFBFE]\n"
                "STORE R1, [0xF806]\nLOAD R4, [0xF806]\nHALT")
     assert registers(m)[2:5] == [0, 0, 0] and m.read(0xF800, 0x200) == [0] * 0x200
 
@@ -109,7 +109,7 @@ def test_random_device_traffic_in_lockstep():
             code += [isa.encode(0x09, rd=r), rng.randrange(0x10000)]
         for _ in range(300):
             address = rng.choice(FIXED * 8 + [0xF000 + 2 * rng.randrange(0x800)])
-            if address in (0xF860, 0xF874, 0xF876):       # interrupts and the window have their own tests
+            if address in (0xF860, 0xF874, 0xF876, 0xF8B4):       # interrupts and the window have their own tests
                 continue
             code += [isa.encode(rng.choice((0x0A, 0x0B)), rd=rng.randrange(8)), address]
         m = machine(f".org 0x100\n.word {', '.join(map(str, code))}\nHALT")
