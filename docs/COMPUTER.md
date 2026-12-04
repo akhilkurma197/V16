@@ -1,8 +1,12 @@
 # The V16 computer
 
 V16 is one processor with two workspaces. **CPU Lab** shows how the processor works.
-**V16 Computer** shows what it is for: a monitor, a keyboard, storage, sound and programs.
-Both look at the same machine. There is no second processor and no second copy of the state.
+**V16 Computer** shows what it is for: a desktop with windows, a keyboard, a mouse, storage, sound and
+programs. Both look at the same machine. There is no second processor and no second copy of the state.
+
+This document is the specification of the devices. [SYSTEM.md](SYSTEM.md) describes the software that
+uses them: the kernel, files, programs and the desktop. The computer can also be started with the
+software of the first version, the *maintenance monitor*. Sections 8 and 9 are about that one.
 
 ## 1. Who does what
 
@@ -28,7 +32,7 @@ The interface contains no game or command logic. If the processor stops, everyth
    memory. They do not use the cache and take 2 cycles (one wait state). Built from gates in the
    hardware model.
 2. **An interrupt request input.** Between two instructions the processor may be sent through
-   vector 13 by a device. The interrupt unit is built from gates and sits between the exception
+   vector 13 by a device, or through vector 14 by the front panel. The interrupt unit is built from gates and sits between the exception
    logic and the sequencer, both of which are unchanged. Interrupts are off until a program
    enables one, so every earlier program behaves exactly as before.
 3. **A program window.** Code must lie in `.text`, which only the host's loader can fill. Two
@@ -37,6 +41,8 @@ The interface contains no game or command logic. If the processor stops, everyth
    it memory is executable and protected from stores, exactly like `.text`. After reset it is empty.
 
 ## 4. Address map
+
+With the maintenance monitor. [SYSTEM.md](SYSTEM.md) has the map of V16/OS; from `0xEC00` up they are equal.
 
 | Range | Use |
 |---|---|
@@ -48,8 +54,8 @@ The interface contains no game or command logic. If the processor stops, everyth
 | `0x6000`–`0xEBBF` | Free for applications |
 | `0xEC00`–`0xEFFF` | Stack |
 | `0xF000`–`0xF7FF` | Picture memory, 32 × 32 words |
-| `0xF800`–`0xF87F` | Device registers, eight blocks of eight registers |
-| `0xF880`–`0xFBFF` | Nothing. Reads give 0, writes are lost |
+| `0xF800`–`0xF8BF` | Device registers, twelve blocks of eight registers |
+| `0xF8C0`–`0xFBFF` | Nothing. Reads give 0, writes are lost |
 | `0xFC00`–`0xFFFF` | Text memory, 32 columns × 16 rows |
 
 Address bits select the device:
@@ -58,7 +64,7 @@ Address bits select the device:
 A15 A14 A13 A12 = 1111           a device, not main memory
 A11 = 0                          PICTURE
 A11 = 1, A10 = 1                 TEXT
-A11 = 1, A10 = 0, A9..A7 = 000   register block A6 A5 A4
+A11 = 1, A10 = 0, A9 A8 = 00     register block A7 A6 A5 A4, 0 to 11
                                  A3 A2 A1 choose the register inside the block
 ```
 
@@ -74,6 +80,10 @@ Every register is one 16-bit word. R = read, W = write.
 | `F802` | `KEY_DATA` | R | Oldest waiting key press, and removes it. 0 if none. 1 up, 2 down, 3 left, 4 right, 5 action, 8 backspace, 10 enter, 27 escape, 32–126 ASCII |
 | `F804` | `FRAME` | R | Picture number: +1 every 40,000 cycles, 60 times a second at 2.4 MHz |
 | `F806` | `KEY_HELD` | R | Keys held down now: bit 0 up, 1 down, 2 left, 3 right, 4 action |
+| `F808` | `KEY_ASK` | RW | Write the code of any key; reading gives 1 while that key is held down |
+
+Further codes: 6 home, 7 end, 9 tab, 11 and 12 page up and down, 127 delete, and 128 + a letter for that
+letter with Ctrl.
 
 The keyboard remembers up to 16 presses. Further presses are lost until a program reads some.
 A press can be seen in `KEY_DATA`; a release can be seen in `KEY_HELD`.
@@ -82,7 +92,7 @@ A press can be seen in `KEY_DATA`; a release can be seen in `KEY_HELD`.
 
 | Address | Name | | Meaning |
 |---|---|---|---|
-| `F810` | `VIDEO_MODE` | RW | 0 picture, 1 text, 2 picture with text columns 24–31 beside it |
+| `F810` | `VIDEO_MODE` | RW | 0 picture, 1 text, 2 picture with text columns 24–31 beside it, 3 the picture of the graphics controller |
 | `F812` | `CURSOR` | RW | Bit 15 shows the cursor; bits 8–0 are its cell, row × 32 + column |
 
 Picture memory: the pixel in column x, row y is the word at `0xF000 + 64y + 2x`. Bits 3–0 are its
@@ -102,6 +112,7 @@ Colours: 0 black, 1 navy, 2 green, 3 teal, 4 maroon, 5 purple, 6 brown, 7 light 
 | `F826` | `HOURS` | R | Time of day |
 | `F828` | `MINUTES` | R | |
 | `F82A` | `SECONDS` | R | |
+| `F82C` | `DAY` | R | Days since 1 January 2000 |
 
 ### SOUND `0xF830`
 
@@ -110,16 +121,18 @@ Colours: 0 black, 1 navy, 2 green, 3 teal, 4 maroon, 5 purple, 6 brown, 7 light 
 | `F830` | `TONE` | RW | Frequency in hertz for the next note; 0 is silence |
 | `F832` | `LENGTH` | RW | Writing starts a note lasting this many milliseconds. 0 stops the sound |
 | `F834` | `PLAYING` | R | 1 until the note is over |
+| `F836` | `VOLUME` | RW | 0 to 15 |
+| `F838` | `WAVE` | RW | Shape of the tone: 0 square, 1 triangle, 2 sawtooth, 3 sine |
 
 ### DISK `0xF840`
 
-256 blocks of 256 words. The processor moves every word itself; there is no direct memory access.
+2,048 blocks of 256 words, 1 MB. The processor moves every word itself; there is no direct memory access.
 
 | Address | Name | | Meaning |
 |---|---|---|---|
 | `F840` | `DISK_BLOCK` | RW | Writing goes to the first word of that block |
 | `F842` | `DISK_WORD` | RW | Word inside the block, 0–255 |
-| `F844` | `DISK_DATA` | RW | Reads or writes the current word, then moves to the next one |
+| `F844` | `DISK_DATA` | RW | Reads or writes the current word, then moves to the next one, also into the next block |
 
 ### RANDOM `0xF850`
 
@@ -140,6 +153,9 @@ Colours: 0 black, 1 navy, 2 green, 3 teal, 4 maroon, 5 purple, 6 brown, 7 light 
 * An interrupt is taken before the next instruction when an enabled device asks and none is being
   handled. FLAGS and the address of that instruction are pushed, and the handler address is read
   from vector 13. This takes 1 cycle and three memory accesses, and counts as one step.
+* The front panel is the fourth input of the interrupt unit. It has its own enable, `PANEL_LISTEN`,
+  its own vector, 14, and goes first. So a program may use vector 13 for itself while the kernel still
+  hears the desktop.
 * `HALT` stops the processor for good. Interrupts do not wake it.
 
 ### SYSTEM `0xF870`
@@ -147,9 +163,75 @@ Colours: 0 black, 1 navy, 2 green, 3 teal, 4 maroon, 5 purple, 6 brown, 7 light 
 | Address | Name | | Meaning |
 |---|---|---|---|
 | `F870` | `MACHINE` | R | `0x5616` |
-| `F872` | `DEVICES` | R | Devices present, one bit for each block 0–7 |
+| `F872` | `DEVICES` | R | Devices present, one bit for each block 0–11 |
 | `F874` | `CODE_BASE` | RW | Program window: first address |
 | `F876` | `CODE_END` | RW | Program window: address after the last. Empty if not above `CODE_BASE` |
+| `F878` | `CYCLES_LOW` | R | Clock cycles since reset, bits 15–0 |
+| `F87A` | `CYCLES_HIGH` | R | Bits 31–16 |
+
+### MOUSE `0xF880`
+
+Positions are dots of the display, 0 to 255 and 0 to 191. The laptop says only where the pointer is and
+which button moved. What a click means is decided by the program that reads it.
+
+| Address | Name | | Meaning |
+|---|---|---|---|
+| `F880` | `MOUSE_STATUS` | R | Bit 0: an event is waiting. Bit 1: events were lost; reading clears it |
+| `F882` | `MOUSE_X` | R | Where the pointer is now |
+| `F884` | `MOUSE_Y` | R | |
+| `F886` | `MOUSE_BUTTONS` | R | Held now: bit 0 left, 1 right, 2 middle |
+| `F888` | `MOUSE_EVENT` | R | Oldest event, and removes it. Bits 7–0: 1 pressed, 2 released, 3 wheel up, 4 wheel down; bits 9–8: the button, 1 left, 2 right, 3 middle. 0 if none |
+| `F88A` | `EVENT_X` | R | Where the pointer was at the event read last |
+| `F88C` | `EVENT_Y` | R | |
+| `F88E` | `MOUSE_INSIDE` | R | 1 while the pointer is on the picture |
+
+Sixteen events wait at most. Movements are not events; they only change `MOUSE_X` and `MOUSE_Y`. The
+mouse does not interrupt.
+
+### GRAPHICS `0xF890`
+
+Video memory is separate from main memory: 8 surfaces of 256 × 512 dots with 16 colours, four dots in a
+word. The display shows 192 rows of one surface, so a surface has room for two pages and for sprites.
+
+| Address | Name | | Meaning |
+|---|---|---|---|
+| `F890` | `SURFACE` | RW | The surface that is shown and drawn on, 0–7 |
+| `F892` | `SHOW_ROW` | RW | First row the display shows |
+| `F894` | `DRAW_ROW` | RW | Row of the surface that is y = 0 for drawing |
+| `F896` | `VIDEO_DATA` | RW | The four dots at `X`, `Y`, the left one in bits 15–12. Then `X` goes to the next four, and to the next row at the edge |
+| `F898` | `DOT` | RW | The colour of the one dot at `X`, `Y` |
+| `F89A` | `CHAR` | W | Draws a character of 6 × 8 dots at `X`, `Y` and moves `X` on. `COLOUR`: bits 3–0 ink, 7–4 paper, bit 8 leaves what is behind |
+| `F89C` | `CHAR_SIZE` | RW | Dots of a character are 1 to 4 times as big |
+
+Row 511 of a surface holds its palette: 16 words with 5 bits each for red, green and blue.
+
+### BLITTER `0xF8A0`
+
+| Address | Name | | Meaning |
+|---|---|---|---|
+| `F8A0` | `X` | RW | Where to draw. Also used by GRAPHICS. Signed, so a shape may hang over the edge |
+| `F8A2` | `Y` | RW | |
+| `F8A4` | `W` | RW | Size |
+| `F8A6` | `H` | RW | |
+| `F8A8` | `COLOUR` | RW | |
+| `F8AA` | `SOURCE_X` | RW | Where to copy from, as rows of the surface |
+| `F8AC` | `SOURCE_Y` | RW | |
+| `F8AE` | `COMMAND` | W | 1 fill, 2 copy, 3 copy without dots of colour 0, 4 the same shape in one colour, 5 a frame |
+
+The `STORE` that starts a drawing keeps the bus until it is finished. Four dots take a cycle; a copy
+takes twice as long because it reads and writes. Filling the display takes 12,290 cycles, 5 ms.
+
+### PANEL `0xF8B0`
+
+The front panel carries the wishes of the desktop to the kernel. The laptop can only ask.
+
+| Address | Name | | Meaning |
+|---|---|---|---|
+| `F8B0` | `PANEL_STATUS` | R | Requests waiting, 8 at most |
+| `F8B2` | `PANEL_DATA` | R | Oldest request, and removes it. Bits 15–12: 1 open a file, 2 bring a program to the front, 3 close one, 4 sleep. Bits 11–0: which |
+| `F8B4` | `PANEL_LISTEN` | RW | 1 lets requests interrupt through vector 14 |
+| `F8B6` | `PANEL_POST` | RW | Two digits of a self-test display |
+| `F8B8` | `PANEL_ACTIVE` | RW | Lamp: the program that is running |
 
 ## 6. Time, and why everything can be replayed
 
@@ -188,7 +270,9 @@ as if both used the same chip. Lockstep therefore checks how the processor talks
 not the devices themselves. Those have their own tests (`tests/test_devices.py`), written from the
 tables above.
 
-## 8. Storage and files
+## 8. Storage and files of the maintenance monitor
+
+It uses the first 256 blocks of the disk. V16/OS never touches them.
 
 The disk is divided into 16 slots of 16 blocks. Slot 0 holds the directory. Slots 1–15 hold one file
 each, up to 4096 words. There is no allocation to get wrong.
@@ -205,7 +289,7 @@ Directory entry i is at word 16i of block 0:
 
 A program is a memory image for `0x4000`: code first, then its data.
 
-## 9. Boot and the monitor
+## 9. Boot and commands of the maintenance monitor
 
 1. The host places `system/monitor.asm` at `0x0100`, as a ROM would hold it, and resets the processor.
 2. The monitor sets up the screen, checks `MACHINE` and `DEVICES`, and prints what it found.
@@ -220,8 +304,8 @@ at the top of `system/monitor.asm`.
 
 ## 10. Limits
 
-* One program at a time, at one fixed address. There is no relocation and no memory protection
-  between a program and the monitor's data.
+* The monitor runs one program at a time, at one fixed address. V16/OS can suspend programs.
+* There is no relocation and no memory protection between a program and the system.
 * A program that loops forever or executes `HALT` stops the computer until it is reset.
 * Device access takes 2 cycles whatever the device. A real disk is far slower.
 * The shape of the characters belongs to the presentation, as in a display chip with its own

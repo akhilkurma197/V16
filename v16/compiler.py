@@ -424,6 +424,31 @@ def walk(e: Node | None):
             yield from walk(k)
 
 
+def without_value(f: "Function") -> Node | None:
+    """The first place, in the order of the text, where a variable of the function is read before it was given a value."""
+    known = set(f.params)
+
+    def visit(e: Node | None) -> Node | None:
+        if e is None:
+            return None
+        if e.kind == "set":
+            target, value = e.kids[:2]
+            wrong = visit(value) or (visit(target) if target.kind != "name" or e.value != "=" else None)
+            if target.kind == "name":
+                known.add(target.value)
+            return wrong
+        if e.kind == "address" and e.kids[0].kind == "name":
+            known.add(e.kids[0].value)
+        if e.kind == "name" and e.value in f.local and e.value not in known:
+            return e
+        for k in e.kids:
+            if wrong := visit(k):
+                return wrong
+        return visit(e.value) if isinstance(e.value, Node) else None
+
+    return visit(f.body)
+
+
 def log2(n: int) -> int | None:
     return n.bit_length() - 1 if n > 0 and n & (n - 1) == 0 else None
 
@@ -482,6 +507,8 @@ class Generator:
         self.put("CALL  F_MAIN")
         self.put("RET")
         for f in functions:
+            if wrong := without_value(f):
+                self.fail(wrong, f"'{wrong.value}' has no value yet")
             self.function(f)
         self.lines += ["", "        .data"]
         names = {e.value for f in functions for e in walk(f.body) if e.kind == "name"}

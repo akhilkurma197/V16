@@ -76,9 +76,10 @@ Two workspaces, always at the top: **CPU Lab** (green) and **V16 Computer** (blu
 same machine, so the row of execution controls below them never moves. In CPU Lab a breadcrumb
 shows depth (Board / ALU / Adder / Stage 5). Click goes in and Escape comes out.
 
-The computer is laid out like a desk: storage on the left, monitor and keyboard in the middle,
-devices on the right. The monitor is the only large bright object. Lamps light only when the engine
-counted an access, and keys light only while they are down.
+V16 Computer is a desktop with its own look, so that nobody confuses the two: neutral surfaces, one accent
+colour, light or dark, the typeface of the laptop, a drawn wallpaper. The green of the board is not used here.
+What the V16 draws is inside the windows, with whole pixels and its own palette. What the laptop draws is
+around them. Lamps light only when the engine counted an access. A window that says *Suspended* is.
 
 ## Honesty labels
 

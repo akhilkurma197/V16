@@ -4,6 +4,7 @@ import random
 
 import pytest
 
+from v16 import system
 from v16.assembler import assemble
 from v16.compiler import CompileError, compile_vc
 from v16.engine import Machine
@@ -168,3 +169,11 @@ def test_mistakes_are_reported(source, message):
     with pytest.raises(CompileError, match=message) as e:
         compile_vc("\n" + source, "test")
     assert e.value.line == 2 or "function main" in message
+
+
+@pytest.mark.parametrize("body, wrong", [
+    ("int a; a++;", "a"), ("int a, b; b = a;", "a"), ("int a; while (a) a--;", "a"), ("int a; if (a) a = 1;", "a"),
+    ("int a; a = 0; a++;", None), ("int a, b; for (a = 0; a < 3; a++) b = a;", None), ("int a = 4; putn(a);", None)])
+def test_reading_a_variable_without_a_value_is_reported(body, wrong):
+    built = system.build(f"void main() {{ {body} }}", "T")
+    assert [e.message for e in built.program.errors] == ([f"'{wrong}' has no value yet"] if wrong else [])

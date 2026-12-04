@@ -162,7 +162,8 @@ before the `CALL`: that would remove the return address. Use `[SP+2]` to read it
 | 11 | Stack overflow |
 | 12 | Stack underflow |
 | 13 | Device interrupt, only after a program enables one |
-| 14–15 | Free for software |
+| 14 | Interrupt of the front panel, only after the kernel enables it |
+| 15 | Free for software. V16/OS has its services there (`INT 15`) |
 
 * A memory access is invalid when the address is odd, when a store targets
   `.text`, or when the CPU fetches an instruction from outside `.text`. The program window of

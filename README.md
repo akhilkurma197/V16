@@ -6,8 +6,9 @@ assembler, machine code, processor, memory, devices, operating software and appl
 It has one processor and two workspaces:
 
 * **CPU Lab** shows how the processor works, down to single gates.
-* **V16 Computer** is the same processor with a monitor, keyboard, disk, timer and sound. Its
-  command interpreter and all its programs, Snake included, are V16 machine code.
+* **V16 Computer** is the same processor as a small personal computer: a desktop with windows, files, a
+  terminal, editors, 13 games and tools to write your own programs. The kernel and all these programs are V16
+  machine code. Pause any of them and look at the instruction it is executing.
 
 Switching between them never changes what is being executed.
 
@@ -37,10 +38,16 @@ Switching between them never changes what is being executed.
 | `engine/netlist.cpp`, `engine/circuits.cpp` | Gate simulator and the circuits built from gates |
 | `engine/hardware.cpp` | The clocked machine: registers, control unit, datapath |
 | `v16/waves.py` | Waveform search and VCD files |
-| `docs/COMPUTER.md` | The computer: address map, device registers, interrupts, disk, monitor |
+| `docs/COMPUTER.md` | The computer: address map, device registers, interrupts, disk |
 | `engine/devices.hpp` | The devices |
-| `system/monitor.asm` | Operating software: boot, commands, program loader, services |
-| `apps/` | Snake, lights, draw, bounce, music, clock, calculator, text editor, primes |
+| `docs/SYSTEM.md` | V16/OS: who does what, files, programs, services with examples, limits, tests |
+| `system/kernel.asm` | The kernel: self-test, files, loader, processes, services |
+| `docs/VC.md` | How to write programs, and the language VC |
+| `v16/compiler.py`, `system/lib/` | VC to V16 assembly, and its libraries |
+| `apps/os/` | The programs of V16/OS |
+| `v16/system.py` | Builds the disk image, and reads the file system for tests and the desktop |
+| `ui/src/desktop/` | The desktop of the laptop: windows, taskbar, studio, system monitor |
+| `system/monitor.asm`, `apps/*.asm` | The maintenance monitor and the programs of the first version |
 | `programs/` | 12 demonstration programs with their expected results |
 | `tests/` | Automated tests |
 
@@ -67,17 +74,25 @@ for long calculations.
 
 ### The computer
 
-1. Open *V16 Computer* and choose *Switch on*. The monitor tests memory and devices.
-2. Type `HELP`, or click a file. Clicking types its name on the V16 keyboard for you.
-3. Choose a device on the right to see who uses it, at which address, and how the address bits
-   choose it.
-4. *Stop at the next use* runs until an instruction touches that device, then opens CPU Lab on
-   that clock cycle.
-5. *Back 5 s* goes back in time and presses your keys again. *Step back* undoes one instruction.
+1. Open *V16 Computer* and press the power button. The kernel tests the processor, memory, devices and disk.
+2. Open programs from the desktop or the start menu (Ctrl+Space). One program runs at a time; the others are
+   suspended and go on where they were.
+3. The chip in a title bar stops the clock in that program and opens CPU Lab. *V16 COMPUTER* goes on with the
+   next instruction.
+4. *Devices*: choose one to see who uses it, at which address, and how the address bits choose it. *Stop at the
+   next use* runs until an instruction touches it, then opens CPU Lab on that clock cycle.
+5. The arrow at the left of the taskbar goes back 5 seconds and repeats your keys and clicks.
+6. *V16 Studio* translates your own program, puts it on the V16 disk and runs it. *Debug* stops at its first
+   instruction.
+7. *Snapshots* keeps the whole machine under a name. *System Monitor* shows who does what.
 
-In CPU Lab, *Display* beside *Inspect* shows the monitor while you step. *Put on V16 disk* turns
-your own program into a file that the computer can run. It is linked for address `0x4000` and
-returns to the monitor with `RET`.
+| Key | |
+|---|---|
+| F11 | Full screen |
+| Alt+Enter | One program fills the screen; Esc returns |
+| Alt+1 to Alt+9 | Window 1 to 9 |
+
+Files stay on the V16 disk, which is the file `storage/disk.img`. *Settings* can put back the original one.
 
 ### Looking inside
 
@@ -132,15 +147,17 @@ transfer, or a timing model.
 5. **Processor exceptions**: press Clock through the `DIV` to see a trap being entered, then Turbo.
 6. **Matrix by rows**, then **by columns**, Turbo: same instructions, different cache hit
    rate. Use *Performance → Run on all four designs*.
-7. **V16 Computer**: switch on, start Snake, then choose PICTURE and *Stop at the next use*. One
-   STORE, one pixel: follow it from the register through the address decoder.
-8. On that same `STORE`, open *Logic analyser*: the address bus, the data bus and `MemWrite` in one
+7. **V16 Computer**: switch on and watch the self-test. Open Snake from *Arcade* and play. Open *Devices*, choose
+   BLITTER and *Stop at the next use*: one `STORE` draws one square. Follow it from the register through the
+   address decoder, then go back and keep playing.
+8. In *V16 Studio*, change a word of the first program, press *Debug*, and step through its first instructions.
+9. On that same `STORE`, open *Logic analyser*: the address bus, the data bus and `MemWrite` in one
    clock cycle. Drag back to see where the program calculated the address.
-9. **Arithmetic and the ALU** again: open the ALU, the adder and full adder 3, break `S3`, then
+10. **Arithmetic and the ALU** again: open the ALU, the adder and full adder 3, break `S3`, then
    *Find the first error*. Repair it, and compare *Try every fault* with **ALU self-test**.
-10. *Circuit builder*: draw a full adder, or take *With a mistake* from the examples, install it and
+11. *Circuit builder*: draw a full adder, or take *With a mistake* from the examples, install it and
     find the first error. Then *Adder comparison*, *Longest carry*.
-11. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
+12. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
 
 ## Development
 
@@ -162,3 +179,4 @@ The pipeline and cache are timing models driven by the instructions the CPU exec
 They calculate when each step would happen; they never change results. Instruction fetch
 is assumed to take one cycle per word. The inside of a device is C++ code, not gates; the
 address decoder and the interrupt unit that connect devices to the processor are gates.
+SYSTEM.md lists the limits of the computer: one program runs at a time, and there is no memory protection.

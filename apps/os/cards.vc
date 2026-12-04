@@ -216,7 +216,7 @@ void main() {
     start();
     if (argument(doc_answer)) { copy(doc_name, doc_answer); read_cards(doc_answer); }
     choose_cards(); list();
-    last = -1;
+    last = -1; when = 0;
     while (1) {
         e = wait_event();
         k = e == KEY ? ev_key : 0;

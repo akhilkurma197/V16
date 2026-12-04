@@ -135,7 +135,7 @@ void draw(int alive) {                                // the whole picture, on t
 }
 int play() {
     int k, i, n, push, again, t;
-    score = 0; lives = 3; level = 0; count = 0; again = 0;
+    score = 0; lives = 3; level = 0; count = 0; again = 0; t = 0;
     for (i = 0; i < ROCKS; i++) size[i] = 3;
     clear(age, SHOTS);
     pages();

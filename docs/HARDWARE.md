@@ -126,7 +126,7 @@ with the gates.
 
 ### Address decoder
 
-Every data access passes through `make_address_decoder` (49 gates). Instruction fetches do not:
+Every data access passes through `make_address_decoder` (57 gates). Instruction fetches do not:
 code always comes from main memory.
 
 | Output | Equation |
@@ -136,21 +136,27 @@ code always comes from main memory.
 | `RAM` | `ACCESS·¬(A15·A14·A13·A12)` |
 | `PICTURE` | `IO·¬A11` |
 | `TEXT` | `IO·A11·A10` |
-| `REGISTERS` | `IO·A11·¬A10·¬(A9 + A8 + A7)` |
-| one of eight blocks | `REGISTERS·Yk`, where a 3-to-8 decoder makes `Yk` from A6 A5 A4 |
+| `REGISTERS` | `IO·A11·¬A10·¬(A9 + A8)·¬A7` |
+| `REGISTERS2` | `IO·A11·¬A10·¬(A9 + A8)·A7·¬A6` |
+| blocks 0 to 7 | `REGISTERS·Yk`, where a 3-to-8 decoder makes `Yk` from A6 A5 A4 |
+| blocks 8 to 11 | `REGISTERS2·Yk`, k = 0 to 3, with the same decoder |
 
-At most one of the 11 select lines is 1. Device accesses do not use the cache and take 2 cycles.
+At most one of the 15 select lines, main memory included, is 1. Device accesses do not use the cache and take 2 cycles.
 
 ### Interrupt unit
 
-`make_interrupt` (14 gates) sits between the exception logic and the sequencer, and neither of
+`make_interrupt` (19 gates) sits between the exception logic and the sequencer, and neither of
 them knows about it:
 
 ```
 REQUEST  = ASK_KEYBOARD·EN_KEYBOARD + ASK_TIMER·EN_TIMER + ASK_SOUND·EN_SOUND
-Take     = REQUEST·¬Busy·FETCH
+PANEL    = ASK_PANEL·EN_PANEL
+Take     = (REQUEST + PANEL)·¬Busy·FETCH
 TrapReq  = Trap + Take
-VEC      = V + Take·13
+VEC0     = V0 + Take·¬PANEL          13 = 1101, the devices
+VEC1     = V1 + Take·PANEL           14 = 1110, the front panel
+VEC2     = V2 + Take
+VEC3     = V3 + Take
 FetchBad = Bad + Take
 ```
 
@@ -291,6 +297,7 @@ full adder that is wrong in a single row of its truth table fails it
 | Address decoder | Every address, reading, writing and fetching |
 | Interrupt unit | Every input |
 | Computer | Boot, every command, every application and a whole game of Snake, with parts of each in lockstep |
+| V16/OS | Boot, kernel and desktop in lockstep, and parts of programs. [SYSTEM.md](SYSTEM.md) lists the tests |
 | Flip-flop | 300 random changes of D and clock |
 | Netlist shown on screen | Re-evaluated in Python from the published wiring |
 | Lockstep | All programs with both adders and four cache shapes, every exception, and 400 random machine-code programs that must cover all 34 instructions, invalid opcodes and all vectors |

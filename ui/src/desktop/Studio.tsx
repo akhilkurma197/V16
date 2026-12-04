@@ -13,6 +13,7 @@ use ui;
 
 void main() {
     int e, count;
+    count = 0;
     fill(0, 0, 256, 192, NAVY);
     letters(2);
     centred(40, "Hello, V16", WHITE + CLEAR);
