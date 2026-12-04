@@ -100,12 +100,15 @@ export class Probe {
 // ---------------------------------------------------------------- devices
 
 /** Lines of the address decoder, in order, and the registers of each block (docs/COMPUTER.md). */
-export const CHIPS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM"];
+export const CHIPS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM", "MOUSE", "GRAPHICS", "BLITTER", "PANEL"];
 const REGISTERS: Record<string, string[]> = {
-  KEYBOARD: ["KEY_STATUS", "KEY_DATA", "FRAME", "KEY_HELD"], VIDEO: ["VIDEO_MODE", "CURSOR"],
-  TIMER: ["MILLIS", "TIMER_PERIOD", "TIMER_DONE", "HOURS", "MINUTES", "SECONDS"], SOUND: ["TONE", "LENGTH", "PLAYING"],
+  KEYBOARD: ["KEY_STATUS", "KEY_DATA", "FRAME", "KEY_HELD", "KEY_ASK"], VIDEO: ["VIDEO_MODE", "CURSOR"],
+  TIMER: ["MILLIS", "TIMER_PERIOD", "TIMER_DONE", "HOURS", "MINUTES", "SECONDS", "DAY"], SOUND: ["TONE", "LENGTH", "PLAYING", "VOLUME", "WAVE"],
   DISK: ["DISK_BLOCK", "DISK_WORD", "DISK_DATA"], RANDOM: ["RANDOM"], IRQ: ["IRQ_ENABLE", "IRQ_PENDING", "IRQ_DONE"],
-  SYSTEM: ["MACHINE", "DEVICES", "CODE_BASE", "CODE_END"],
+  SYSTEM: ["MACHINE", "DEVICES", "CODE_BASE", "CODE_END", "CYCLES_LOW", "CYCLES_HIGH"],
+  MOUSE: ["MOUSE_STATUS", "MOUSE_X", "MOUSE_Y", "BUTTONS", "MOUSE_EVENT", "EVENT_X", "EVENT_Y", "INSIDE"],
+  GRAPHICS: ["SURFACE", "SHOW_ROW", "DRAW_ROW", "DATA", "DOT", "CHAR", "SIZE"],
+  BLITTER: ["X", "Y", "W", "H", "COLOUR", "SX", "SY", "COMMAND"], PANEL: ["PANEL_STATUS", "PANEL_DATA", "LISTEN", "POST", "ACTIVE"],
 };
 
 /** The device chosen in this cycle by the gates of the address decoder, or null for main memory. */

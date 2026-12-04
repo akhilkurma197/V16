@@ -28,7 +28,7 @@ function Registers() {
   const rows: [string, string, string][] = [
     ["F800", "Key waiting", d.key_count ? `yes, ${d.key_count}` : "no"],
     ["F806", "Keys held", hex(d.held)],
-    ["F810", "Video mode", `${d.mode} ${["picture", "text", "both"][d.mode] ?? ""}`],
+    ["F810", "Video mode", `${d.mode} ${["picture", "text", "both", "graphics"][d.mode] ?? ""}`],
     ["F812", "Cursor", d.cursor & 0x8000 ? `row ${d.cursor >> 5 & 15}, column ${d.cursor & 31}` : "hidden"],
     ["F822", "Timer period", `${d.period} ms`],
     ["F830", "Tone", `${d.tone} Hz`],

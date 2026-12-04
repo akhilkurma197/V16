@@ -10,7 +10,12 @@ const listeners = new Set<() => void>();
 /** Up to 60 of these arrive each second, so they bypass the state of the application. */
 export const frames = {
   get: () => latest,
-  publish(frame: Frame) { latest = frame; for (const tell of listeners) tell(); },
+  publish(frame: Frame) {
+    // The picture is sent only when it can have changed, so keep the last one.
+    if (!frame.video && frame.devices.mode === 3 && latest?.devices.surface === frame.devices.surface) frame.video = latest.video;
+    latest = frame;
+    for (const tell of listeners) tell();
+  },
   subscribe(tell: () => void) { listeners.add(tell); return () => { listeners.delete(tell); }; },
 };
 export const useFrame = () => useSyncExternalStore(frames.subscribe, frames.get);
@@ -37,9 +42,31 @@ const GLYPHS = FONT.split(" ").map((g) => g.match(/../g)!.map((b) => parseInt(b,
 export const DOTS = { w: 256, h: 192 };
 const CELL = { w: 8, h: 12 };
 
+const small = document.createElement("canvas");
+small.width = DOTS.w; small.height = DOTS.h;
+const dots = small.getContext("2d")!, image = dots.createImageData(DOTS.w, DOTS.h), pixels = new Uint32Array(image.data.buffer);
+
+/** The picture of the graphics controller: four dots in a word, then 16 colours with 5 bits each for red, green and blue. */
+export function paintVideo(g: CanvasRenderingContext2D, video: string, k: number) {
+  const bytes = Uint8Array.from(atob(video), (c) => c.charCodeAt(0)), words = new Uint16Array(bytes.buffer), rows = DOTS.w * DOTS.h / 4;
+  const five = (v: number) => (v & 31) * 255 / 31 | 0;
+  const colours = Array.from(words.subarray(rows, rows + 16), (c) => (0xff000000 | five(c) << 16 | five(c >> 5) << 8 | five(c >> 10)) >>> 0);
+  for (let i = 0, at = 0; i < rows; i++) {
+    const w = words[i];
+    pixels[at++] = colours[w >> 12]; pixels[at++] = colours[w >> 8 & 15]; pixels[at++] = colours[w >> 4 & 15]; pixels[at++] = colours[w & 15];
+  }
+  dots.putImageData(image, 0, 0);
+  g.imageSmoothingEnabled = false;
+  g.drawImage(small, 0, 0, DOTS.w * k, DOTS.h * k);
+}
+
 /** Draws a frame, 256 by 192 dots, each `k` canvas pixels wide. */
 export function paint(g: CanvasRenderingContext2D, frame: Frame, k: number) {
   const { mode, cursor } = frame.devices;
+  if (mode === 3) {
+    if (frame.video) paintVideo(g, frame.video, k);
+    return;
+  }
   g.fillStyle = COLOURS[0];
   g.fillRect(0, 0, DOTS.w * k, DOTS.h * k);
   if (mode !== 1) {

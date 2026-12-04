@@ -28,7 +28,7 @@ export interface CpuState {
 export interface Check { name: string; expected: number; actual: number; ok: boolean }
 export interface CacheLine { address: number; valid: boolean; dirty: boolean }
 
-export const UNITS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM"] as const;
+export const UNITS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM", "MOUSE", "GRAPHICS", "BLITTER", "PANEL"] as const;
 export type Unit = (typeof UNITS)[number];
 
 /** Device registers as the engine holds them (engine/devices.hpp). */
@@ -36,11 +36,40 @@ export interface DeviceState {
   keys: number[]; key_count: number; held: number; mode: number; cursor: number; period: number; alarm: number;
   tone: number; length: number; sounding: number; tone_end: number; disk: number; random: number;
   enable: number; busy: number; code_base: number; code_end: number; inputs: number;
+  day: number; midnight: number; volume: number; wave: number; events: number[]; event_count: number;
+  mouse_x: number; mouse_y: number; buttons: number; inside: number;
+  surface: number; show_row: number; draw_row: number; size: number; x: number; y: number; w: number; h: number; colour: number;
+  requests: number[]; post: number; active: number; listen: number;
 }
+
+/** One line of the kernel's table of processes. */
+export interface Process {
+  number: number; state: "running" | "suspended" | "waiting" | "starting"; file: number; surface: number; parent: number;
+  size: number; code: number; depth: number; folder: number; flags: number; mode: number;
+}
+export interface OsState {
+  current: number | null; list: Process[]; post: number;
+  crash: { count: number; exception: number; address: number; file: number };
+  files: number;                    // changes when the directory on the disk does
+}
+export interface OsFile {
+  number: number; path: string; name: string; kind: number; parent: number; words: number; day: number; minute: number; protected: boolean;
+  title?: string; console?: boolean; language?: string; best?: number;
+  info?: { about: string; icon: string; keys: string; kind: string; status: string };
+}
+export interface OsFiles { version: number; free: number; files: OsFile[] }
+export interface SavedState { number: number; name: string; time: string; instructions: number; pc: number; program: string; video: string | null }
+export interface Build { errors: AsmError[]; words: number; code: number; memory: number; title: string; assembly: string }
+export type MouseEvents = [event: "move" | "press" | "release" | "wheel up" | "wheel down" | "leave", x: number, y: number, button: number];
+/** What goes to the computer with the next stretch of time. */
+export interface Input { keys: [boolean, number][]; mouse: MouseEvents[]; requests: number[] }
 
 /** What somebody in front of the computer sees. */
 export interface Look {
-  program: string;                  // MONITOR, the name of a program, or "" when no monitor is running
+  kind: "system" | "monitor" | "";  // what was booted, or "" for a single program from CPU Lab
+  program: string;                  // KERNEL or MONITOR, the name or path of a program, or ""
+  video: string | null;             // 192 rows and 16 colours of the graphics controller, if they may have changed
+  system: OsState | null;
   picture: string;                  // 1024 colours, one hexadecimal digit each
   text: string;                     // 512 cells, four hexadecimal digits each
   playing: number;                  // milliseconds of the note that are left
@@ -167,13 +196,25 @@ export const api = {
   diagnose: (memory: number, source: string, here: boolean) => call<Diagnosis>("diagnose", { memory, source, here, trace: true }),
   coverage: (source: string, here: boolean, part: number) =>
     call<{ tried: number; noticed: number; missed: [number, number][] }>("coverage", { source, here, part }),
-  boot: (memory: number, new_disk: boolean) => call<Snapshot>("boot", { memory, new_disk, trace: true }),
-  frame: (cycles: number, keys: [boolean, number][], resume: boolean, watch: Unit[]) =>
-    call<Frame>("frame", { cycles, keys, resume, watch }),
+  boot: (memory: number, new_disk: boolean, what: "" | "system" | "monitor") => call<Snapshot>("boot", { memory, new_disk, what, trace: true }),
+  frame: (cycles: number, input: Input, resume: boolean, watch: Unit[]) =>
+    call<Frame>("frame", { cycles, ...input, resume, watch }),
   rewind: (memory: number, seconds: number) => call<Snapshot>("rewind", { memory, seconds, trace: true }),
   files: () => call<ComputerFile[]>("computer"),
   disk: () => call<DiskFile[]>("disk"),
   install: (name: string, source: string) => call<{ name: string; slot: number; words: number; code: number }>("install", { name, source }),
+  os: {
+    files: () => call<OsFiles>("os/files"),
+    surface: (surface: number) => call<{ video: string }>("os/surface", { surface }),
+    source: (name: string) => call<ComputerFile>("os/source", { name }),
+    sources: () => call<{ path: string; file: string; source: string }[]>("os/sources"),
+    build: (name: string, source: string) => call<Build>("os/build", { name, source }),
+    install: (name: string, source: string) => call<{ path: string; number: number; words: number; code: number }>("os/install", { name, source }),
+    snapshots: () => call<SavedState[]>("os/snapshots"),
+    snapshot: (name: string) => call<{ number: number }>("os/snapshot", { name }),
+    restore: (memory: number, number: number) => call<Snapshot>("os/restore", { memory, number, trace: true }),
+    forget: (number: number) => call<unknown>("os/forget", { memory: 0, number }),
+  },
 };
 
 export const hex = (value: number, digits = 4) => value.toString(16).toUpperCase().padStart(digits, "0");

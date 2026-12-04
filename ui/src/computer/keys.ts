@@ -2,7 +2,8 @@
 import { useEffect, useRef } from "react";
 
 const NAMED: Record<string, number> = {
-  ArrowUp: 1, ArrowDown: 2, ArrowLeft: 3, ArrowRight: 4, Backspace: 8, Enter: 10, Escape: 27,
+  ArrowUp: 1, ArrowDown: 2, ArrowLeft: 3, ArrowRight: 4, Home: 6, End: 7, Backspace: 8, Tab: 9, Enter: 10,
+  PageUp: 11, PageDown: 12, Escape: 27, Delete: 127,
 };
 
 export function codeOf(key: string): number {
@@ -11,15 +12,18 @@ export function codeOf(key: string): number {
 }
 
 /** Passes key presses to the computer while `on`, except those meant for a form or the browser. */
-export function useKeyboard(on: boolean, send: (down: boolean, code: number) => void) {
+export function useKeyboard(on: boolean, send: (down: boolean, code: number) => void, system = false) {
   const pass = useRef(send);
   pass.current = send;
   useEffect(() => {
     if (!on) return;
     const down = new Map<string, number>();              // physical key -> code it sent
     const press = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.altKey || e.metaKey || (e.target as Element).closest?.(".cm-editor, input:not([type=radio]), select")) return;
-      const code = codeOf(e.key);
+      if (e.altKey || e.metaKey || (e.target as Element).closest?.(".cm-editor, input:not([type=radio]), select, textarea")) return;
+      // V16/OS knows Ctrl with a letter as 128 plus its place in the alphabet. Tab moves through the page otherwise.
+      const letter = e.ctrlKey && system && !e.shiftKey && /^[a-z]$/i.test(e.key) ? 128 + e.key.toUpperCase().charCodeAt(0) - 64 : 0;
+      if (e.ctrlKey && !letter || e.key === "Tab" && !system) return;
+      const code = letter || codeOf(e.key);
       if (!code) return;
       e.preventDefault();                                // also keeps Space from pressing a button that has the focus
       down.set(e.code, code);
@@ -37,5 +41,5 @@ export function useKeyboard(on: boolean, send: (down: boolean, code: number) => 
     addEventListener("keyup", release);
     addEventListener("blur", letGo);
     return () => { removeEventListener("keydown", press); removeEventListener("keyup", release); removeEventListener("blur", letGo); letGo(); };
-  }, [on]);
+  }, [on, system]);
 }

@@ -1,0 +1,247 @@
+//! title: Paint
+//! about: Draws pictures with the mouse
+//! folder: /PROGRAMS/EDITORS
+//! icon: paint
+//! flags: ask
+//! keys: P pencil, E eraser, L line, R rectangle, O circle, F fill, 1-3 size, U undo, Del clears, Ctrl+S saves
+
+use ui;
+
+const TOP = 14, HEIGHT = 164, KEEP = 192;             // rows KEEP and below remember the picture for Undo
+const PENCIL = 0, ERASER = 1, LINE = 2, RECT = 3, CIRCLE = 4, FILL = 5;
+
+int tool, colour, size, changed;
+int x0, y0, last_x, last_y;
+int name[42], answer[42], words[64];
+int stack[1600];
+int faces[] = {"P", "E", "L", "R", "O", "F"};
+int hints[] = {"Pencil", "Eraser", "Line", "Rectangle", "Circle", "Fill"};
+
+// The blitter copies between rows of the same surface. The target counts from DRAW_ROW, the source from 0.
+void copy_rows(int from, int to) {
+    *0xF894 = to;
+    *0xF8A0 = 0; *0xF8A2 = 0; *0xF8A4 = 256; *0xF8A6 = HEIGHT; *0xF8AA = 0; *0xF8AC = from; *0xF8AE = 2;
+    *0xF894 = TOP;                                    // from now on row 0 is the first row of the picture
+}
+void remember() { copy_rows(TOP, KEEP); changed = 1; }
+void undo() { copy_rows(KEEP, TOP); }
+
+void bar() {
+    int i;
+    *0xF894 = 0;
+    fill(0, 0, 256, TOP, NAVY);
+    for (i = 0; i < 6; i++) button(1 + i * 16, 0, 15, faces[i], i == tool ? BLUE : GREY);
+    for (i = 1; i < 4; i++) { fill(84 + i * 16, 0, 15, 13, i == size ? BLUE : GREY); fill(92 + i * 15, 7 - i, 2 * i - 1, 2 * i - 1, WHITE); }
+    button(152, 0, 20, "Un", GREY); button(173, 0, 20, "Cl", GREY);
+    button(196, 0, 28, "Open", GREY); button(225, 0, 30, "Save", GREY);
+    for (i = 0; i < 16; i++) fill(i * 12, 178, 12, 14, i);
+    box(colour * 12, 178, 12, 14, colour == WHITE ? BLACK : WHITE);
+    fill(192, 178, 64, 14, NAVY);
+    text(196, 181, hints[tool], SILVER + CLEAR);
+    *0xF894 = TOP;
+}
+
+void block(int x, int y, int w, int h, int c) {       // a rectangle that stays inside the picture
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (y + h > HEIGHT) h = HEIGHT - y;
+    if (w > 0 && h > 0) fill(x, y, w, h, c);
+}
+void blob(int x, int y, int c) { block(x - size + 1, y - size + 1, size * 2 - 1, size * 2 - 1, c); }
+
+void stroke(int ax, int ay, int bx, int by, int c) {  // a line made of blobs
+    int dx, dy, sx, sy, error, twice;
+    dx = absolute(bx - ax); dy = -absolute(by - ay);
+    sx = ax < bx ? 1 : -1; sy = ay < by ? 1 : -1;
+    error = dx + dy;
+    while (1) {
+        blob(ax, ay, c);
+        if (ax == bx && ay == by) return;
+        twice = error + error;
+        if (twice >= dy) { error += dy; ax += sx; }
+        if (twice <= dx) { error += dx; ay += sy; }
+    }
+}
+void ring(int cx, int cy, int r, int c) {             // the midpoint circle
+    int x, y, d;
+    x = r; y = 0; d = 1 - r;
+    while (x >= y) {
+        blob(cx + x, cy + y, c); blob(cx - x, cy + y, c); blob(cx + x, cy - y, c); blob(cx - x, cy - y, c);
+        blob(cx + y, cy + x, c); blob(cx - y, cy + x, c); blob(cx + y, cy - x, c); blob(cx - y, cy - x, c);
+        y++;
+        if (d < 0) d += 2 * y + 1; else { x--; d += 2 * (y - x) + 1; }
+    }
+}
+void shape(int bx, int by) {
+    int a, b;
+    if (tool == LINE) stroke(x0, y0, bx, by, colour);
+    if (tool == RECT) {
+        a = smaller(x0, bx); b = smaller(y0, by);
+        bx = absolute(bx - x0); by = absolute(by - y0);
+        block(a, b, bx + 1, size, colour); block(a, b + by, bx + 1, size, colour);
+        block(a, b, size, by + 1, colour); block(a + bx, b, size, by + size, colour);
+    }
+    if (tool == CIRCLE) {
+        a = absolute(bx - x0); b = absolute(by - y0);
+        ring(x0, y0, larger(a, b) + smaller(a, b) / 3, colour);
+    }
+}
+
+// Fill an area of one colour: take a point, go left and right to the edges, and remember one point of
+// every piece of the same colour in the rows above and below.
+void flood(int x, int y, int c) {
+    int old, sp, left, in_above, in_below;
+    old = dot_at(x, y);
+    if (old == c) return;
+    sp = 2; stack[0] = x; stack[1] = y;
+    while (sp) {
+        sp -= 2; x = stack[sp]; y = stack[sp + 1];
+        if (dot_at(x, y) != old) continue;
+        while (x && dot_at(x - 1, y) == old) x--;
+        left = x; in_above = 0; in_below = 0;
+        while (x < 256 && dot_at(x, y) == old) {
+            if (y) {
+                if (dot_at(x, y - 1) != old) in_above = 0;
+                else if (!in_above && sp < 1598) { in_above = 1; stack[sp] = x; stack[sp + 1] = y - 1; sp += 2; }
+            }
+            if (y < HEIGHT - 1) {
+                if (dot_at(x, y + 1) != old) in_below = 0;
+                else if (!in_below && sp < 1598) { in_below = 1; stack[sp] = x; stack[sp + 1] = y + 1; sp += 2; }
+            }
+            x++;
+        }
+        fill(left, y, x - left, 1, c);
+    }
+}
+
+void say(int s) { *0xF894 = 0; status(s); wait_key(); bar(); }
+
+void save() {
+    int f, y, x, ok;
+    *0xF894 = 0;
+    copy(answer, name);
+    if (!name[0]) {
+        copy(answer, "/DRAWINGS/");
+        if (!ask("Save as", answer, 34)) { bar(); return; }
+        ending(answer, ".PIC");
+    }
+    f = open(answer, 1);
+    if (f == FAILED) { say("This file cannot be written"); return; }
+    copy(name, answer);
+    words[0] = 256; words[1] = HEIGHT;
+    ok = write(f, words, 2) == 2;
+    for (y = 0; y < HEIGHT; y++) {
+        *0xF894 = TOP;
+        *0xF8A0 = 0; *0xF8A2 = y;
+        for (x = 0; x < 64; x++) words[x] = *0xF896;
+        if (ok) ok = write(f, words, 64) == 64;
+    }
+    close(f);
+    changed = 0;
+    if (ok) bar(); else say("The disk is full");
+}
+int load(int path) {
+    int f, y, x, wide, high;
+    f = open(path, 0);
+    if (f == FAILED) return 0;
+    read(f, words, 2);
+    wide = words[0] >> 2; high = words[1];
+    if (!wide || below(64, wide) || below(HEIGHT, high)) { close(f); return 0; }
+    *0xF894 = TOP;
+    fill(0, 0, 256, HEIGHT, WHITE);
+    for (y = 0; y < high; y++) {
+        read(f, words, wide);
+        *0xF8A0 = 0; *0xF8A2 = y;
+        for (x = 0; x < wide; x++) *0xF896 = words[x];
+    }
+    close(f);
+    copy(name, path);
+    changed = 0;
+    return 1;
+}
+void open_picture() {
+    *0xF894 = 0;
+    copy(answer, "/DRAWINGS/");
+    if (ask("Open", answer, 34)) { ending(answer, ".PIC"); if (!load(answer)) say("This is no picture"); }
+    bar();
+}
+
+void choose(int k) {
+    int i;
+    for (i = 0; i < 6; i++) if (upper(k) == *(faces[i])) tool = i;
+    if (k >= '1' && k <= '3') size = k - '0';
+    if (k == 'u' || k == 'U' || k == KEY_CTRL + 26) undo();
+    if (k == KEY_CTRL + 19) save();
+    if (k == KEY_CTRL + 15) open_picture();
+    if (k == KEY_LEFT) colour = (colour - 1) & 15;
+    if (k == KEY_RIGHT) colour = (colour + 1) & 15;
+    if (k == KEY_DELETE) { remember(); fill(0, 0, 256, HEIGHT, WHITE); }
+    bar();
+}
+
+void draw_until_released() {                          // the button went down inside the picture
+    int x, y, down, e;
+    x = ev_x; y = ev_y - TOP;
+    remember();
+    if (tool == FILL) { flood(x, y, colour); return; }
+    x0 = x; y0 = y; last_x = x; last_y = y;
+    if (tool == PENCIL) blob(x, y, colour);
+    if (tool == ERASER) blob(x, y, WHITE);
+    down = 1;
+    while (down) {
+        e = event();
+        if (e == KEY) continue;
+        if (e == RELEASE) { down = 0; x = ev_x; y = ev_y; }
+        else {
+            if (!e) frame();
+            x = mouse_x(); y = mouse_y();
+            if (!e && !pressed()) down = 0;
+        }
+        y = y < TOP ? 0 : y >= TOP + HEIGHT ? HEIGHT - 1 : y - TOP;
+        if (x == last_x && y == last_y) continue;
+        if (tool < LINE) stroke(last_x, last_y, x, y, tool == PENCIL ? colour : WHITE);
+        else { undo(); shape(x, y); }
+        last_x = x; last_y = y;
+    }
+}
+
+int leave() {                                         // the window is to be closed: 1 if it may
+    int k;
+    if (!changed) return 1;
+    *0xF894 = 0;
+    status("Save the picture?  Y, N or Esc");
+    while (1) {
+        k = wait_key();
+        if (k == 'y' || k == 'Y') { save(); return !changed; }
+        if (k == 'n' || k == 'N' || k == KEY_CLOSE) return 1;
+        if (k == KEY_ESC) { bar(); return 0; }
+    }
+}
+
+void main() {
+    int e;
+    size = 1; colour = BLUE;
+    *0xF894 = TOP;
+    fill(0, 0, 256, HEIGHT, WHITE);
+    if (argument(answer)) load(answer);
+    copy_rows(TOP, KEEP);
+    bar();
+    while (1) {
+        e = wait_event();
+        if (e == KEY) {
+            if (ev_key != KEY_CLOSE) choose(ev_key);
+            else if (leave()) return;
+        }
+        if (e == PRESS) {
+            if (ev_y < TOP) {
+                if (ev_x < 97) choose(*(faces[(ev_x - 1) >> 4]));
+                else if (ev_x < 148) choose('0' + ((ev_x - 84) >> 4));
+                else if (ev_x < 173) undo();
+                else if (ev_x < 195) choose(KEY_DELETE);
+                else if (ev_x < 225) open_picture();
+                else save();
+            } else if (ev_y >= 178) { if (ev_x < 192) { colour = ev_x / 12; bar(); } }
+            else draw_until_released();
+        }
+    }
+}

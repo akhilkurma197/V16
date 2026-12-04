@@ -3,6 +3,8 @@
     python -m v16.server        then open http://127.0.0.1:8016
 """
 
+import base64
+import hashlib
 import threading
 import time
 from collections import OrderedDict, deque
@@ -13,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import builder, disk, isa
+from . import builder, disk, isa, system
 from . import waves as waveforms
 from .assembler import Program, assemble
 from .engine import Machine, compare
@@ -27,6 +29,7 @@ LOG_LENGTH = 24
 LOCKSTEP_LIMIT = 100_000   # instructions, about seven seconds
 ALONE_LIMIT = 10_000      # instructions a broken board may run by itself
 SECOND = 2_400_000         # clock cycles
+drive = system.Drive()     # the disk that stays when the computer is switched off
 
 app = FastAPI(title="V16")
 
@@ -50,7 +53,13 @@ class Session:
         self.saved: deque[Machine] = deque(maxlen=90)        # the machine once a second, to go back in time
         self.newest = 0                                      # instructions recorded, also after stepping back from there
         self.take = 0                                        # number of the recording
-        self.computer = False                                # the monitor was started, not a single program
+        self.computer = ""                                   # "system" V16/OS, "monitor", or "" for a single program
+        self.sent: tuple | None = None                       # which picture the interface has
+        self.written = False                                 # the disk may be different from the kept one
+        self.looked = 0.0
+        self.version = 0                                     # changes when files change
+        self.mark = b""
+        self.snapshots: dict[int, dict] = {}                 # named copies of the whole computer
         self.images = dict(disk.original_images())           # programs we can recognise in memory
         self.sources = {"MONITOR": disk.monitor_source(), **disk.app_sources()}
 
@@ -119,12 +128,45 @@ class Session:
             machine.run(ahead)
         machine.set_breakpoints(marks)
 
-    def boot(self, new_disk: bool = False) -> None:
-        now = time.localtime()
+    def boot(self, new_disk: bool = False, what: str = "") -> None:
+        """Switch on. `what` is "system" or "monitor", and stays what it was if it is not given."""
         self.saved.clear()
         self.forget()
-        disk.boot(self.machine, now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec, new_disk)
-        self.computer = True
+        self.sent = None
+        was, self.computer = self.computer, what or self.computer or "monitor"
+        seconds, day = clock()
+        if self.computer == "monitor":
+            disk.boot(self.machine, seconds, new_disk)
+            return
+        if new_disk:
+            system.insert(self.machine, system.original())
+        elif was != "system":                                # the drive is part of the machine: only a new one is empty
+            system.insert(self.machine, drive.load())
+        system.boot(self.machine, seconds, day)
+        self.written = True
+        self.keep(True)
+
+    def set_clock(self) -> None:
+        """The clock of the computer stands still while it is paused. Set it, like a radio clock does."""
+        seconds, day = clock()
+        d, cycles = self.machine.devices(), self.machine.state()["cycles"]
+        shown = d["midnight"] + cycles // SECOND
+        if abs(d["day"] * 86400 + shown - (day * 86400 + seconds)) > 2:
+            self.machine.set_time(seconds)
+            self.machine.set_date(day)
+            self.forget()
+
+    def keep(self, now: bool = False) -> None:
+        """Copy the disk to its file when something was written, at most every second."""
+        if self.computer != "system" or not self.written or (not now and time.monotonic() - self.looked < 1):
+            return
+        self.looked = time.monotonic()
+        self.written = False
+        mark = hashlib.md5(self.machine.disk_bytes(system.DIRECTORY * 256, 32 * system.ENTRIES)).digest()
+        if mark != self.mark:
+            self.mark = mark
+            self.version += 1
+        drive.save(self.machine)
 
     def run(self, cycles: int, resume: bool) -> str:
         """Run, keeping a copy of the machine for every second of its time."""
@@ -155,12 +197,32 @@ class Session:
         """Name of the program the computer is executing, found by comparing memory with the files we know."""
         if not self.computer:
             return ""
+        if self.computer == "system":
+            p = system.processes(self.machine)
+            file = next((row["file"] for row in p["list"] if row["number"] == p["current"]), None)
+            return "KERNEL" if file is None else self.file_path(file)
         d = self.machine.devices()
         size = (d["code_end"] - d["code_base"]) // 2
         if size <= 0:
             return "MONITOR"
         code = tuple(self.machine.read(d["code_base"], size))
         return next((name for name, words in self.images.items() if words == code), "PROGRAM")
+
+
+    def file_path(self, number: int) -> str:
+        """The path of a file, read from the directory on the disk."""
+        parts = []
+        while 0 < number < system.ENTRIES and len(parts) < 9:
+            e = self.machine.read_disk(system.DIRECTORY * 256 + 32 * number, 16)
+            parts.append("".join(chr(c) for c in e[2:14] if 32 <= c < 127))
+            number = e[1]
+        return "/" + "/".join(reversed(parts))
+
+
+def clock() -> tuple[int, int]:
+    """Seconds since midnight, and days since 1 January 2000."""
+    now = time.localtime()
+    return now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec, (int(time.time()) + now.tm_gmtoff) // 86400 - system.EPOCH
 
 
 _sessions: OrderedDict[str, Session] = OrderedDict()
@@ -208,6 +270,9 @@ class Frame(BaseModel):
     """Let the computer run for a while, after some keys went down or up."""
     cycles: int = Field(0, ge=0, le=24_000_000)
     keys: list[tuple[bool, Annotated[int, Field(ge=1, le=255)]]] = Field([], max_length=64)      # (down, code)
+    mouse: list[tuple[Literal["move", "press", "release", "wheel up", "wheel down", "leave"], Annotated[int, Field(ge=0, le=255)],
+                      Annotated[int, Field(ge=0, le=191)], Annotated[int, Field(ge=0, le=3)]]] = Field([], max_length=64)
+    requests: list[Annotated[int, Field(ge=0, le=0xFFFF)]] = Field([], max_length=8)      # of the front panel
     resume: bool = True
     watch: list[str] = Field([], max_length=len(isa.UNITS))
     trace: bool = False
@@ -238,6 +303,7 @@ class Adder(View):
 
 class Boot(View):
     new_disk: bool = False
+    what: Literal["", "system", "monitor"] = ""
 
 
 class Rewind(View):
@@ -245,7 +311,7 @@ class Rewind(View):
 
 
 class Install(Source):
-    name: str = Field(max_length=32)
+    name: str = Field(max_length=40)
 
 
 class Check(Source):
@@ -309,19 +375,35 @@ def describe(program: Program) -> dict:
     }
 
 
-def look(session: Session) -> dict:
+def look(session: Session, whole: bool = True) -> dict:
     """What somebody in front of the computer sees, and the state of each device."""
     machine = session.machine
     d = machine.devices()
     cycles = machine.state()["cycles"]
+    bus = machine.bus(clear=True)                            # since the last reply
+    session.written = session.written or bus["DISK"]["writes"] > 0
+    session.keep()
+    # The picture of the graphics controller is big, so it is sent only when it can have changed.
+    here, video = (d["surface"], d["show_row"]), None
+    if d["mode"] == 3 and (whole or here != session.sent or bus["GRAPHICS"]["writes"] or bus["BLITTER"]["writes"]):
+        session.sent = here
+        video = picture(machine, *here)
     return {
+        "kind": session.computer,
+        "video": video,
+        "system": {**system.processes(machine), "post": d["post"], "files": session.version} if session.computer == "system" else None,
         "program": session.program(),
         "picture": "".join(f"{w & 15:x}" for w in machine.read(0xF000, 1024)),
         "text": "".join(f"{w:04x}" for w in machine.read(0xFC00, 512)),
         "playing": max(0, d["tone_end"] - cycles) // 2400 if d["sounding"] else 0,
         "devices": d,
-        "bus": machine.bus(clear=True),       # since the last reply
+        "bus": bus,
     }
+
+
+def picture(machine: Machine, surface: int, row: int) -> str:
+    """192 rows of four dots in each word, then the 16 colours of this surface."""
+    return base64.b64encode(machine.video_bytes(surface, row) + machine.video_bytes(surface, 511, 1)[:32]).decode()
 
 
 def snapshot(session: Session, view: View, **extra) -> dict:
@@ -378,8 +460,9 @@ def load(body: Load, session: Current) -> dict:
     if not program.ok:
         raise HTTPException(422, "The program has errors")
     with session.lock:
+        session.keep(True)
         session.machine.load(program)
-        session.computer = False
+        session.computer = ""
         session.forget()
         session.saved.clear()
         return snapshot(session, body)
@@ -537,7 +620,7 @@ def settle(body: Settle, session: Current) -> dict:
 def boot(body: Boot, session: Current) -> dict:
     """Switch the computer on."""
     with session.lock:
-        session.boot(body.new_disk)
+        session.boot(body.new_disk, body.what)
         return snapshot(session, body)
 
 
@@ -550,12 +633,18 @@ def frame(body: Frame, session: Current) -> dict:
         machine = session.machine
         for down, code in body.keys:
             machine.press(code) if down else machine.release(code)
-        if body.keys:
+        for event, x, y, button in body.mouse:
+            machine.mouse(event, x, y, button)
+        for word in body.requests:
+            machine.request(word)
+        if body.keys or body.mouse or body.requests:
             session.forget()                                 # from here on things may happen differently
+        if body.resume and body.cycles and session.computer:
+            session.set_clock()
         machine.watch(*body.watch)
         stop = session.run(body.cycles, body.resume) if body.cycles else ""
         machine.watch()
-        return {"state": machine.state(), "stop": stop, **look(session)}
+        return {"state": machine.state(), "stop": stop, **look(session, whole=False)}
 
 
 @app.post("/api/rewind")
@@ -608,6 +697,161 @@ def install(body: Install, session: Current) -> dict:
         session.images[file.name] = file.words[:code]
         session.sources[file.name] = body.source
     return {"name": file.name, "slot": slot, "words": len(words), "code": code}
+
+
+# ---------------------------------------------------------------- V16/OS
+
+class Surface(BaseModel):
+    surface: int = Field(ge=0, lt=isa.SURFACES)
+
+
+class Name(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+
+
+class Number(View):
+    number: int
+
+
+@app.get("/api/os/files")
+def os_files(session: Current) -> dict:
+    """The file system of the disk as it is now, for the launcher and the desktop."""
+    with session.lock:
+        words = system.taken_out(session.machine)
+        version = session.version
+    if "".join(map(chr, (w for w in words[:6] if w < 128))) != system.MAGIC:
+        return {"version": version, "free": 0, "files": []}
+    fs = system.FileSystem(words)
+    out = []
+    for e in fs.entries():
+        path = fs.path(e.number)
+        item = {"number": e.number, "path": path, "name": e.name, "kind": e.kind, "parent": e.parent, "words": e.length,
+                "day": e.day, "minute": e.minute, "protected": e.protected}
+        if e.kind == system.PROGRAM:
+            content = fs.content(e)[:16]
+            item["title"] = system.title_of(content) if len(content) == 16 else e.name
+            item["console"] = len(content) == 16 and bool(content[5] & system.CONSOLE)
+            file, text = system.sources().get(path, ("", ""))
+            item["info"] = {key: system.meta(text, key) for key in ("about", "icon", "keys", "kind", "status")}
+            item["language"] = "VC" if file.endswith(".vc") else "assembly" if file else ""
+        out.append(item)
+    return {"version": version, "free": words[256 + system.DATA:256 + system.BLOCKS].count(0), "files": out}
+
+
+@app.post("/api/os/surface")
+def os_surface(body: Surface, session: Current) -> dict:
+    """The picture of a program that is not on the display now."""
+    with session.lock:
+        return {"video": picture(session.machine, body.surface, 0)}
+
+
+@app.post("/api/os/source")
+def os_source(body: Name, session: Current) -> dict:
+    """The assembly of the kernel or of a program, for CPU Lab. Programs the user wrote are known until the server stops."""
+    if body.name == "KERNEL":
+        return {"name": "KERNEL", "source": system.kernel_source(), "assembly": describe(system.kernel())}
+    built = session.sources.get(body.name) if isinstance(session.sources.get(body.name), system.App) else system.programs().get(body.name)
+    with session.lock:
+        words = system.taken_out(session.machine)
+    fs = system.FileSystem(words)
+    e = fs.find(body.name)
+    if not built or not e or fs.content(e) != built.words:
+        raise HTTPException(404, "The source of this program is not known")
+    return {"name": body.name, "source": built.source, "assembly": describe(built.program)}
+
+
+@app.get("/api/os/sources")
+def os_sources() -> list[dict]:
+    """What the programs of the system were written as, to read them and to start from them."""
+    return [{"path": path, "file": file, "source": text} for path, (file, text) in system.sources().items()]
+
+
+@app.post("/api/os/build")
+def os_build(body: Install) -> dict:
+    """Translate and assemble without writing anything."""
+    built = system.build(body.source, body.name or "program")
+    return {"errors": [e.as_dict() for e in built.program.errors], "words": len(built.words), "code": built.words[3] if built.words else 0,
+            "memory": built.words[4] if built.words else 0, "title": built.title, "assembly": built.source}
+
+
+@app.post("/api/os/install")
+def os_install(body: Install, session: Current) -> dict:
+    """Write a program to the disk of the computer, as a disk made on another computer would bring it."""
+    built = system.build(body.source, body.name)
+    if not built.program.ok:
+        e = built.program.errors[0]
+        raise HTTPException(422, f"Line {e.line}: {e.message}")
+    name = body.name.upper().removesuffix(".APP") + ".APP"
+    path = name if name.startswith("/") else f"/PROGRAMS/{name}"
+    with session.lock:
+        if session.computer != "system":
+            raise HTTPException(422, "Switch the V16 computer on first")
+        system.settled(session.machine)
+        fs = system.FileSystem(system.taken_out(session.machine))
+        old = fs.find(path)
+        try:
+            if not fs.valid:
+                raise ValueError("The disk has no file system")
+            if old and old.protected:
+                raise ValueError("A program of the system has this name")
+            e = fs.put(path, built.words)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        system.insert(session.machine, fs.words)
+        session.sources[path] = built
+        session.forget()
+        session.saved.clear()
+        session.written = True
+        session.keep(True)
+    return {"path": path, "number": e.number, "words": len(built.words), "code": built.code}
+
+
+@app.get("/api/os/snapshots")
+def snapshots(session: Current) -> list[dict]:
+    with session.lock:
+        return [{k: v for k, v in s.items() if k != "machine"} for s in session.snapshots.values()]
+
+
+@app.post("/api/os/snapshot")
+def take_snapshot(body: Name, session: Current) -> dict:
+    """Remember everything: registers, memory, devices, video memory and the disk."""
+    with session.lock:
+        number = max(session.snapshots, default=0) + 1
+        if len(session.snapshots) >= 12:
+            raise HTTPException(422, "Twelve snapshots are kept at most. Delete one first")
+        state, d = session.machine.state(), session.machine.devices()
+        session.snapshots[number] = {
+            "number": number, "name": body.name, "time": time.strftime("%H:%M:%S"), "instructions": state["instructions"], "pc": state["pc"],
+            "program": session.program(), "kind": session.computer, "machine": session.machine.copy(),
+            "video": picture(session.machine, d["surface"], d["show_row"]) if d["mode"] == 3 else None}
+        return {"number": number}
+
+
+@app.post("/api/os/restore")
+def restore_snapshot(body: Number, session: Current) -> dict:
+    """The whole computer becomes what it was, with its disk."""
+    with session.lock:
+        saved = session.snapshots.get(body.number)
+        if not saved:
+            raise HTTPException(404, "There is no such snapshot")
+        marks = session.machine.breakpoints
+        session.machine = saved["machine"].copy()
+        session.machine.enable_history()
+        session.machine.set_breakpoints(marks)
+        session.computer = saved["kind"]
+        session.saved.clear()
+        session.forget()
+        session.sent = None
+        session.written = True
+        session.keep(True)
+        return snapshot(session, body)
+
+
+@app.post("/api/os/forget")
+def forget_snapshot(body: Number, session: Current) -> dict:
+    with session.lock:
+        session.snapshots.pop(body.number, None)
+        return {}
 
 
 def start(body: Check, session: Session) -> Machine:
@@ -700,9 +944,10 @@ def diagnose(body: Diagnose, session: Current) -> dict:
         marks = session.machine.breakpoints
         session.machine.set_breakpoints(set())
         if not body.here:
+            session.keep(True)
             session.machine.load(first.program)
             session.forget()
-            session.computer = False
+            session.computer = ""
             session.saved.clear()
         session.machine.run(agreed + 1)
         session.machine.set_breakpoints(marks)

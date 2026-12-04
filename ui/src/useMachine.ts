@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type Check, type Frame, type Snapshot, type Stop, type Unit } from "./api";
+import { api, type Check, type Frame, type Input, type MouseEvents, type Snapshot, type Stop, type Unit } from "./api";
 import { frames } from "./computer/display";
 import type { Fault, HardwareStep } from "./hardware";
 
@@ -43,7 +43,7 @@ export function useMachine(source: string, breakpoints: number[]) {
   const now = useRef({
     source, speed, memoryBase: 0x2000, loaded, snap, running: false,
     moment: null as Moment | null, pending: null as Snapshot | null, next: null as Snapshot | null,
-    keys: [] as [boolean, number][], typing: [] as number[], watch: null as Unit | null, repeating: false,
+    keys: [] as [boolean, number][], mouse: [] as MouseEvents[], requests: [] as number[], typing: [] as number[], watch: null as Unit | null, repeating: false,
   });
   Object.assign(now.current, { source, speed });
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -143,7 +143,7 @@ export function useMachine(source: string, breakpoints: number[]) {
 
   const loadNow = useCallback(async () => {
     const text = now.current.source;
-    const next = text === COMPUTER ? await api.boot(now.current.memoryBase, false) : await api.load(text, now.current.memoryBase);
+    const next = text === COMPUTER ? await api.boot(now.current.memoryBase, false, "") : await api.load(text, now.current.memoryBase);
     now.current.loaded = text;
     setLoaded(text);
     setChecked({ count: 0, difference: "" });
@@ -156,14 +156,14 @@ export function useMachine(source: string, breakpoints: number[]) {
 
   // ---------------------------------------------------------------- keyboard and real time
 
-  /** Key changes that go with the next stretch of time. Typed lines go in one key at a time. */
-  const takeKeys = useCallback(() => {
+  /** What happened outside, to go in with the next stretch of time. Typed lines go in one key at a time. */
+  const takeInput = useCallback((): Input => {
     const n = now.current, keys = n.keys.splice(0, 60);
     if (n.typing.length && (frames.get()?.devices.key_count ?? 0) < 4) {
       const code = n.typing.shift()!;
       keys.push([true, code], [false, code]);
     }
-    return keys;
+    return { keys, mouse: n.mouse.splice(0, 60), requests: n.requests.splice(0, 8) };
   }, []);
 
   const key = useCallback((down: boolean, code: number) => {
@@ -171,8 +171,17 @@ export function useMachine(source: string, breakpoints: number[]) {
     if (!n.loaded) return;
     n.keys.push([down, code]);
     if (down && n.repeating) { n.repeating = false; setMessage(null); }
-    if (!n.running) void enqueue(async () => { frames.publish(await api.frame(0, takeKeys(), true, [])); });
-  }, [enqueue, takeKeys]);
+    if (!n.running) void enqueue(async () => { frames.publish(await api.frame(0, takeInput(), true, [])); });
+  }, [enqueue, takeInput]);
+
+  /** The mouse moved over the display, or a button changed. Only the last of several moves counts. */
+  const mouse = useCallback((...event: MouseEvents) => {
+    const list = now.current.mouse;
+    if (event[0] === "move" && list.at(-1)?.[0] === "move") list.pop();
+    if (now.current.running) list.push(event);
+  }, []);
+  /** Something was pressed on the front panel. */
+  const request = useCallback((word: number) => { now.current.requests.push(word); }, []);
 
   /** Types a line on the keyboard of the computer. */
   const type = useCallback((line: string) => { now.current.typing.push(...[...line].map((c) => c.charCodeAt(0))); }, []);
@@ -187,7 +196,7 @@ export function useMachine(source: string, breakpoints: number[]) {
       const time = performance.now();
       const cycles = Math.max(1, Math.round(Math.min(100, time - before) * CYCLES_PER_MS));
       before = time;
-      frame = await api.frame(cycles, takeKeys(), resume, n.watch ? [n.watch] : []);
+      frame = await api.frame(cycles, takeInput(), resume, n.watch ? [n.watch] : []);
       resume = false;
       frames.publish(frame);
       if (frame.stop !== "limit") break;
@@ -201,7 +210,7 @@ export function useMachine(source: string, breakpoints: number[]) {
     }
     settle(await api.view(n.memoryBase));
     return frame?.stop ?? "limit";
-  }, [settle, takeKeys, verify]);
+  }, [settle, takeInput, verify]);
 
   const load = useCallback(() => enqueue(async () => {
     await loadNow();
@@ -228,7 +237,7 @@ export function useMachine(source: string, breakpoints: number[]) {
     setMessage(null);
     const n = now.current, travel = 620;
     if (!n.pending) {
-      if (n.keys.length) frames.publish(await api.frame(0, takeKeys(), true, []));
+      if (n.keys.length || n.requests.length) frames.publish(await api.frame(0, takeInput(), true, []));
       const next = await api.step(n.memoryBase);
       if (!next.moved || !next.hardware) { settle(next); announce(next); return; }
       verify(next);
@@ -320,7 +329,7 @@ export function useMachine(source: string, breakpoints: number[]) {
           else announce(now.current.snap!);
           break;
         }
-        if (now.current.keys.length || now.current.typing.length) await api.frame(0, takeKeys(), true, []);
+        if (now.current.keys.length || now.current.typing.length || now.current.mouse.length || now.current.requests.length) await api.frame(0, takeInput(), true, []);
         const turbo = now.current.speed === "turbo";
         const next = await api.run(now.current.memoryBase, turbo ? TURBO_BATCH : 1, resume);
         resume = false;
@@ -338,16 +347,16 @@ export function useMachine(source: string, breakpoints: number[]) {
       now.current.running = false;
       setRunning(false);
     });
-  }, [announce, enqueue, ensureLoaded, live, look, mistake, play, settle, takeKeys, verify]);
+  }, [announce, enqueue, ensureLoaded, live, look, mistake, play, settle, takeInput, verify]);
 
   /** Switches the computer on, or off and on again. */
-  const boot = useCallback(async (newDisk = false) => {
+  const boot = useCallback(async (what: "" | "system" | "monitor" = "", newDisk = false) => {
     pause();
     setMessage(null);
     const n = now.current;
-    Object.assign(n, { keys: [], typing: [], watch: null });
+    Object.assign(n, { keys: [], mouse: [], requests: [], typing: [], watch: null });
     await enqueue(async () => {
-      const next = await api.boot(n.memoryBase, newDisk);
+      const next = await api.boot(n.memoryBase, newDisk, what);
       n.loaded = COMPUTER;
       setLoaded(COMPUTER);
       setChecked({ count: 0, difference: "" });
@@ -465,7 +474,7 @@ export function useMachine(source: string, breakpoints: number[]) {
   const clocking = now.current.pending !== null;
   return {
     snap, moment, latest: now.current.pending ?? now.current.next ?? snap, loaded, running, online, speed, message, checked, clocking, caught,
-    key, type, boot, rewind, catchDevice,
+    key, mouse, request, type, boot, rewind, catchDevice,
     setSpeed, setMessage, load, step, clock, back, reset, run, pause, inspect, recall, seek, setFaults, alter, diagnose, configureCache, look: lookAtMemory,
   };
 }

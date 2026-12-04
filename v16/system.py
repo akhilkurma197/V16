@@ -5,8 +5,10 @@ structures with its own instructions; docs/SYSTEM.md describes them. This module
 before the computer is switched on, and lets the interface show what is on it.
 """
 
+import os
 import re
 import time
+from array import array
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -307,6 +309,58 @@ def processes(machine: Machine) -> dict:
     current = machine.read(symbols["CURRENT"])[0]
     count, what, where, file = machine.read(symbols["NOTES"], 4)
     return {"current": current if current < 8 else None, "list": rows, "crash": {"count": count, "exception": what, "address": where, "file": file}}
+
+
+# ---------------------------------------------------------------- what stays when everything is switched off
+
+class Drive:
+    """The disk of the computer as a file of this project. Only the file system is kept, not the swap area."""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or Path(os.environ.get("V16_STORAGE") or ROOT / "storage") / "disk.img"
+        self.saved: bytes | None = None
+
+    def load(self) -> list[int]:
+        """The kept disk, or a new original one."""
+        try:
+            data = self.path.read_bytes()
+        except OSError:
+            data = b""
+        if len(data) != 2 * FileSystem.WORDS:
+            return list(original())
+        self.saved = data
+        return list(array("H", data))
+
+    def save(self, machine: Machine) -> bool:
+        """Keep the file system if it has changed. The old file is replaced only when the new one is complete."""
+        data = machine.disk_bytes(FS * 256, FileSystem.WORDS)
+        if data == self.saved:
+            return False
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        new = self.path.with_suffix(".new")
+        new.write_bytes(data)
+        for attempt in range(5):                               # another program may be looking at the file
+            try:
+                new.replace(self.path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
+        self.saved = data
+        return True
+
+
+def settled(machine: Machine) -> None:
+    """Run until the kernel is not in the middle of a service, so that the disk can be changed from outside."""
+    busy = kernel().symbols["BUSY"]
+    marks = set(machine.breakpoints)
+    machine.set_breakpoints(set())
+    for _ in range(20_000):
+        if not machine.read(busy)[0] or machine.state()["status"] != "ready":
+            break
+        machine.run(20)
+    machine.set_breakpoints(marks)
 
 
 def screen(machine: Machine, surface: int = 0, row: int = 0) -> list[str]:

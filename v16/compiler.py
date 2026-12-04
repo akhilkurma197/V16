@@ -491,11 +491,17 @@ class Generator:
                 other = self.p.variables.get(e.value)
                 if other and other not in todo:
                     todo.append(other)
-        for v in todo:
+        for v in sorted(todo, key=lambda v: not v.values):
+            if not v.values and self.texts:                  # zeros last: the file on the disk leaves them out
+                self.put_texts()
             self.data(v)
+        self.put_texts()
+        return "\n".join(self.lines) + "\n"
+
+    def put_texts(self) -> None:
         for text, label in self.texts.items():
             self.lines.append(f"{label}: .word " + ", ".join(map(str, [*map(ord, text), 0])))
-        return "\n".join(self.lines) + "\n"
+        self.texts = {}
 
     def data(self, v: Variable) -> None:
         words = []

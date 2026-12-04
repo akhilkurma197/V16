@@ -4,3 +4,4 @@ engine/build/
 ui/dist/
 *.tsbuildinfo
 .claude/
+storage/

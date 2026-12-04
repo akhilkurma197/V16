@@ -11,13 +11,17 @@ const INFO: Record<Unit, Info> = {
   PICTURE: { range: "F000–F7FF", about: "One word for each of the 32 × 32 pixels. A STORE here changes a pixel.", facts: (f) => `${plural([...f.picture].filter((c) => c !== "0").length, "pixel")} lit` },
   TEXT: { range: "FC00–FFFF", about: "One word for each character: its code and two colours.", facts: (f) => `${plural(f.text.match(/..../g)!.filter((w) => parseInt(w.slice(2), 16) > 32).length, "character")} on the screen` },
   KEYBOARD: { range: "F800–F80F", about: "Remembers key presses until a program reads them, one LOAD each.", facts: (f) => `${plural(f.devices.key_count, "key")} waiting` },
-  VIDEO: { range: "F810–F81F", about: "Chooses picture or text, and places the cursor.", facts: (f) => `Mode ${f.devices.mode}: ${["picture", "text", "picture with text beside it"][f.devices.mode] ?? "unknown"}` },
+  VIDEO: { range: "F810–F81F", about: "Chooses picture or text, and places the cursor.", facts: (f) => `Mode ${f.devices.mode}: ${["picture", "text", "picture with text beside it", "graphics controller"][f.devices.mode] ?? "unknown"}` },
   TIMER: { range: "F820–F82F", about: "Counts milliseconds, and can ring at regular intervals.", facts: (f) => (f.devices.period ? `Rings every ${f.devices.period} ms` : "No alarm set") },
   SOUND: { range: "F830–F83F", about: "Two STOREs play a note: its pitch, then its length.", facts: (f) => (f.playing ? `Playing ${f.devices.tone} Hz for ${f.playing} ms more` : "Silent") },
-  DISK: { range: "F840–F84F", about: "256 blocks of 256 words. The program moves every word itself.", facts: (f) => `At block ${f.devices.disk >> 8}, word ${f.devices.disk & 255}` },
+  DISK: { range: "F840–F84F", about: "2,048 blocks of 256 words. The program moves every word itself.", facts: (f) => `At block ${f.devices.disk >> 8}, word ${f.devices.disk & 255}` },
   RANDOM: { range: "F850–F85F", about: "A shift register with feedback gives a new number at each LOAD.", facts: (f) => `Next state follows ${hex(f.devices.random)}` },
   IRQ: { range: "F860–F86F", about: "Decides which devices may interrupt the processor.", facts: (f) => `May interrupt: ${asked(f.devices)}${f.devices.busy ? ". One is being handled" : ""}` },
   SYSTEM: { range: "F870–F87F", about: "Identifies the computer, and marks the memory that holds a loaded program.", facts: (f) => (f.devices.code_end > f.devices.code_base ? `Program in ${hex(f.devices.code_base)}–${hex(f.devices.code_end - 1)}` : "No program loaded") },
+  MOUSE: { range: "F880–F88F", about: "Where the mouse is, which buttons are down, and presses and releases in the order they happened.", facts: (f) => `At ${f.devices.mouse_x}, ${f.devices.mouse_y}. ${plural(f.devices.event_count, "event")} waiting` },
+  GRAPHICS: { range: "F890–F89F", about: "Its own memory holds 8 pictures of 256 × 512 dots. Chooses one, and which rows are shown and drawn on.", facts: (f) => `Surface ${f.devices.surface}, shown from row ${f.devices.show_row}, drawn from row ${f.devices.draw_row}` },
+  BLITTER: { range: "F8A0–F8AF", about: "Fills and copies rectangles of dots. The STORE that starts it takes longer for a bigger one.", facts: (f) => `Rectangle ${f.devices.w} × ${f.devices.h} at ${f.devices.x}, ${f.devices.y}` },
+  PANEL: { range: "F8B0–F8BF", about: "The buttons outside the display: open, show and close programs. It interrupts the processor with vector 14.", facts: (f) => `Self-test code ${hex(f.devices.post, 2)}. ${f.devices.active ? `Process ${f.devices.active - 1} has the display` : "No program has the display"}` },
 };
 
 interface Use { last: BusUse | null; rate: number; lit: boolean }
@@ -60,7 +64,7 @@ function useUses(): Uses {
 export function Address({ unit, address }: { unit: string; address: number }) {
   const all = bits(address), block = unit !== "PICTURE" && unit !== "TEXT";
   const groups: [string, number, number][] = block
-    ? [["device", 0, 4], ["registers", 4, 9], [unit.toLowerCase(), 9, 12], ["which one", 12, 15], ["", 15, 16]]
+    ? [["device", 0, 4], ["registers", 4, 8], [unit.toLowerCase(), 8, 12], ["which one", 12, 15], ["", 15, 16]]
     : unit === "PICTURE" ? [["device", 0, 4], ["picture", 4, 5], ["row", 5, 10], ["column", 10, 15], ["", 15, 16]]
       : [["device", 0, 4], ["text", 4, 6], ["row", 6, 10], ["column", 10, 15], ["", 15, 16]];
   return (

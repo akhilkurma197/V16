@@ -247,6 +247,18 @@ class Machine:
         words = self.read_video(surface, row, rows)
         return [[w >> s & 15 for w in words[64 * y:64 * y + 64] for s in (12, 8, 4, 0)] for y in range(rows)]
 
+    def video_bytes(self, surface: int = 0, row: int = 0, rows: int = 192) -> bytes:
+        """The same words as two bytes each, low byte first, for the interface."""
+        buffer = (u16 * (rows * 64))()
+        lib.v16_video(self._cpu, surface * isa.SURFACE_WORDS + min(row, 512 - rows) * 64, rows * 64, buffer)
+        return bytes(buffer)
+
+    def disk_bytes(self, at: int, count: int) -> bytes:
+        self._check_disk(at, count)
+        buffer = (u16 * count)()
+        lib.v16_storage(self._cpu, at, count, buffer, False)
+        return bytes(buffer)
+
     def read_disk(self, at: int = 0, count: int = isa.DISK_WORDS) -> list[int]:
         self._check_disk(at, count)
         buffer = (u16 * count)()
