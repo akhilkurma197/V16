@@ -1,0 +1,239 @@
+// C interface to the hardware model and its circuits, called from v16/hardware.py.
+// Structures are returned as JSON because they are for display, not for the fast path.
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include "hardware.hpp"
+
+#if defined(_WIN32)
+#define API extern "C" __declspec(dllexport)
+#else
+#define API extern "C" __attribute__((visibility("default")))
+#endif
+
+using namespace v16;
+
+// A hardware machine plus the text of its last reply.
+struct Bench {
+    Hardware hw;
+    std::string reply;
+    std::string difference;
+};
+
+template <class T>
+static std::string numbers(const T& items) {
+    std::string out = "[";
+    bool first = true;
+    for (auto v : items) { out += (first ? "" : ",") + std::to_string(v); first = false; }
+    return out + "]";
+}
+
+static std::string write(const Cycle& c) {
+    return "{\"number\":" + std::to_string(c.number) + ",\"repeat\":" + std::to_string(c.repeat) +
+           ",\"wait\":" + (c.wait ? "true" : "false") + ",\"before\":" + numbers(c.before) +
+           ",\"after\":" + numbers(c.after) + ",\"address\":" + std::to_string(c.address) +
+           ",\"data\":" + std::to_string(c.data) + ",\"access\":" + std::to_string(c.access) +
+           ",\"outcome\":" + std::to_string(c.outcome) + ",\"external\":" + std::to_string(c.external) +
+           ",\"ports\":" + numbers(c.ports) + "}";
+}
+
+static const std::map<std::string, Circuit>& library() {
+    static const std::map<std::string, Circuit> circuits = [] {
+        std::map<std::string, Circuit> all;
+        auto add = [&](Circuit c) { std::string name = c.name; all.emplace(std::move(name), std::move(c)); };
+        add(make_half_adder());
+        add(make_full_adder());
+        add(make_adder(Adder::Ripple));
+        add(make_adder(Adder::Lookahead));
+        add(make_flip_flop());
+        const Hardware hw;
+        for (int i = 0; i < PARTS; i++) add(*hw.part(i).circuit);
+        return all;
+    }();
+    return circuits;
+}
+
+static const Circuit* find(const char* name) {
+    const auto it = library().find(name);
+    return it == library().end() ? nullptr : &it->second;
+}
+
+API Bench* v16_hw_create() { return new Bench; }
+API void v16_hw_destroy(Bench* b) { delete b; }
+
+API const char* v16_hw_describe(Bench* b) {
+    b->reply = b->hw.describe();
+    return b->reply.c_str();
+}
+
+// Runs the latest `count` instructions of the engine's history through the hardware model,
+// starting from the engine's state before the first of them, and compares after each one.
+API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count) {
+    count = std::min(count, cpu->history_size());
+    std::vector<u8> memory = cpu->memory();
+    struct Redo { u16 address, value; };
+    std::vector<std::vector<Redo>> redo(count);
+    for (int age = 0; age < count; age++) {
+        const Record& r = cpu->record(age);
+        for (int i = r.undo_count - 1; i >= 0; i--) {
+            const u16 a = r.undo[i].address, high = u16(a + 1);
+            redo[age].insert(redo[age].begin(), {a, u16(memory[a] | memory[high] << 8)});
+            memory[a] = u8(r.undo[i].old);
+            memory[high] = r.undo[i].old >> 8;
+        }
+    }
+    b->reply = "[";
+    if (count) b->hw.load(cpu->record(count - 1).before, memory, cpu->executable());
+    for (int age = count - 1; age >= 0; age--) {
+        std::vector<Cycle> cycles;
+        const u16 pc = b->hw.regs[X_PC];
+        b->hw.step(&cycles);
+        for (const Redo& w : redo[age]) { memory[w.address] = u8(w.value); memory[u16(w.address + 1)] = w.value >> 8; }
+        const State& after = age ? cpu->record(age - 1).before : cpu->state();
+        std::string text;
+        for (const Cycle& c : cycles) text += (text.empty() ? "" : ",") + write(c);
+        b->reply += std::string(age == count - 1 ? "" : ",") + "{\"pc\":" + std::to_string(pc) + ",\"difference\":" +
+                    quote(b->hw.compare(after, memory)) + ",\"cycles\":[" + text + "]}";
+    }
+    b->reply += "]";
+    return b->reply.c_str();
+}
+
+// Starts the hardware from the engine's current state, then runs both independently,
+// comparing everything after every instruction. Returns how many instructions agreed.
+API u64 v16_hw_lockstep(Bench* b, Cpu* cpu, u64 limit) {
+    b->difference.clear();
+    b->hw.load(cpu->state(), cpu->memory(), cpu->executable());
+    for (u64 i = 0; i < limit; i++) {
+        if (!cpu->step()) return i;
+        b->hw.step();
+        b->difference = b->hw.compare(cpu->state(), cpu->memory());
+        if (!b->difference.empty()) return i;
+    }
+    return limit;
+}
+API const char* v16_hw_difference(Bench* b) { return b->difference.c_str(); }
+
+// faults: triples of part, node, value
+API int v16_hw_set_faults(Bench* b, const int* f, int count) {
+    std::vector<Fault> faults;
+    for (int i = 0; i < count; i++, f += 3) {
+        const int nodes = f[0] < 0 ? REGS * 16 : f[0] < PARTS ? int(b->hw.part(f[0]).circuit->cells.size()) : 0;
+        if (f[0] < -1 || f[1] < 0 || f[1] >= nodes) return 0;
+        faults.push_back({f[0], f[1], f[2] != 0});
+    }
+    b->hw.set_faults(faults);
+    return 1;
+}
+API void v16_hw_install_adder(Bench* b, int lookahead) {
+    b->hw.install_adder(lookahead ? Adder::Lookahead : Adder::Ripple);
+}
+
+// ------------------------------------------------------------ single circuits
+
+API const char* v16_circuit_names() {
+    static const std::string names = [] {
+        std::string out;
+        for (const auto& c : library()) out += (out.empty() ? "" : " ") + c.first;
+        return out;
+    }();
+    return names.c_str();
+}
+
+API const char* v16_circuit_json(const char* name) {
+    static thread_local std::string reply;
+    const Circuit* c = find(name);
+    reply = c ? c->json() : "";
+    return reply.c_str();
+}
+
+// Evaluates `count` input sets, 64 at a time. Inputs and outputs are one u64 per port.
+API int v16_circuit_evaluate(const char* name, int count, const u64* inputs, u64* outputs) {
+    const Circuit* c = find(name);
+    if (!c || c->feedback) return 0;
+    Values v = c->blank();
+    const size_t ins = c->in.size(), outs = c->out.size();
+    for (int base = 0; base < count; base += 64) {
+        const int lanes = std::min(64, count - base);
+        std::fill(v.begin(), v.end(), 0);
+        for (int lane = 0; lane < lanes; lane++)
+            for (size_t p = 0; p < ins; p++)
+                for (size_t i = 0; i < c->in[p].nodes.size(); i++)
+                    v[c->in[p].nodes[i]] |= (inputs[(base + lane) * ins + p] >> i & 1) << lane;
+        c->evaluate(v);
+        for (int lane = 0; lane < lanes; lane++)
+            for (size_t p = 0; p < outs; p++) outputs[(base + lane) * outs + p] = c->get(v, int(p), lane);
+    }
+    return 1;
+}
+
+// Unit-delay simulation through a sequence of input sets. Reply: the settled value of every
+// node after the first set, then for each later set its changes as [time, node, value].
+static std::string settle(const Circuit& c, const u64* inputs, int count, const std::vector<Stuck>& faults) {
+    Values v = c.blank();
+    const size_t ins = c.in.size();
+    std::vector<Change> changes;
+    c.settle(v, std::vector<u64>(inputs, inputs + ins), changes, faults);
+    std::vector<int> start;
+    for (u64 w : v) start.push_back(int(w & 1));
+    std::string steps;
+    for (int i = 1; i < count; i++) {
+        changes.clear();
+        const bool stable = c.settle(v, std::vector<u64>(inputs + i * ins, inputs + (i + 1) * ins), changes, faults);
+        std::string list;
+        for (const Change& ch : changes)
+            list += (list.empty() ? "[" : ",[") + std::to_string(ch.time) + "," + std::to_string(ch.node) + "," + (ch.value ? "1" : "0") + "]";
+        steps += std::string(i > 1 ? "," : "") + "{\"stable\":" + (stable ? "true" : "false") + ",\"changes\":[" + list + "]}";
+    }
+    return "{\"start\":" + numbers(start) + ",\"steps\":[" + steps + "]}";
+}
+
+API const char* v16_circuit_settle(const char* name, const u64* inputs, int count) {
+    static thread_local std::string reply;
+    const Circuit* c = find(name);
+    reply = c ? settle(*c, inputs, count, {}) : "";
+    return reply.c_str();
+}
+
+// Same, for a part of a particular machine, with its faults and installed adder.
+API const char* v16_hw_settle(Bench* b, int part, const u64* inputs, int count) {
+    b->reply = part >= 0 && part < PARTS ? settle(*b->hw.part(part).circuit, inputs, count, b->hw.faults_in(part)) : "";
+    return b->reply.c_str();
+}
+
+// ------------------------------------------------------------ exhaustive adder check
+
+// Checks every A for each B in [b_from, b_to) against integer arithmetic, 64 values of A at
+// a time. Returns the number of wrong cases. All 65536 B values cover every possible input.
+API u64 v16_prove_adder(const char* name, int subtract, int b_from, int b_to) {
+    const Circuit* c = find(name);
+    if (!c || std::strncmp(name, "adder_", 6) != 0) return ALL;
+    Values v = c->blank();
+    c->evaluate(v);
+    u64 low[6];
+    for (int k = 0; k < 6; k++) { low[k] = 0; for (int l = 0; l < 64; l++) low[k] |= u64(l >> k & 1) << l; }
+    for (int k = 0; k < 6; k++) v[c->in[0].nodes[k]] = low[k];
+    c->set(v, 2, subtract);
+    u64 wrong = 0;
+    for (int b = b_from; b < b_to; b++) {
+        c->set(v, 1, u64(b));
+        for (u32 a = 0; a < 0x10000; a += 64) {
+            for (int k = 6; k < 16; k++) v[c->in[0].nodes[k]] = a >> k & 1 ? ALL : 0;
+            c->evaluate(v);
+            // Expected sums for the 64 values of A are x, x+1, ... x+63.
+            const u32 x = a + (subtract ? 0x10000u - u32(b) : u32(b)), x15 = (a & 0x7FFF) + (subtract ? (~u32(b) & 0x7FFF) + 1 : u32(b) & 0x7FFF);
+            const auto column = [&](u32 start, int bit) -> u64 {     // bit `bit` of start+l for each l
+                const int shift = start & 63;
+                if (bit < 6) return shift ? low[bit] >> shift | low[bit] << (64 - shift) : low[bit];
+                const u64 rolled = shift ? ALL << (64 - shift) : 0;  // lanes where the low 6 bits wrapped
+                const u32 high = start >> 6;
+                return (high >> (bit - 6) & 1 ? ~rolled : 0) | ((high + 1) >> (bit - 6) & 1 ? rolled : 0);
+            };
+            u64 bad = v[c->out[1].nodes[0]] ^ column(x, 16);
+            for (int bit = 0; bit < 16; bit++) bad |= v[c->out[0].nodes[bit]] ^ column(x, bit);
+            bad |= v[c->out[2].nodes[0]] ^ column(x15, 15);
+            for (; bad; bad &= bad - 1) wrong++;
+        }
+    }
+    return wrong;
+}

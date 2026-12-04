@@ -1,0 +1,201 @@
+# V16 at hardware level
+
+V16 exists twice in this project, both times in C++.
+
+| | Engine (`engine/cpu.cpp`) | Hardware model (`engine/hardware.cpp`) |
+|---|---|---|
+| Describes | What each instruction does | How registers, multiplexers, gates and control signals do it |
+| One step is | An instruction | A clock cycle |
+| Role | The trusted reference; fast | What the board, the ALU view and the control view show |
+
+The hardware model is given a starting state and a memory image. It then fetches and executes
+by itself and never reads the engine's results. After every instruction the two are compared:
+R0–R7, PC, SP, FLAGS, IR, EXT, status, fault code and address, all of memory, the instruction
+count and the cycle count. This is called **lockstep**.
+
+## What is simulated at which level
+
+| Level | Parts |
+|---|---|
+| **Gate simulation**: each output is calculated gate by gate | Adder, B inverter, logic unit, shifters, result multiplexer, flag logic, instruction decoder, control unit, sequencer, exception logic, PC incrementer, stack pointer adder, every multiplexer, register write decoder, the D flip-flop view |
+| **Register transfer**: whole words move on a clock edge | Storage in the registers, the buses, the order of events inside one cycle |
+| **Word level**: calculated by an algorithm, not by gates | Multiply and divide block, main memory, the range comparisons on SP, the lookup of which addresses hold code |
+| **Timing model**: says how long something takes, executes nothing | Cache and memory wait states, five-stage pipeline chart |
+
+## Netlists
+
+`engine/netlist.hpp`. A circuit is a list of gates. Each gate is a *node*, and the node number
+also names the wire it drives. A gate may only use earlier nodes, so a circuit cannot contain
+a loop, and one pass through the list settles it. The flip-flop is the exception and is
+simulated over time instead.
+
+* `evaluate` calculates every gate once. Each wire holds 64 bits, which are 64 independent
+  test cases, so exhaustive checks are fast.
+* `settle` gives each gate a delay of one unit and records every change as (time, gate,
+  value). Carry animations and the adder race are this record. A unit is not a number of
+  nanoseconds: real gates of different kinds have different delays.
+
+| Circuit | Gates | Longest path (gates) |
+|---|---|---|
+| Half adder / full adder | 2 / 5 | 1 / 3 |
+| 16-bit ripple-carry adder with inverter | 96 | 34 |
+| 16-bit carry-lookahead adder with inverter | 206 | 15 |
+| ALU with ripple adder | 863 | 42 |
+
+The program prints the current figures for every circuit; they are always counted from the
+netlist, never typed in.
+
+## Datapath
+
+### Registers
+
+| Register | Width | Holds |
+|---|---|---|
+| R0–R7, SP, FLAGS, PC | 16 | The programmer's registers |
+| NPC | 16 | Address of the following instruction |
+| IR, EXT | 16 | First and second instruction word |
+| ALUOut | 16 | ALU result waiting for write-back, or a memory address |
+| MDR | 16 | Word read from memory, waiting for write-back |
+| STATE | 4 | Where the control unit is |
+| PEND | 1 | The instruction fetch failed; EXECUTE will raise the exception |
+| VEC | 4 | Number of the trap being entered |
+
+All of them change together, only on the clock edge, and only when their write signal is 1.
+PC changes in the *last* state of an instruction. Until then it still points at the
+instruction, which is what makes exceptions precise.
+
+FLAGS is 16 bits wide although four have a meaning, because `IRET` restores the whole word.
+
+### Multiplexers
+
+| Multiplexer | Signal | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|---|
+| ALU input A | `ASrc` | Ra | Rd | SP | 0 | | |
+| ALU input B | `BSrc` | Rb | EXT | Ra | 1 | shift count | 0 |
+| ALU result | `AluS` | adder | AND | OR | XOR | NOT | SHL (6 = SHR, 7 = multiply/divide) |
+| Write-back | `WBSrc` | ALUOut | MDR | Ra | EXT | | |
+| Next PC | `PCSrc` | NPC | EXT | memory | | | |
+| Fetch address | `FetchSrc` | PC | NPC | | | | |
+| Memory address | `AddrSrc` | fetch address | ALUOut | SP | VEC × 2 | | |
+| Memory data | `DataSrc` | Rd | NPC | FLAGS | | | |
+| Flag source | `FlagSrc` | ALU | memory | | | | |
+
+Each one is a decoder followed, for each bit, by AND gates and an OR.
+
+### ALU
+
+| Block | Equation for bit *i* |
+|---|---|
+| B inverter | `B'ᵢ = Bᵢ ⊕ Sub` |
+| Full adder | `Pᵢ = Aᵢ ⊕ B'ᵢ`, `Sᵢ = Pᵢ ⊕ Cᵢ`, `Cᵢ₊₁ = Aᵢ·B'ᵢ + Pᵢ·Cᵢ`, with `C₀ = Sub` |
+| Lookahead carry | `C₁ = G₀ + P₀·C₀`, `C₂ = G₁ + P₁·G₀ + P₁·P₀·C₀`, … within groups of four, and again between groups |
+| Logic unit | AND, OR, XOR and NOT, calculated all the time |
+| Shifter | Four stages that move by 8, 4, 2 and 1, over 17 bits so the last bit shifted out is kept |
+| Zero | `Z = ¬(R15 + … + R0)` |
+| Carry | adder: `C₁₆ ⊕ Sub`; shifter: the bit shifted out |
+| Negative | `N = R15` |
+| Overflow | `V = C₁₆ ⊕ C₁₅` for the adder |
+
+Subtraction is therefore the same adder with B inverted and a 1 carried in. All blocks work at
+the same time and the result multiplexer chooses one, as in real hardware.
+
+**Multiply and divide** are a word-level block: shift-and-add, and restoring division. It takes
+the documented 4 and 12 cycles. Its result enters input 7 of the result multiplexer, and its
+carry and overflow enter the flag logic.
+
+### Other adders
+
+* The PC incrementer adds 2 with a chain of half adders starting at bit 1.
+* The stack pointer adder adds +2 or −2. In two's complement −2 is `1111111111111110`, so bit 1
+  is always 1 and every higher bit is the signal `SPDown`.
+
+## Control unit
+
+Hardwired: opcode → instruction lines → equations → control signals. There is no microcode.
+
+1. **Instruction decoder.** Opcode bits 5–3 and 2–0 enter two 3-to-8 decoders. One AND gate for
+   each instruction joins a group line and an operation line. `ILLEGAL` is 1 when no line is.
+2. **Selections** (`make_control`) depend on the instruction, the state and the mode bits.
+3. **Exception logic** (`make_trap`) turns fault conditions into a request and, through a
+   priority encoder, a vector number. Priority: 12, 11, 10, 9, 8.
+4. **Sequencer** (`make_sequencer`) decides the write enables and the next state.
+
+Equations are written once, in a small notation in `circuits.cpp` that creates the gates and
+the text on screen together. A test parses the displayed text, evaluates it and compares it
+with the gates.
+
+### States
+
+| State | What happens | Next |
+|---|---|---|
+| FETCH | IR ← mem[PC], NPC ← PC + 2 | DECODE |
+| DECODE | Instruction lines and settings settle | FETCH2 if there is a second word, else EXECUTE |
+| FETCH2 | EXT ← mem[NPC], NPC ← NPC + 2 | EXECUTE |
+| EXECUTE | ALUOut ← ALU; flags for arithmetic, logic and CMP; SP ← SP − 2 for PUSH and CALL. Branches set PC | WRITEBACK, MEMORY, FETCH or HALTED |
+| MEMORY | One data access. POP, RET and IRET also do SP ← SP + 2 | WRITEBACK, FETCH, or MEMORY2 for IRET |
+| MEMORY2 | FLAGS ← mem[SP], SP ← SP + 2 | FETCH |
+| WRITEBACK | Rd ← chosen value, PC ← NPC | FETCH |
+| TRAP1 | mem[SP] ← FLAGS, SP ← SP − 2 | TRAP2 |
+| TRAP2 | mem[SP] ← NPC | TRAP3 |
+| TRAP3 | PC ← mem[VEC × 2] | FETCH |
+| HALTED, FAULT | Nothing, for ever | |
+
+A state that must wait (`Wait` = 1, for memory or the multiply/divide block) repeats with all
+its write signals at 0. A trap is raised in EXECUTE or FETCH2 and replaces whatever that state
+would have stored: `VEC` is latched and SP moves down, and nothing else the program can see
+changes.
+
+`EnterTrap` needs a handler (the vector word is not 0) and room on the stack. Otherwise
+`StopCPU` is 1 and the next state is FAULT.
+
+### Write signals
+
+`IRWrite`, `EXTWrite`, `NPCWrite`, `AOWrite`, `FlagWrite`, `MDRWrite`, `RegWrite`, `SPWrite` and
+`PCWrite` enable the registers of the same names. `PendSet` sets PEND, and `EnterTrap` latches
+VEC. `RegWrite` passes through the write decoder, which turns Rd into one enable line per
+register.
+
+## D flip-flop
+
+Each stored bit is drawn as the classic positive-edge flip-flop of six NAND gates (one has
+three inputs, built as AND + NAND). Pairs of gates feed each other, and that is what remembers.
+Changing D while the clock is steady alters the inner gates but never Q.
+
+Register *storage* in the running model is a C++ array, not 16 × 19 of these circuits. The view
+loads the real stored bit and the real incoming bit into one flip-flop and simulates that.
+
+## Faults
+
+A fault holds one wire of one circuit, or one register bit, at 0 or 1. The hardware model keeps
+its own registers and memory, so a wrong value spreads as it would on a real board. The engine
+contains no fault code and stays the healthy reference. If the state machine is trapped in a
+loop, the model gives up after 32 states and reports that the instruction never finished.
+
+## Verification
+
+| Check | Coverage |
+|---|---|
+| Half adder, full adder, PC incrementer, stack pointer adder, register write decoder, instruction decoder | Every input |
+| Both 16-bit adders, adding and subtracting | Every input, 17 billion cases, with `python -m v16.prove` (about 90 s). The normal tests check a part of this |
+| Control selections | Every instruction, state and mode against a separately written table |
+| Exception logic | Every instruction and condition in five states; each bit of the zero detector |
+| Sequencer | Every combination that can occur, against a separately written state machine |
+| ALU | Every operation on edge values and 5,000 random pairs; every shift distance with each wire alone |
+| Multiplexers | Each input wire alone, at each select value |
+| Flip-flop | 300 random changes of D and clock |
+| Netlist shown on screen | Re-evaluated in Python from the published wiring |
+| Lockstep | All programs with both adders and four cache shapes, every exception, and 400 random machine-code programs that must cover all 34 instructions, invalid opcodes and all vectors |
+| Trace | A register changes only in a cycle where its write signal is 1 |
+
+Random tests alone would not be evidence that a circuit is correct. That is why everything
+small enough is checked completely.
+
+## Known limits
+
+* Everything in the "word level" row above is not made of gates.
+* Delays are counted in gates, not nanoseconds, and wires have no delay.
+* The state codes 12–15 are never entered and are not given a recovery path.
+* The hardware model is the multi-cycle CPU. The pipeline chart describes a different machine
+  and only calculates times.
+* Cache hits and misses change how long MEMORY lasts. The cache holds no data of its own.
+* Registers power up as zero, as in the engine. Real flip-flops would not.

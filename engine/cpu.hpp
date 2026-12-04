@@ -92,6 +92,10 @@ public:
     const Trace* recent(int age) const;                  // 0 = latest
     int history_size() const { return size_; }
     u16 peek(u16 address) const;
+    // Read-only access for the hardware model (hardware.hpp)
+    const Record& record(int age) const { return history_[(head_ + HISTORY - 1 - age) % HISTORY]; }
+    const std::vector<u8>& memory() const { return memory_; }
+    const std::bitset<0x10000>& executable() const { return executable_; }
 
 private:
     struct Trap { u16 vector, address, resume; };

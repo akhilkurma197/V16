@@ -1,0 +1,95 @@
+// V16 at hardware level: registers joined by multiplexers and a gate-level ALU, moved one
+// clock cycle at a time by control signals. docs/HARDWARE.md is the full description.
+//
+// This model never reads the behavioural engine's results. It is given a starting state and
+// a memory image, executes by itself, and is compared with the engine afterwards.
+#pragma once
+#include <array>
+#include <memory>
+#include "circuits.hpp"
+#include "cpu.hpp"
+
+namespace v16 {
+
+// One placed copy of a circuit. The order defines the trace layout.
+enum Part : int {
+    P_DECODER, P_CONTROL, P_READ_A, P_READ_B, P_READ_D, P_MUX_A, P_MUX_B, P_ALU, P_INC, P_TRAP, P_SEQUENCER,
+    P_MUX_ADDR, P_MUX_DATA, P_MUX_WB, P_MUX_PC, P_SP, P_WRITE,
+    P_MUX_FETCH, P_MUX_FLAG, PARTS
+};
+
+struct Instance {
+    const char* name;
+    const char* title;
+    std::shared_ptr<const Circuit> circuit;
+};
+
+// Registers, in trace order
+enum Reg : int { X_R0, X_PC = 8, X_NPC, X_SP, X_FLAGS, X_IR, X_EXT, X_AO, X_MDR, X_STATE, X_PENDING, X_VEC, REGS };
+extern const char* const REG_NAMES[REGS];
+
+struct Fault {                       // a permanent fault
+    int part;                        // a Part, or -1 for a register bit
+    int node;                        // node in the circuit, or register * 16 + bit
+    bool value;
+};
+
+struct Cycle {
+    u64 number = 0;                  // clock cycle, counted from reset
+    u16 repeat = 1;                  // identical waiting cycles folded into this record
+    bool wait = false;
+    std::array<u16, REGS> before{}, after{};
+    std::vector<u64> ports;          // every part's inputs then outputs, in Part order
+    u16 address = 0, data = 0;       // memory bus
+    u8 access = 0;                   // 0 none, 1 read, 2 write
+    u8 outcome = 0;                  // cache: 0 none, 1 hit, 2 miss (timing model)
+    u16 external = 0;                // output of the multiply/divide block
+};
+
+class Hardware {
+public:
+    Hardware();
+
+    void load(const State& start, const std::vector<u8>& memory, const std::bitset<0x10000>& executable);
+    // Executes one instruction. Returns false if the CPU is stopped, or never finishes
+    // (possible only with a fault injected).
+    bool step(std::vector<Cycle>* cycles = nullptr);
+
+    void set_faults(const std::vector<Fault>& faults);
+    void install_adder(Adder kind, const AdderCell* custom = nullptr);
+    const Instance& part(int i) const { return parts_[i]; }
+    std::vector<Stuck> faults_in(int part) const { return stuck_[part]; }
+
+    std::array<u16, REGS> regs{};
+    Status status = READY;
+    u16 fault = 0, fault_address = 0;
+    u64 instructions = 0, cycles = 0;
+    bool hung = false;
+    std::vector<u8> memory;
+    Cache cache;
+
+    // Empty if this machine's architectural state equals the engine's, else the first difference.
+    std::string compare(const State& engine, const std::vector<u8>& engine_memory) const;
+    std::string describe() const;    // JSON: parts, circuits, registers
+
+private:
+    u64 run(Part part, std::initializer_list<u64> inputs);    // returns output port 0
+    u64 out(Part part, int port) const;
+    void clock_cycle(std::vector<Cycle>* trace);
+    u16 read(u16 address) const { return memory[address] | memory[u16(address + 1)] << 8; }
+    void pin_registers();
+
+    std::vector<Instance> parts_;
+    std::vector<Values> values_;
+    std::vector<std::vector<Stuck>> stuck_;
+    std::vector<Fault> register_faults_;
+    std::vector<int> offset_;        // where each part starts in Cycle::ports
+    std::vector<u64> ports_;
+    std::bitset<0x10000> executable_;
+};
+
+// Word-level multiply and divide block (not gates). Returns result, carry and overflow.
+struct External { u16 value; u8 flags; };
+External multiply_divide(u8 opcode, u16 a, u16 b);
+
+}  // namespace v16

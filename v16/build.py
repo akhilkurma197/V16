@@ -17,7 +17,7 @@ LIBRARY = ROOT / "engine" / "build" / f"v16{SUFFIX}"
 def build() -> None:
     LIBRARY.parent.mkdir(exist_ok=True)
     compiler = [os.environ["CXX"]] if os.environ.get("CXX") else [sys.executable, "-m", "ziglang", "c++"]
-    sources = [str(ROOT / "engine" / name) for name in ("cpu.cpp", "capi.cpp")]
+    sources = [str(ROOT / "engine" / name) for name in ("cpu.cpp", "capi.cpp", "netlist.cpp", "circuits.cpp", "hardware.cpp", "hwapi.cpp")]
     command = [*compiler, "-std=c++17", "-O2", "-Wall", "-Wextra", "-shared", *sources, "-o", str(LIBRARY)]
     if sys.platform != "win32":
         command.insert(-2, "-fPIC")
