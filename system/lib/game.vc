@@ -56,7 +56,8 @@ int title(int name, int help1, int help2) {
         text(50, 110, "1 Easy", difficulty == 1 ? BLACK + 16 * LIME : GREY);
         text(104, 110, "2 Normal", difficulty == 2 ? BLACK + 16 * YELLOW : GREY);
         text(170, 110, "3 Hard", difficulty == 3 ? BLACK + 16 * RED : GREY);
-        e = wait_event();
+        e = event();
+        while (!e) { frame(); random(2); e = event(); }                 // how long the player waits decides the game
         if (e == KEY) {
             if (ev_key == KEY_ESC) return 0;
             if (ev_key == KEY_ENTER || ev_key == ' ') return 1;
@@ -85,9 +86,13 @@ int over(int won) {
 
 // Call it with every key. P stops the game until P is pressed again. 1 if the player leaves.
 int pause_or_leave(int k) {
+    int back;
     if (k == KEY_ESC) return 1;
     if (k != 'p' && k != 'P') return 0;
+    back = *0xF894;
+    *0xF894 = *0xF892;                                // on the page that is shown
     text(104, 92, " PAUSED ", BLACK + 16 * YELLOW);
+    *0xF894 = back;
     while (1) {
         k = wait_key();
         if (k == KEY_ESC) return 1;

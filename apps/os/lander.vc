@@ -1,0 +1,125 @@
+//! title: Lunar Lander
+//! about: Bring the ship down softly on a pad. Fuel is all you have
+//! folder: /PROGRAMS/GAMES
+//! icon: lander
+//! kind: Simulation
+//! keys: up is the main engine, left and right push sideways, P pauses, Esc leaves
+
+use game;
+
+const SAFE = 22, SLOPE = 14;                          // fastest landing: down and sideways, in 64ths of a dot a picture
+int ship[] = {0x0000, 0x7770, 0x0000, 0x0007, 0xCCC7, 0x0000, 0x0007, 0xCFC7, 0x0000, 0x0077, 0x7777, 0x7000, 0x0777, 0x7777, 0x7700, 0x0788, 0x8888, 0x8700, 0x0E88, 0x8888, 0x8E00, 0x0800, 0x0E00, 0x0800, 0x8000, 0x0000, 0x0080, 0x8800, 0x0000, 0x0880};
+int ground[256], pad_x[3], pad_w[3], pads;
+int x, y, vx, vy, fuel, level, fire, old_x, old_y, carried;
+
+void land() {                                         // mountains by halving: the middle is the average and a random part
+    int step, i, rough, h, k, p;
+    ground[0] = 120 + random(40); ground[128] = 110 + random(50); ground[255] = 120 + random(40);
+    step = 128; rough = 46;
+    while (step > 1) {
+        for (i = 0; i < 256; i += step) {
+            k = i + step > 255 ? 255 : i + step;
+            h = (ground[i] + ground[k]) / 2 + random(rough) - rough / 2;
+            ground[i + step / 2] = larger(84, smaller(186, h));
+        }
+        step = step / 2; rough = larger(2, rough * 5 / 9);
+    }
+    pads = level > 3 ? 1 : level > 1 ? 2 : 3;
+    for (i = 0; i < pads; i++) {
+        pad_w[i] = larger(15, 38 - 5 * i - 3 * level - 2 * difficulty);
+        pad_x[i] = 8 + i * 84 + random(40);
+        p = pad_x[i]; h = ground[p + pad_w[i] / 2];
+        for (k = 0; k < pad_w[i]; k++) ground[p + k] = h;
+    }
+}
+void scene() {
+    int i, g;
+    fill(0, 0, 256, 192, BLACK);
+    panel("LANDER");
+    for (i = 0; i < 60; i++) dot(random(256), 24 + random(60), i & 3 ? GREY : SILVER);
+    for (i = 0; i < 256; i++) { g = ground[i]; fill(i, g, 1, 192 - g, GREY); dot(i, g, SILVER); }
+    for (i = 0; i < pads; i++) { fill(pad_x[i], ground[pad_x[i]], pad_w[i], 3, LIME); letter(pad_x[i] + pad_w[i] / 2 - 2, ground[pad_x[i]] + 5, '1' + i, BLACK + CLEAR); }
+    text(3, 13, "FUEL", SILVER + CLEAR); text(102, 13, "DOWN", SILVER + CLEAR); text(180, 13, "SIDE", SILVER + CLEAR);
+    old_x = 0; old_y = 30;
+}
+void figures() {
+    int v;
+    fill(30, 14, 62, 6, NAVY); fill(30, 14, fuel / 16, 6, fuel < 250 ? RED : YELLOW);
+    v = absolute(vy);
+    number_at(130, 13, v, 3, vy > SAFE ? RED : LIME);
+    v = absolute(vx);
+    number_at(208, 13, v, 3, v > SLOPE ? RED : LIME);
+}
+void draw() {
+    int sx, sy;
+    sx = x >> 6; sy = y >> 6;
+    fill(old_x, old_y, 12, 10, BLACK); fill(old_x + 3, old_y + 10, 6, 6, BLACK); fill(old_x - 4, old_y + 4, 20, 2, BLACK);
+    sprite(sx, sy, 12, 10, 0, 0);
+    if (fire & 1) { fill(sx + 4, sy + 9, 3, 2 + random(4), YELLOW); dot(sx + 5, sy + 12, RED); }
+    if (fire & 2) fill(sx + 11, sy + 4, 4, 2, YELLOW);
+    if (fire & 4) fill(sx - 3, sy + 4, 4, 2, YELLOW);
+    old_x = sx; old_y = sy;
+}
+int touch() {                                         // 0 in the air, 1 crashed, 2 and more: on pad 0 and more
+    int i, sx, sy, on;
+    sx = x >> 6; sy = (y >> 6) + 10;
+    for (i = 0; i < pads; i++) if (sx + 1 >= pad_x[i] && sx + 10 < pad_x[i] + pad_w[i] && sy >= ground[pad_x[i]])
+        return vy <= SAFE && absolute(vx) <= SLOPE ? i + 2 : 1;
+    on = 0;
+    for (i = 0; i < 12; i++) if (sy >= ground[sx + i]) on = 1;
+    return on;
+}
+void burst() {
+    int i, r;
+    for (i = 0; i < 36; i++) { r = i / 3 + 4; fill(old_x + 6 + random(2 * r) - r, old_y + 6 + random(2 * r) - r, 3, 3, i & 1 ? YELLOW : RED); tone(60 + random(120), 30); frame(); }
+}
+int flight() {                                        // 0 left, 1 crashed, else the pad
+    int k, t;
+    level++;
+    land(); scene();
+    x = (20 + random(200)) * 64; y = 26 * 64; vx = random(40) - 20; vy = 0; carried = 0;
+    while (1) {
+        k = key();
+        while (k) { if (k == 'p' || k == 'P' || k == KEY_ESC) { if (pause_or_leave(k)) return 0; scene(); } k = key(); }
+        fire = 0;
+        carried += difficulty + 2;                    // gravity: less than one 64th in each picture
+        if (carried > 7) { vy += carried >> 3; carried = carried & 7; }
+        if (fuel) {
+            if (held(KEY_UP) || held('w') || held(' ')) { vy -= 2; fuel = larger(0, fuel - 3); fire = 1; tone(70 + random(30), 20); }
+            if (held(KEY_LEFT) || held('a')) { vx--; fuel = larger(0, fuel - 1); fire = fire | 2; }
+            if (held(KEY_RIGHT) || held('d')) { vx++; fuel = larger(0, fuel - 1); fire = fire | 4; }
+        }
+        x += vx; y += vy;
+        if (x < 0) { x = 0; vx = 0; }
+        if (x > 243 * 64) { x = 243 * 64; vx = 0; }
+        if (y < 24 * 64) { y = 24 * 64; vy = 0; }
+        t = touch();
+        if (t > 1) y = (ground[pad_x[t - 2]] - 10) * 64;
+        draw(); figures();
+        if (t) return t;
+        frame();
+    }
+}
+int play() {
+    int t, i;
+    score = 0; level = 0; fuel = 990;
+    while (1) {
+        t = flight();
+        if (!t) return 0;
+        if (t == 1) { burst(); return 1; }
+        score += (20 * (t - 1) + fuel / 20 + (SAFE - larger(0, vy))) * difficulty;
+        show_score();
+        tone(660, 120); for (i = 0; i < 9; i++) frame(); tone(990, 220);
+        fuel = smaller(990, fuel + 260);
+        for (i = 0; i < 80; i++) frame();
+    }
+}
+void main() {
+    int again;
+    sprites(ship, 0, 0, 12, 10);
+    load_best("/DATA/LANDER.HI");
+    while (title("LANDER", "Up slows your fall", "Both numbers must be green")) {
+        again = 1;
+        while (again) again = play() ? over(0) : 0;
+    }
+}

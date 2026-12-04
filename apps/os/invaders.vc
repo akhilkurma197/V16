@@ -1,0 +1,191 @@
+//! title: Invaders
+//! about: Five rows of them come down. Your shields do not last for ever
+//! folder: /PROGRAMS/GAMES
+//! icon: invaders
+//! kind: Arcade
+//! keys: left and right move, Space shoots, P pauses, Esc leaves
+
+use game;
+
+const COLS = 10, STEP = 16, SHIP_Y = 178, SHIELD_Y = 150;
+int shapes[] = {                                      // 12 by 8 dots, three kinds with two pictures each
+    0x0001, 0x1000, 0x0000, 0x0011, 0x1100, 0x0000, 0x0111, 0x1110, 0x0000, 0x1101, 0x1011, 0x0000, 0x1111, 0x1111, 0x0000, 0x0010, 0x0100, 0x0000, 0x0101, 0x1010, 0x0000, 0x1010, 0x0101, 0x0000,
+    0x0001, 0x1000, 0x0000, 0x0011, 0x1100, 0x0000, 0x0111, 0x1110, 0x0000, 0x1101, 0x1011, 0x0000, 0x1111, 0x1111, 0x0000, 0x0101, 0x1010, 0x0000, 0x1000, 0x0001, 0x0000, 0x0100, 0x0010, 0x0000,
+    0x0010, 0x0000, 0x1000, 0x0001, 0x0001, 0x0000, 0x0011, 0x1111, 0x1000, 0x0110, 0x1110, 0x1100, 0x1111, 0x1111, 0x1110, 0x1011, 0x1111, 0x1010, 0x1010, 0x0000, 0x1010, 0x0001, 0x1011, 0x0000,
+    0x0010, 0x0000, 0x1000, 0x1001, 0x0001, 0x0010, 0x1011, 0x1111, 0x1010, 0x1110, 0x1110, 0x1110, 0x1111, 0x1111, 0x1110, 0x0011, 0x1111, 0x1000, 0x0010, 0x0000, 0x1000, 0x0100, 0x0000, 0x0100,
+    0x0000, 0x1111, 0x0000, 0x0111, 0x1111, 0x1110, 0x1111, 0x1111, 0x1111, 0x1110, 0x0110, 0x0111, 0x1111, 0x1111, 0x1111, 0x0001, 0x1001, 0x1000, 0x0011, 0x0110, 0x1100, 0x1100, 0x0000, 0x0011,
+    0x0000, 0x1111, 0x0000, 0x0111, 0x1111, 0x1110, 0x1111, 0x1111, 0x1111, 0x1110, 0x0110, 0x0111, 0x1111, 0x1111, 0x1111, 0x0011, 0x1001, 0x1100, 0x0110, 0x0110, 0x0110, 0x0011, 0x0000, 0x1100};
+int kind[] = {0, 1, 1, 2, 2}, ink_of[] = {PINK, CYAN, CYAN, LIME, LIME}, worth[] = {30, 20, 20, 10, 10};
+
+int alive[50], rx[5], ry[5], pose[5];
+int count, dir, sweep, turn, pause, wave, lives, ship;
+int shot_x, shot_y, bomb_x[4], bomb_y[4];
+int ufo, ufo_x, ufo_way;
+
+void row(int r, int on) {
+    int c, x;
+    x = rx[r];
+    if (!on) { fill(x, ry[r], COLS * STEP, 8, BLACK); return; }
+    for (c = 0; c < COLS; c++) { if (alive[r * COLS + c]) stamp(x, ry[r], 12, 8, kind[r] * 24 + pose[r] * 12, 0, ink_of[r]); x += STEP; }
+}
+void shield(int x) {
+    fill(x + 2, SHIELD_Y, 18, 13, GREEN); fill(x, SHIELD_Y + 3, 22, 10, GREEN); fill(x + 6, SHIELD_Y + 9, 10, 4, BLACK);
+}
+void cannon(int on) {
+    fill(ship, SHIP_Y, 13, 8, BLACK);
+    if (!on) return;
+    fill(ship, SHIP_Y + 4, 13, 4, WHITE); fill(ship + 5, SHIP_Y + 1, 3, 3, WHITE); fill(ship + 6, SHIP_Y, 1, 1, WHITE);
+}
+void lives_left() { int i; fill(60, 0, 64, 10, NAVY); for (i = 1; i < lives; i++) { fill(50 + 16 * i, 5, 11, 3, WHITE); fill(54 + 16 * i, 3, 3, 2, WHITE); } }
+
+void new_wave() {
+    int i;
+    fill(0, 0, 256, 192, BLACK);
+    panel("INVADERS");
+    lives_left();
+    fill(0, 189, 256, 1, GREEN);
+    for (i = 0; i < 4; i++) shield(26 + 60 * i);
+    for (i = 0; i < 50; i++) alive[i] = 1;
+    for (i = 0; i < 5; i++) { rx[i] = 20; ry[i] = 26 + 13 * i + 6 * smaller(wave, 5); pose[i] = 0; row(i, 1); }
+    for (i = 0; i < 4; i++) bomb_y[i] = 0;
+    count = 50; dir = 2; sweep = 4; turn = 0; pause = 20; shot_y = 0; ufo = 0;
+    cannon(1);
+}
+
+// One row moves at a time, the lowest first. When one has reached the side, all go down in the next round.
+int march() {                                         // 1 if they have arrived
+    int c, r, first, last, down;
+    if (pause) { pause--; return 0; }
+    pause = count / 14 + 3 - difficulty;
+    row(sweep, 0);
+    if (turn) ry[sweep] = ry[sweep] + 7; else rx[sweep] = rx[sweep] + dir;
+    pose[sweep] = 1 - pose[sweep];
+    row(sweep, 1);
+    down = ry[sweep];
+    if (sweep) { sweep--; return 0; }
+    sweep = 4;
+    tone(70 + 10 * (count & 3), 30);
+    if (turn) { turn = 0; dir = -dir; }
+    else {
+        first = COLS; last = 0;
+        for (r = 0; r < 50; r++) if (alive[r]) { c = r % COLS; if (c < first) first = c; if (c > last) last = c; }
+        if (dir > 0 && rx[0] + last * STEP + 14 > 252) turn = 1;
+        if (dir < 0 && rx[0] + first * STEP < 4) turn = 1;
+    }
+    for (r = 49; r > 0; r--) if (alive[r]) break;
+    return ry[r / COLS] + 8 > SHIP_Y - 4;
+}
+
+int strike(int x, int y) {                            // the shot is here. 1 if it hit something
+    int r, c;
+    for (r = 0; r < 5; r++) if (y + 4 >= ry[r] && y < ry[r] + 8 && x >= rx[r]) {
+        c = (x - rx[r]) / STEP;
+        if (c < COLS && (x - rx[r]) % STEP < 12 && alive[r * COLS + c]) {
+            alive[r * COLS + c] = 0; count--;
+            fill(rx[r] + c * STEP, ry[r], 12, 8, BLACK);
+            score += worth[r] * difficulty;
+            show_score();
+            tone(240, 50);
+            return 1;
+        }
+    }
+    if (ufo && y < 22 && x >= ufo_x && x < ufo_x + 14) {
+        fill(ufo_x, 13, 14, 7, BLACK);
+        ufo = 0; score += 50 * (1 + random(3)) * difficulty;
+        show_score(); tone(1200, 160);
+        return 1;
+    }
+    return 0;
+}
+int crumble(int x, int y) {                           // a shield remembers its holes in the picture itself
+    if (y < SHIELD_Y - 4 || y > SHIELD_Y + 13) return 0;
+    if (dot_at(x, y) != GREEN && dot_at(x, y + 3) != GREEN) return 0;
+    fill(x - 2, y - 1, 5, 6, BLACK);
+    dot(x - 1, y + 1, GREEN);
+    return 1;
+}
+void shots() {
+    if (!shot_y) return;
+    fill(shot_x, shot_y, 1, 4, BLACK);
+    shot_y -= 5;
+    if (shot_y < 13 || crumble(shot_x, shot_y) || strike(shot_x, shot_y)) { shot_y = 0; return; }
+    fill(shot_x, shot_y, 1, 4, YELLOW);
+}
+int bombs() {                                         // 1 if one hit the cannon
+    int i, c, r, x, y;
+    for (i = 0; i < 1 + difficulty; i++) {
+        y = bomb_y[i]; x = bomb_x[i];
+        if (!y) {
+            if (random(90 - 15 * difficulty)) continue;
+            c = random(COLS);
+            for (r = 4; r >= 0; r--) if (alive[r * COLS + c]) break;
+            if (r < 0) continue;
+            bomb_x[i] = rx[r] + c * STEP + 6; bomb_y[i] = ry[r] + 9;
+            continue;
+        }
+        fill(x, y, 2, 5, BLACK);
+        y += difficulty > 1 ? 2 : 1;
+        if (wave > 3 && i == 0) y++;
+        bomb_y[i] = y;
+        if (crumble(x, y) || y > 183) { bomb_y[i] = 0; continue; }
+        if (y + 5 > SHIP_Y && x + 2 > ship && x < ship + 13) { bomb_y[i] = 0; return 1; }
+        fill(x, y, 2, 5, y & 4 ? RED : YELLOW);
+    }
+    return 0;
+}
+void saucer() {
+    if (!ufo) { if (random(900)) return; ufo = 1; ufo_way = random(2) ? 1 : -1; ufo_x = ufo_way > 0 ? 0 : 242; }
+    fill(ufo_x, 13, 14, 7, BLACK);
+    ufo_x += ufo_way;
+    if (ufo_x < 0 || ufo_x > 242) { ufo = 0; return; }
+    fill(ufo_x + 4, 13, 6, 2, RED); fill(ufo_x, 15, 14, 3, RED); fill(ufo_x + 2, 18, 3, 2, RED); fill(ufo_x + 9, 18, 3, 2, RED);
+    if (ufo_x % 12 < 6) tone(ufo_x & 8 ? 900 : 780, 20);
+}
+int lose() {                                          // 1 if it was the last life
+    int i;
+    for (i = 0; i < 40; i++) { fill(ship - 2, SHIP_Y - 2, 17, 11, BLACK); fill(ship + random(12), SHIP_Y + random(7), 4, 3, i & 1 ? RED : YELLOW); tone(120 + random(90), 30); frame(); }
+    fill(ship - 2, SHIP_Y - 2, 17, 11, BLACK);
+    lives--;
+    for (i = 0; i < 4; i++) if (bomb_y[i]) { fill(bomb_x[i], bomb_y[i], 2, 5, BLACK); bomb_y[i] = 0; }
+    if (!lives) return 1;
+    lives_left();
+    ship = 20;
+    cannon(1);
+    return 0;
+}
+int play() {
+    int k, old, fire;
+    score = 0; lives = 3; wave = 0; ship = 120; fire = 0;
+    new_wave();
+    while (1) {
+        k = key();
+        while (k) {
+            if (k == ' ' || k == KEY_UP) fire = 1;
+            if (k == 'p' || k == 'P' || k == KEY_ESC) { if (pause_or_leave(k)) return 0; fill(104, 92, 48, 8, BLACK); for (k = 0; k < 5; k++) row(k, 1); }
+            k = key();
+        }
+        old = ship;
+        if (held(KEY_LEFT) || held('a')) ship -= 2;
+        if (held(KEY_RIGHT) || held('d')) ship += 2;
+        ship = larger(2, smaller(241, ship));
+        if (ship != old) { fill(old, SHIP_Y, 13, 8, BLACK); cannon(1); }
+        if ((fire || held(' ')) && !shot_y) { shot_x = ship + 6; shot_y = SHIP_Y - 4; tone(700, 25); }
+        fire = 0;
+        shots();
+        saucer();
+        if (bombs()) if (lose()) return 1;
+        if (march()) return 1;
+        frame();
+        if (!count) { wave++; score += 100 * difficulty; tone(990, 250); for (k = 0; k < 60; k++) frame(); new_wave(); }
+    }
+}
+void main() {
+    int again;
+    sprites(shapes, 0, 0, 12, 8);
+    for (again = 1; again < 6; again++) sprites(shapes + 48 * again, 12 * again, 0, 12, 8);
+    load_best("/DATA/INVADERS.HI");
+    while (title("INVADERS", "Arrows move, Space shoots", "Do not let them land")) {
+        again = 1;
+        while (again) again = play() ? over(0) : 0;
+    }
+}

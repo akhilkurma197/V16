@@ -1,0 +1,152 @@
+//! title: Four in a Row
+//! about: Drop discs against the processor. It looks at every column, then at your answers
+//! folder: /PROGRAMS/GAMES
+//! icon: four
+//! kind: Board
+//! keys: left and right, Enter or a click drops, Esc leaves
+
+use game;
+
+const X0 = 44, Y0 = 40, S = 24;
+int b[42], column, wins, thinking;                    // 0 empty, 1 you, 2 the processor
+int ways[] = {1, 7, 8, 6};                            // right, down, and both diagonals
+
+void disc(int x, int y, int colour) {
+    fill(x + 5, y, 10, 20, colour); fill(x + 2, y + 2, 16, 16, colour); fill(x, y + 5, 20, 10, colour);
+    fill(x + 3, y + 1, 14, 18, colour); fill(x + 1, y + 3, 18, 14, colour);
+}
+void show(int i) { disc(X0 + i % 7 * S + 2, Y0 + i / 7 * S + 2, b[i] == 1 ? YELLOW : b[i] == 2 ? RED : BLACK); }
+void arrow(int on) {
+    int x;
+    fill(0, 14, 256, 22, NAVY);
+    x = X0 + column * S + 2;
+    if (on) disc(x, 15, YELLOW);
+}
+int room(int c) { int i; for (i = 35 + c; i >= 0; i -= 7) if (!b[i]) return i; return -1; }
+
+// How many discs of `who` are in the four cells from i in direction d; -1 if the other has one there
+int four(int i, int d, int who) {
+    int k, n, v;
+    n = 0;
+    for (k = 0; k < 4; k++) { v = b[i]; if (v == who) n++; else if (v) return -1; i += d; }
+    return n;
+}
+int starts(int i, int way) {                          // can four cells begin at i in this direction?
+    if (way != 1 && way != 3 && i % 7 > 3) return 0;
+    if (way && i >= 21) return 0;
+    return way != 3 || i % 7 >= 3;
+}
+int won(int who) {
+    int i, w;
+    for (w = 0; w < 4; w++) for (i = 0; i < 42; i++) if (b[i] == who) if (starts(i, w)) if (four(i, ways[w], who) == 4) return i * 4 + w + 1;
+    return 0;
+}
+int value() {                                         // how good the board is for the processor
+    int i, w, n, v;
+    v = 1000;
+    for (i = 3; i < 42; i += 7) { if (b[i] == 2) v += 4; if (b[i] == 1) v -= 4; }
+    for (w = 0; w < 4; w++) for (i = 0; i < 42; i++) if (starts(i, w)) {
+        n = four(i, ways[w], 2);
+        if (n == 2) v += 3; else if (n == 3) v += 12;
+        n = four(i, ways[w], 1);
+        if (n == 2) v -= 3; else if (n == 3) v -= 14;
+    }
+    return v;
+}
+void mark(int c, int colour) { fill(X0 + c * S + 2, 34, 20, 3, colour); }
+
+int choose() {                                        // every move, and every answer to it
+    int c, d, i, j, v, worst, best_v, best_c;
+    best_v = -1; best_c = -1;
+    for (c = 0; c < 7; c++) {
+        i = room(c);
+        if (i < 0) continue;
+        mark(c, RED); frame();
+        b[i] = 2;
+        if (won(2)) worst = 5000;
+        else {
+            worst = difficulty == 1 ? 500 + random(60) : 4000;
+            for (d = 0; d < 7; d++) {
+                j = room(d);
+                if (j < 0) continue;
+                b[j] = 1;
+                if (won(1)) v = 10; else if (difficulty == 1) v = 4000; else if (difficulty == 2) v = value() + random(12); else { v = value() + random(3); if (reply()) v = larger(v, 2500); }
+                b[j] = 0;
+                if (v < worst) worst = v;
+            }
+        }
+        b[i] = 0;
+        mark(c, NAVY);
+        if (worst > best_v) { best_v = worst; best_c = c; }
+    }
+    return best_c;
+}
+int reply() {                                         // can the processor win with the move after that?
+    int c, i, w;
+    for (c = 0; c < 7; c++) { i = room(c); if (i >= 0) { b[i] = 2; w = won(2); b[i] = 0; if (w) return 1; } }
+    return 0;
+}
+void drop(int c, int who) {
+    int i, r, to;
+    to = room(c);
+    for (r = 0; r * 7 + c <= to; r++) {
+        i = r * 7 + c;
+        b[i] = who; show(i); frame(); frame();
+        if (i != to) { b[i] = 0; show(i); }
+    }
+    tone(who == 1 ? 520 : 390, 50);
+}
+void celebrate(int w) {
+    int i, d, k, n;
+    i = (w - 1) / 4; d = ways[w - 1 & 3];
+    for (n = 0; n < 6; n++) for (k = 0; k < 4; k++) { disc(X0 + (i + k * d) % 7 * S + 2, Y0 + (i + k * d) / 7 * S + 2, n & 1 ? b[i] == 1 ? YELLOW : RED : WHITE); frame(); frame(); }
+}
+int game() {                                          // 0 left, 1 lost, 2 won, 3 nobody
+    int i, e, c, n;
+    clear(b, 42);
+    column = 3;
+    fill(0, 0, 256, 192, NAVY);
+    panel("FOUR");
+    fill(X0 - 4, Y0 - 3, 7 * S + 8, 6 * S + 8, BLUE);
+    for (i = 0; i < 42; i++) show(i);
+    n = 0;
+    if (wins & 1) { drop(3, 2); n++; }
+    while (n < 42) {
+        arrow(1);
+        c = -1;
+        while (c < 0) {
+            e = wait_event();
+            if (e == KEY) {
+                if (ev_key == KEY_ESC) return 0;
+                if (ev_key == KEY_LEFT && column) { column--; arrow(1); }
+                if (ev_key == KEY_RIGHT && column < 6) { column++; arrow(1); }
+                if (ev_key == KEY_ENTER || ev_key == ' ' || ev_key == KEY_DOWN) c = column;
+                if (ev_key >= '1' && ev_key <= '7') { column = ev_key - '1'; c = column; }
+            }
+            if (e == PRESS && inside(X0, 12, 7 * S, 180)) { column = (ev_x - X0) / S; c = column; }
+            if (c >= 0 && room(c) < 0) c = -1;
+        }
+        arrow(0);
+        drop(c, 1); n++;
+        i = won(1);
+        if (i) { celebrate(i); return 2; }
+        if (n == 42) return 3;
+        c = choose();
+        drop(c, 2); n++;
+        i = won(2);
+        if (i) { celebrate(i); return 1; }
+    }
+    return 3;
+}
+void main() {
+    int r;
+    load_best("/DATA/FOUR.HI");
+    while (title("FOUR", "Four discs in a row win", "Points for games won one after another")) {
+        score = 0; wins = 0; r = 2;
+        while (r > 1) {
+            r = game();
+            if (r > 1) { if (r == 2) { wins++; score += 10 * difficulty; } if (!over(r == 2)) r = 0; }
+        }
+        if (r == 1) over(0);
+    }
+}

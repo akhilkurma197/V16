@@ -1,0 +1,91 @@
+//! title: Pong
+//! about: Table tennis against the processor. The first with 7 points wins
+//! folder: /PROGRAMS/GAMES
+//! icon: pong
+//! kind: Arcade
+//! keys: up and down, or the mouse, P pauses, Esc leaves
+
+use game;
+
+const TOP = 12, LOW = 190, TALL = 28;
+int bx, by, vx, vy;                                   // the ball, in sixteenths of a dot
+int me, cpu, mine, theirs, rally, aim, last_mouse;
+
+void serve(int to) {
+    bx = 124 * 16; by = (60 + random(80)) * 16;
+    vx = (20 + 6 * difficulty) * to; vy = random(40) - 20;
+    rally = 0; aim = 100;
+}
+void draw() {
+    int i;
+    fill(0, 0, 256, 192, NAVY);
+    panel("PONG");
+    for (i = TOP + 2; i < LOW; i += 12) fill(127, i, 2, 6, GREY);
+    letters(3);
+    number_at(84, 18, mine, 1, GREY + CLEAR); number_at(156, 18, theirs, 1, GREY + CLEAR);
+    letters(1);
+    fill(8, me, 5, TALL, CYAN); fill(243, cpu, 5, TALL, RED);
+    fill(bx >> 4, by >> 4, 5, 5, WHITE);
+    flip();
+}
+void hit(int paddle) {                                // where the ball meets the paddle decides how it leaves
+    vy = ((by >> 4) + 2 - paddle - TALL / 2) * 3;
+    if (absolute(vx) < 88) vx += vx > 0 ? 3 : -3;
+    vx = -vx;
+    rally++;
+    tone(vx > 0 ? 520 : 440, 30);
+}
+void think() {                                        // the other player looks at the ball, with a small mistake
+    int want, step;
+    want = (by >> 4) - TALL / 2 + aim - 100;
+    step = difficulty + 1;
+    if (vx < 0) want = 88;
+    if (cpu + step < want) cpu += step;
+    else if (cpu - step > want) cpu -= step;
+    cpu = larger(TOP, smaller(LOW - TALL, cpu));
+}
+int move() {                                          // who made a point: 1 me, -1 the other, 0 nobody
+    int x, y;
+    bx += vx; by += vy;
+    if (by < TOP * 16) { by = TOP * 16; vy = -vy; tone(300, 20); }
+    if (by > (LOW - 5) * 16) { by = (LOW - 5) * 16; vy = -vy; tone(300, 20); }
+    x = bx < 0 ? -1 : bx >> 4; y = by >> 4;
+    if (vx < 0 && x <= 13 && x > 2 && y + 5 > me && y < me + TALL) { bx = 13 * 16; hit(me); score += difficulty; }
+    if (vx > 0 && x >= 238 && x < 248 && y + 5 > cpu && y < cpu + TALL) { bx = 238 * 16; hit(cpu); aim = 100 + random(TALL) - TALL / 2; }
+    if (x < 0) return -1;
+    if (bx > 252 * 16) return 1;
+    return 0;
+}
+int play() {                                          // 0 if the player left, 1 lost, 2 won
+    int k, point;
+    score = 0; mine = 0; theirs = 0; me = 88; cpu = 88;
+    pages();
+    serve(1);
+    while (1) {
+        k = key();
+        while (k) { if (pause_or_leave(k)) return 0; k = key(); }
+        if (held(KEY_UP) || held('w')) me -= 4;
+        if (held(KEY_DOWN) || held('s')) me += 4;
+        if (mouse_y() != last_mouse) { last_mouse = mouse_y(); me = last_mouse - TALL / 2; }
+        me = larger(TOP, smaller(LOW - TALL, me));
+        think();
+        point = move();
+        if (point) {
+            if (point > 0) { mine++; score += 10 * difficulty; tone(880, 150); } else { theirs++; tone(160, 250); }
+            draw();
+            if (mine == 7 || theirs == 7) { *0xF894 = *0xF892; return mine == 7 ? 2 : 1; }
+            for (k = 0; k < 40; k++) frame();
+            serve(point);
+        }
+        draw();
+        frame();
+    }
+}
+void main() {
+    int again;
+    load_best("/DATA/PONG.HI");
+    while (title("PONG", "Arrows or the mouse move you", "First to 7 points")) {
+        again = 1;
+        while (again) { again = play(); if (again) again = over(again == 2); }
+    }
+}

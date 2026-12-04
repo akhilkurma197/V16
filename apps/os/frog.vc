@@ -1,0 +1,145 @@
+//! title: Frog
+//! about: Over the road and over the river into five homes
+//! folder: /PROGRAMS/GAMES
+//! icon: frog
+//! kind: Arcade
+//! keys: arrows jump, P pauses, Esc leaves
+
+use game;
+
+const S = 14, Y0 = 10;                                // 13 lanes: home, 5 of river, grass, 5 of road, grass
+int speed[] = {0, 3, -4, 2, -5, 3, 0, -5, 4, -3, 6, -3, 0};           // in quarters of a dot
+int long[] = {0, 56, 34, 70, 42, 48, 0, 30, 14, 24, 14, 18, 0};
+int gap[] = {0, 98, 80, 106, 106, 90, 0, 106, 72, 90, 106, 74, 0};
+int colours[] = {0, BROWN, GREEN, BROWN, BROWN, GREEN, 0, SILVER, YELLOW, RED, WHITE, PINK, 0};
+int place[13], home[5];                               // place: how far the lane has moved, in quarters of a dot
+int x, lane, lives, level, time, dead, hop;
+
+int start_of(int l, int k) { return (place[l] >> 2) + k * gap[l] - 80; }
+int count(int l) { return 400 / gap[l]; }
+
+// The last lanes are drawn over the ones before: what a thing leaves behind it is filled again
+void things(int l) {
+    int k, a, y, w;
+    y = Y0 + l * S; w = long[l];
+    fill(0, y, 256, S, l < 6 ? NAVY : BLACK);
+    if (l == 8 || l == 10) for (k = 0; k < 256; k += 24) fill(k, y, 10, 1, GREY);
+    for (k = 0; k < count(l); k++) {
+        a = start_of(l, k);
+        if (a > 255 || a + w < 0) continue;
+        if (l < 6) {
+            fill(a, y + 2, w, S - 4, colours[l]);
+            if (colours[l] == BROWN) fill(a + 4, y + 5, w - 8, 1, BLACK); else { fill(a + 3, y + 4, 8, 6, LIME); fill(a + w - 12, y + 4, 8, 6, LIME); }
+        } else {
+            fill(a, y + 3, w, S - 6, colours[l]);
+            fill(a + 2, y + 2, 4, S - 4, GREY); fill(a + w - 6, y + 2, 4, S - 4, GREY);
+            fill(speed[l] > 0 ? a + w - 5 : a + 2, y + 4, 3, S - 8, CYAN);
+        }
+    }
+}
+void frog_at(int px, int py, int c) {
+    fill(px + 3, py + 2, 6, 9, c); fill(px + 2, py + 4, 8, 5, c);
+    fill(px, py + 1 + hop, 2, 4, c); fill(px + 10, py + 1 + hop, 2, 4, c); fill(px, py + 8 - hop, 2, 4, c); fill(px + 10, py + 8 - hop, 2, 4, c);
+    dot(px + 3, py + 2, BLACK); dot(px + 8, py + 2, BLACK);
+}
+void fixed(int l) {
+    int i;
+    if (l) { fill(0, Y0 + l * S, 256, S, PURPLE); for (i = 0; i < 256; i += 11) dot(i + (i & 5), Y0 + l * S + 4 + (i & 7), PINK); return; }
+    fill(0, Y0, 256, S, GREEN);
+    for (i = 0; i < 5; i++) { fill(12 + i * 52, Y0 + 1, 24, S - 1, NAVY); if (home[i]) frog_at(18 + i * 52, Y0 + 1, LIME); }
+}
+void scene() {
+    int l;
+    for (l = 0; l < 13; l++) if (speed[l]) things(l); else fixed(l);
+}
+void bar() {
+    fill(54, 0, 70, 10, NAVY);
+    fill(54, 3, time / 30, 4, time < 600 ? RED : LIME);
+    number_at(36, 1, lives, 1, WHITE + 16 * NAVY);
+}
+int over_thing(int l) {                               // is the frog on something of this lane?
+    int k, a, w;
+    w = long[l];
+    for (k = 0; k < count(l); k++) {
+        a = start_of(l, k);
+        if (l < 6) { if (x + 6 >= a && x + 6 <= a + w) return 1; }
+        else if (x + 10 > a && x + 2 < a + w) return 1;
+    }
+    return 0;
+}
+void begin() { lane = 12; x = 122; time = 2100; dead = 0; hop = 0; }
+
+int play() {
+    int k, l, i, pace, v, full, top;
+    score = 0; lives = 4; level = 1; pace = 0; top = 12;
+    clear(home, 5);
+    for (l = 0; l < 13; l++) place[l] = random(200);
+    panel("FROG");
+    begin(); scene(); bar();
+    while (1) {
+        k = key();
+        l = lane;
+        while (k) {
+            if (k == KEY_UP && lane) { lane--; hop = 2; }
+            if (k == KEY_DOWN && lane < 12) { lane++; hop = 2; }
+            if (k == KEY_LEFT && x > 8) { x -= 14; hop = 1; }
+            if (k == KEY_RIGHT && x < 236) { x += 14; hop = 1; }
+            if (k == 'p' || k == 'P' || k == KEY_ESC) { if (pause_or_leave(k)) return 0; scene(); }
+            k = key();
+        }
+        if (hop) tone(400 + 20 * (12 - lane), 20);
+        if (lane < top) { top = lane; score += difficulty; show_score(); }
+        if (lane != l && !speed[l]) fixed(l);
+        if (!speed[lane]) fixed(lane);
+        // Every lane moves every second picture, the river and the road in turn. That is what 2.4 MHz can draw.
+        pace++;
+        for (l = pace & 1 ? 1 : 7; l < (pace & 1 ? 6 : 12); l++) {
+            v = speed[l] * (level + difficulty + 1) / 2;
+            if (speed[l] < 0) v = -(-speed[l] * (level + difficulty + 1) / 2);
+            place[l] = place[l] + v;
+            k = gap[l] * 4;
+            if (l == lane && l < 6) { x += ((place[l] + k) >> 2) - ((place[l] + k - v) >> 2); if (x < -6 || x > 250) dead = 1; }
+            if (place[l] < 0) place[l] = place[l] + k;
+            if (place[l] >= k) place[l] = place[l] - k;
+            things(l);
+        }
+        if (lane > 0 && lane < 6) if (!over_thing(lane)) dead = 1;
+        if (lane > 6 && lane < 12) if (over_thing(lane)) dead = 1;
+        if (!lane) {
+            i = (x + 6 - 12) / 52;
+            if (x + 6 >= 12 && i < 5 && (x + 6 - 12) % 52 < 24 && !home[i]) {
+                home[i] = 1;
+                score += (10 + time / 60) * difficulty;
+                tone(880, 150);
+                full = 1;
+                for (i = 0; i < 5; i++) if (!home[i]) full = 0;
+                if (full) { score += 100 * difficulty; level++; clear(home, 5); tone(1100, 300); }
+                show_score(); fixed(0);
+                begin(); top = 12;
+                fixed(12);
+            } else dead = 1;
+        }
+        time--;
+        if (!time) dead = 1;
+        frog_at(x, Y0 + lane * S + 1, dead ? RED : LIME);
+        hop = 0;
+        if (!(time & 15)) bar();
+        if (dead) {
+            tone(130, 300);
+            for (i = 0; i < 45; i++) frame();
+            lives--;
+            bar();
+            if (!lives) return 1;
+            begin(); top = 12; scene();
+        }
+        frame();
+    }
+}
+void main() {
+    int again;
+    load_best("/DATA/FROG.HI");
+    while (title("FROG", "Arrows jump", "Logs and leaves carry you")) {
+        again = 1;
+        while (again) again = play() ? over(0) : 0;
+    }
+}

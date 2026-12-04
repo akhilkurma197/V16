@@ -1,0 +1,141 @@
+//! title: Breakout
+//! about: Clear four walls of bricks with a ball and three lives
+//! folder: /PROGRAMS/GAMES
+//! icon: breakout
+//! kind: Arcade
+//! keys: left and right, or the mouse, Space starts the ball, P pauses, Esc leaves
+
+use game;
+
+const COLS = 14, ROWS = 8, LEFT = 2, WALL = 24, BW = 18, BH = 8, FLOOR = 184;
+int brick[112], left, lives, level;
+int px, wide, bx, by, vx, vy, stuck, last_mouse;
+int old_px, old_x, old_y;
+int colours[] = {RED, PINK, YELLOW, YELLOW, LIME, CYAN, BLUE, PURPLE};
+
+void show(int i) {
+    int x, y;
+    x = LEFT + (i % COLS) * BW; y = WALL + (i / COLS) * BH;
+    if (!brick[i]) { fill(x, y, BW, BH, BLACK); return; }
+    fill(x, y, BW - 1, BH - 1, brick[i] > 1 ? SILVER : colours[i / COLS]);
+    fill(x, y, BW - 1, 1, WHITE);
+}
+void lives_left() { int i; fill(48, 1, 72, 8, NAVY); for (i = 1; i < lives; i++) fill(60 + 12 * i, 4, 8, 3, CYAN); }
+
+void build() {
+    int i, r, c, on;
+    left = 0;
+    for (i = 0; i < COLS * ROWS; i++) {
+        r = i / COLS; c = i % COLS;
+        on = level % 4 == 1 ? r < 6 : level % 4 == 2 ? (r + c) & 1 : level % 4 == 3 ? c - r >= 0 && c + r < COLS : (c & 3) != 3;
+        brick[i] = on ? (r == 0 && level > 1 ? 2 : 1) : 0;
+        if (on) left++;
+    }
+    fill(0, 0, 256, 192, BLACK);
+    panel("");
+    text(3, 1, "LEVEL", WHITE + CLEAR); number_at(36, 1, level, 1, WHITE + 16 * NAVY);
+    lives_left();
+    for (i = 0; i < COLS * ROWS; i++) if (brick[i]) show(i);
+    fill(0, 10, 2, 182, GREY); fill(254, 10, 2, 182, GREY); fill(0, 10, 256, 2, GREY);
+    old_px = -1; old_x = 120; old_y = 160;
+    ready();
+}
+void ready() { stuck = 1; vx = random(2) ? 14 : -14; vy = -(26 + 5 * difficulty + 2 * level); wide = 44 - 6 * difficulty; }
+
+int hits(int x, int y) {                              // the brick at this dot loses one life
+    int c, r, i;
+    if (y < WALL || y >= WALL + ROWS * BH || x < LEFT) return 0;
+    c = (x - LEFT) / BW; r = (y - WALL) / BH;
+    if (c >= COLS) return 0;
+    i = r * COLS + c;
+    if (!brick[i]) return 0;
+    brick[i] = brick[i] - 1;
+    show(i);
+    if (!brick[i]) { left--; score += (8 - r) * difficulty; show_score(); }
+    tone(500 + 60 * (8 - r), 25);
+    return 1;
+}
+int move() {                                          // 1 if the ball is lost
+    int x, y;
+    if (stuck) { bx = (px + wide / 2 - 2) * 16; by = (FLOOR - 5) * 16; return 0; }
+    bx += vx; x = bx >> 4; y = by >> 4;
+    if (bx < 3 * 16) { bx = 3 * 16; vx = absolute(vx); }
+    if (bx > 249 * 16) { bx = 249 * 16; vx = -absolute(vx); }
+    if (hits(vx > 0 ? x + 4 : x, y + 2)) { vx = -vx; bx += vx; }
+    by += vy; x = bx >> 4; y = by >> 4;
+    if (by < 13 * 16) { by = 13 * 16; vy = absolute(vy); }
+    if (hits(x + 2, vy > 0 ? y + 4 : y)) { vy = -vy; by += vy; }
+    y = by >> 4;
+    if (vy > 0 && y + 4 >= FLOOR && y < FLOOR + 4 && x + 4 >= px && x <= px + wide) {
+        vy = -absolute(vy); by = (FLOOR - 5) * 16;
+        vx = (x + 2 - px - wide / 2) * 3 / 2;
+        if (x + 2 < px + wide / 2) vx = -((px + wide / 2 - x - 2) * 3 / 2);
+        if (!vx) vx = 3;
+        tone(330, 25);
+    }
+    return y > 188;
+}
+void draw() {
+    int x, y;
+    x = bx >> 4; y = by >> 4;
+    if (old_px != px) { fill(2, FLOOR, 252, 5, BLACK); fill(px, FLOOR, wide, 5, CYAN); fill(px, FLOOR, wide, 1, WHITE); old_px = px; }
+    if (x != old_x || y != old_y) {
+        fill(old_x, old_y, 5, 5, BLACK);
+        if (old_y + 5 > WALL && old_y < WALL + ROWS * BH) mend(old_x, old_y);
+        if (old_y + 5 > FLOOR) fill(px, FLOOR, wide, 5, CYAN);
+        if (old_x < 2 || old_x > 249) fill(254, 12, 2, 178, GREY);
+    }
+    fill(x + 1, y, 3, 5, WHITE); fill(x, y + 1, 5, 3, WHITE);
+    old_x = x; old_y = y;
+}
+void mend(int x, int y) {                             // bricks the ball has brushed past
+    int i, cx, cy, k;
+    for (k = 0; k < 4; k++) {
+        cx = x + (k & 1) * 4 - LEFT; cy = y + (k >> 1) * 4 - WALL;
+        if (cx >= 0 && cy >= 0 && cy < ROWS * BH) { i = cy / BH * COLS + cx / BW; if (cx / BW < COLS && brick[i]) show(i); }
+    }
+}
+int play() {                                          // 0 left, 1 lost, 2 won
+    int k;
+    score = 0; lives = 4; level = 1; px = 106;
+    build();
+    while (1) {
+        k = key();
+        while (k) {
+            if (k == ' ' || k == KEY_UP) stuck = 0;
+            if (k == 'p' || k == 'P' || k == KEY_ESC) { if (pause_or_leave(k)) return 0; fill(104, 92, 48, 8, BLACK); }
+            k = key();
+        }
+        if (*0xF888 == 0x101) stuck = 0;
+        if (held(KEY_LEFT) || held('a')) px -= 5;
+        if (held(KEY_RIGHT) || held('d')) px += 5;
+        if (mouse_x() != last_mouse) { last_mouse = mouse_x(); px = last_mouse - wide / 2; }
+        px = larger(2, smaller(254 - wide, px));
+        if (move()) {
+            lives--;
+            tone(140, 300);
+            fill(old_x, old_y, 5, 5, BLACK);
+            if (!lives) return 1;
+            lives_left();
+            ready();
+            move();
+        }
+        draw();
+        frame();
+        if (!left) {
+            score += 100 * level; level++;
+            tone(990, 200);
+            if (level == 5) return 2;
+            for (k = 0; k < 50; k++) frame();
+            build();
+        }
+    }
+}
+void main() {
+    int again;
+    load_best("/DATA/BREAKOUT.HI");
+    while (title("BREAKOUT", "Arrows or the mouse move you", "Space or a click starts the ball")) {
+        again = 1;
+        while (again) { again = play(); if (again) again = over(again == 2); }
+    }
+}

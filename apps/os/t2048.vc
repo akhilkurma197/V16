@@ -1,0 +1,114 @@
+//! title: 2048
+//! about: Push equal numbers together until one is 2048
+//! folder: /PROGRAMS/GAMES
+//! icon: tiles
+//! kind: Puzzle
+//! keys: arrows push, or drag with the mouse, U undoes once, Esc leaves
+
+use game;
+
+const X0 = 46, Y0 = 18, S = 41;
+int undo_board[16], keep_score;
+int b[16], before[16], old_score, moved, won, can_undo;
+int colours[] = {NAVY, SILVER, WHITE, BROWN, YELLOW, RED, MAROON, PINK, PURPLE, BLUE, CYAN, LIME, GREEN, TEAL, GREY, WHITE};
+
+void tile(int i, int grow) {
+    int x, y, v, n, inked, side;
+    x = X0 + (i & 3) * S; y = Y0 + (i >> 2) * S;
+    v = b[i];
+    fill(x, y, S - 3, S - 3, NAVY);
+    if (!v) return;
+    side = S - 3 - 2 * grow;
+    fill(x + grow, y + grow, side, side, colours[v]);
+    if (grow) return;
+    n = number(1 << v);
+    letters(length(n) < 4 ? 2 : 1);
+    inked = v == 1 || v == 2 || v == 4 || v == 10 || v == 11 || v == 15 ? BLACK : WHITE;
+    text(x + 20 - length(n) * 3 * *0xF89C, y + 20 - 4 * *0xF89C, n, inked + CLEAR);
+    letters(1);
+}
+void all() { int i; for (i = 0; i < 16; i++) tile(i, 0); show_score(); }
+
+void add() {
+    int i, n;
+    n = 0;
+    for (i = 0; i < 16; i++) if (!b[i]) n++;
+    if (!n) return;
+    n = random(n);
+    for (i = 0; i < 16; i++) if (!b[i]) { if (!n) break; n--; }
+    b[i] = random(10) < difficulty ? 2 : 1;
+    tile(i, 12); frame(); tile(i, 6); frame(); tile(i, 0);
+}
+// Push one row or column: it starts at cell `at`, its cells are `step` apart
+void push(int at, int step) {
+    int from, to, v, last, i;
+    to = at; last = 0;
+    for (i = 0; i < 4; i++) {
+        from = at + i * step;
+        v = b[from];
+        if (v) {
+            b[from] = 0;
+            if (v == last) { b[to - step] = v + 1; score += 1 << v + 1; last = 0; moved = 1; if (v == 10) won = 1; }
+            else { b[to] = v; last = v; if (to != from) moved = 1; to += step; }
+        }
+    }
+}
+int stuck() {
+    int i;
+    for (i = 0; i < 16; i++) {
+        if (!b[i]) return 0;
+        if ((i & 3) < 3 && b[i] == b[i + 1]) return 0;
+        if (i < 12 && b[i] == b[i + 4]) return 0;
+    }
+    return 1;
+}
+void shift(int k) {
+    int i;
+    for (i = 0; i < 16; i++) undo_board[i] = b[i];
+    keep_score = score;
+    moved = 0;
+    for (i = 0; i < 4; i++) {
+        if (k == KEY_LEFT) push(i * 4, 1);
+        if (k == KEY_RIGHT) push(i * 4 + 3, -1);
+        if (k == KEY_UP) push(i, 4);
+        if (k == KEY_DOWN) push(12 + i, -4);
+    }
+    if (!moved) return;
+    for (i = 0; i < 16; i++) before[i] = undo_board[i];
+    old_score = keep_score; can_undo = 1;
+    tone(330, 20);
+    all();
+    add();
+}
+
+int play() {                                          // 0 left, 1 lost, 2 won
+    int e, i, k, x, y, ended;
+    score = 0; won = 0; can_undo = 0; ended = 0; x = 0; y = 0;
+    clear(b, 16);
+    fill(0, 0, 256, 192, BLACK);
+    panel("2048");
+    fill(X0 - 4, Y0 - 4, 4 * S + 5, 4 * S + 5, GREY);
+    all(); add(); add();
+    while (1) {
+        e = wait_event();
+        k = e == KEY ? ev_key : 0;
+        if (e == PRESS) { x = ev_x; y = ev_y; }
+        if (e == RELEASE && (absolute(ev_x - x) > 12 || absolute(ev_y - y) > 12))
+            k = absolute(ev_x - x) > absolute(ev_y - y) ? (ev_x > x ? KEY_RIGHT : KEY_LEFT) : (ev_y > y ? KEY_DOWN : KEY_UP);
+        if (k == KEY_ESC) return 0;
+        if (k == 'u' && can_undo) { for (i = 0; i < 16; i++) b[i] = before[i]; score = old_score; can_undo = 0; all(); }
+        if (k >= KEY_UP && k <= KEY_RIGHT) {
+            shift(k);
+            if (won == 1) { won = 2; return 2; }
+            if (stuck()) return 1;
+        }
+    }
+}
+void main() {
+    int again;
+    load_best("/DATA/T2048.HI");
+    while (title("2048", "Arrows push all tiles", "Equal tiles become one")) {
+        again = 1;
+        while (again) { again = play(); if (again) again = over(again == 2); }
+    }
+}

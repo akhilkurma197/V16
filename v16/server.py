@@ -29,6 +29,7 @@ LOG_LENGTH = 24
 LOCKSTEP_LIMIT = 100_000   # instructions, about seven seconds
 ALONE_LIMIT = 10_000      # instructions a broken board may run by itself
 SECOND = 2_400_000         # clock cycles
+REFRESH = SECOND // 60     # between two pictures of the display
 drive = system.Drive()     # the disk that stays when the computer is switched off
 
 app = FastAPI(title="V16")
@@ -54,7 +55,7 @@ class Session:
         self.newest = 0                                      # instructions recorded, also after stepping back from there
         self.take = 0                                        # number of the recording
         self.computer = ""                                   # "system" V16/OS, "monitor", or "" for a single program
-        self.sent: tuple | None = None                       # which picture the interface has
+        self.sent: str | None = None                         # the picture the interface has
         self.written = False                                 # the disk may be different from the kept one
         self.looked = 0.0
         self.version = 0                                     # changes when files change
@@ -376,7 +377,7 @@ def describe(program: Program) -> dict:
     }
 
 
-def look(session: Session, whole: bool = True) -> dict:
+def look(session: Session, whole: bool = True, video: str | None = None) -> dict:
     """What somebody in front of the computer sees, and the state of each device."""
     machine = session.machine
     d = machine.devices()
@@ -384,11 +385,12 @@ def look(session: Session, whole: bool = True) -> dict:
     bus = machine.bus(clear=True)                            # since the last reply
     session.written = session.written or bus["DISK"]["writes"] > 0
     session.keep()
-    # The picture of the graphics controller is big, so it is sent only when it can have changed.
-    here, video = (d["surface"], d["show_row"]), None
-    if d["mode"] == 3 and (whole or here != session.sent or bus["GRAPHICS"]["writes"] or bus["BLITTER"]["writes"]):
-        session.sent = here
-        video = picture(machine, *here)
+    # The picture of the graphics controller is big, so it is sent only when it is another one.
+    if d["mode"] == 3:
+        video = video or picture(machine, d["surface"], d["show_row"])
+        if not whole and video == session.sent:
+            video = None
+        session.sent = video or session.sent
     return {
         "kind": session.computer,
         "video": video,
@@ -643,9 +645,25 @@ def frame(body: Frame, session: Current) -> dict:
         if body.resume and body.cycles and session.computer:
             session.set_clock()
         machine.watch(*body.watch)
-        stop = session.run(body.cycles, body.resume) if body.cycles else ""
+        # A display takes its picture 60 times a second, always at the same moment of the picture counter.
+        # So the one shown is from the last such moment, not from the middle of what a program is drawing now.
+        stop, video = "", None
+        now = machine.state()["cycles"]
+        before = (now + body.cycles) // REFRESH * REFRESH - now
+        if before > 0:
+            stop = session.run(before, body.resume)
+            d = machine.devices()
+            if stop == "limit" and d["mode"] == 3:
+                video = picture(machine, d["surface"], d["show_row"])
+        elif session.sent and body.cycles:
+            video = session.sent
+        if body.cycles and (before <= 0 or stop == "limit"):
+            rest = now + body.cycles - machine.state()["cycles"]
+            stop = session.run(rest, body.resume and before <= 0) if rest > 0 else stop
+        if stop != "limit":
+            video = None                                     # stopped: show how far it came
         machine.watch()
-        return {"state": machine.state(), "stop": stop, **look(session, whole=False)}
+        return {"state": machine.state(), "stop": stop, **look(session, whole=False, video=video)}
 
 
 @app.post("/api/rewind")

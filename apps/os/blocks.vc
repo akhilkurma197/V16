@@ -1,0 +1,161 @@
+//! title: Blocks
+//! about: Falling pieces of four squares. Full rows disappear
+//! folder: /PROGRAMS/GAMES
+//! icon: blocks
+//! kind: Puzzle
+//! keys: left and right move, up turns, down is faster, Space drops, P pauses, Esc leaves
+
+use game;
+
+const X0 = 88, Y0 = 16, S = 8, W = 10, H = 21;
+int pieces[] = {                                      // 4 by 4 squares, the top left one is the highest bit; four ways to turn each
+    0x0F00, 0x2222, 0x00F0, 0x4444,  0x6600, 0x6600, 0x6600, 0x6600,  0x4E00, 0x4640, 0x0E40, 0x4C40,  0x6C00, 0x4620, 0x06C0, 0x8C40,
+    0xC600, 0x2640, 0x0C60, 0x4C80,  0x8E00, 0x6440, 0x0E20, 0x44C0,  0x2E00, 0x4460, 0x0E80, 0xC440};
+int paint[] = {CYAN, YELLOW, PURPLE, LIME, RED, BLUE, BROWN};
+int speed[] = {48, 40, 33, 27, 22, 18, 14, 11, 8, 6, 5, 4, 3, 2};
+int well[210], what, turned, px, py, next, rows, level, bag[7], in_bag;
+
+int draw_piece() {                                    // each of the seven comes once before any comes again
+    int i, p;
+    if (!in_bag) { for (i = 0; i < 7; i++) bag[i] = i; in_bag = 7; }
+    i = random(in_bag);
+    p = bag[i];
+    in_bag--;
+    bag[i] = bag[in_bag];
+    return p;
+}
+void square(int x, int y, int colour) {
+    if (y < 0) return;
+    x = X0 + x * S; y = Y0 + y * S;
+    if (!colour) { fill(x, y, S, S, BLACK); dot(x + 3, y + 3, NAVY); return; }
+    fill(x, y, S - 1, S - 1, colour);
+    fill(x + 1, y + 1, S - 3, 1, WHITE);
+}
+int shape(int p, int t) { return pieces[p * 4 + (t & 3)]; }
+int fits(int x, int y, int t) {
+    int m, i, cx, cy;
+    m = shape(what, t);
+    for (i = 0; i < 16; i++) {
+        if (m & 0x8000) {
+            cx = x + (i & 3); cy = y + (i >> 2);
+            if (cx < 0 || cx >= W || cy >= H) return 0;
+            if (cy >= 0 && well[cy * W + cx]) return 0;
+        }
+        m += m;
+    }
+    return 1;
+}
+void draw(int y, int colour) {                        // colour -1 is the shadow where it will land
+    int m, i;
+    m = shape(what, turned);
+    for (i = 0; i < 16; i++) {
+        if (m & 0x8000) {
+            if (colour == -1) box(X0 + (px + (i & 3)) * S, Y0 + (y + (i >> 2)) * S, S - 1, S - 1, GREY);
+            else square(px + (i & 3), y + (i >> 2), colour);
+        }
+        m += m;
+    }
+}
+int ground() { int y; y = py; while (fits(px, y + 1, turned)) y++; return y; }
+void show(int on) {
+    int g;
+    g = ground();
+    if (on) { draw(g, -1); draw(py, paint[what]); }
+    else { draw(g, 0); draw(py, 0); }
+}
+void side() {
+    int m, i;
+    fill(184, 24, 56, 46, NAVY);
+    text(190, 28, "NEXT", SILVER + CLEAR);
+    m = shape(next, 0);
+    for (i = 0; i < 16; i++) { if (m & 0x8000) fill(196 + (i & 3) * 8, 42 + (i >> 2) * 8, 7, 7, paint[next]); m += m; }
+    text(16, 32, "ROWS", SILVER + CLEAR); number_at(16, 42, rows, 3, WHITE);
+    text(16, 62, "LEVEL", SILVER + CLEAR); number_at(16, 72, level, 2, WHITE);
+}
+void all() { int i; for (i = 0; i < W * H; i++) square(i % W, i / W, well[i]); }
+
+int land() {                                          // the piece becomes part of the well. Rows that went
+    int m, i, y, x, full, gone;
+    m = shape(what, turned);
+    for (i = 0; i < 16; i++) { if (m & 0x8000 && py + (i >> 2) >= 0) well[(py + (i >> 2)) * W + px + (i & 3)] = paint[what]; m += m; }
+    tone(150, 30);
+    gone = 0;
+    for (y = 0; y < H; y++) {
+        full = 1;
+        for (x = 0; x < W; x++) if (!well[y * W + x]) { full = 0; break; }
+        if (full) {
+            fill(X0, Y0 + y * S, W * S, S - 1, WHITE);
+            gone++;
+            move_words(well + 2 * W, well, y * W);
+            clear(well, W);
+        }
+    }
+    if (gone) { tone(440 + 110 * gone, 120); for (i = 0; i < 12; i++) frame(); all(); }
+    return gone;
+}
+int new_piece() {                                     // 0 if there is no place for it
+    what = next; next = draw_piece();
+    turned = 0; px = 3; py = -1;
+    side();
+    if (!fits(px, py, 0)) return 0;
+    show(1);
+    return 1;
+}
+void try(int x, int y, int t) {
+    if (!fits(x, y, t)) {                             // a turn beside the wall may move it one or two squares
+        if (t == turned) return;
+        if (fits(x - 1, y, t)) x--; else if (fits(x + 1, y, t)) x++; else if (fits(x - 2, y, t)) x -= 2; else return;
+    }
+    show(0);
+    px = x; py = y; turned = t;
+    show(1);
+}
+int play() {
+    int k, fall, repeat, gone, drop;
+    score = 0; rows = 0; level = 3 * difficulty - 2; in_bag = 0; repeat = 0;
+    clear(well, W * H);
+    fill(0, 0, 256, 192, NAVY);
+    panel("BLOCKS");
+    fill(X0 - 3, Y0 - 2, W * S + 5, H * S + 4, GREY);
+    fill(X0 - 1, Y0, W * S + 1, H * S, BLACK);
+    all();
+    next = draw_piece();
+    new_piece();
+    fall = 40;
+    while (1) {
+        frame();
+        drop = 0;
+        k = key();
+        while (k) {
+            if (k == KEY_LEFT || k == 'a') { try(px - 1, py, turned); repeat = 12; }
+            if (k == KEY_RIGHT || k == 'd') { try(px + 1, py, turned); repeat = 12; }
+            if (k == KEY_UP || k == 'w') try(px, py, turned + 1 & 3);
+            if (k == ' ') { gone = ground(); score += gone - py; try(px, gone, turned); fall = 0; drop = 1; }
+            if (k == 'p' || k == 'P' || k == KEY_ESC) { if (pause_or_leave(k)) return 0; all(); show(1); fill(80, 92, 5, 8, NAVY); }
+            k = key();
+        }
+        if (repeat) repeat--;
+        else {
+            if (held(KEY_LEFT)) { try(px - 1, py, turned); repeat = 3; }
+            if (held(KEY_RIGHT)) { try(px + 1, py, turned); repeat = 3; }
+        }
+        if (held(KEY_DOWN) && fall > 2) fall = 2;
+        if (fall) { fall--; continue; }
+        fall = speed[smaller(level, 13)];
+        if (fits(px, py + 1, turned)) { try(px, py + 1, turned); continue; }
+        gone = land();
+        rows += gone;
+        if (gone) score += (gone == 1 ? 4 : gone == 2 ? 10 : gone == 3 ? 30 : 120) * level;
+        level = larger(level, rows / 10 + 1);
+        show_score();
+        if (!new_piece()) return 1;
+    }
+}
+void main() {
+    int again;
+    load_best("/DATA/BLOCKS.HI");
+    while (title("BLOCKS", "Arrows move and turn, Space drops", "Fill whole rows")) {
+        again = 1;
+        while (again) again = play() ? over(0) : 0;
+    }
+}

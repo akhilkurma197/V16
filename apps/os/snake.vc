@@ -1,0 +1,165 @@
+//! title: Snake
+//! about: Eat the apples, grow, and do not bite yourself
+//! folder: /PROGRAMS/GAMES
+//! icon: snake
+//! kind: Arcade
+//! keys: arrows or W A S D turn, P pauses, Esc leaves
+
+use game;
+
+const W = 32, H = 22, TOP = 14, SOIL = NAVY;
+const EMPTY = 0, BODY = 1, WALL = 2, APPLE = 3, GOLD = 4;
+
+int grid[704], snake[704];                            // snake: a ring of cells, oldest at `tail`
+int head, tail, size, x, y, dx, dy, wait, grow;
+int turns[4], waiting;                                // keys that came faster than the snake moves
+int gold_at, gold_left;
+
+int cx(int c) { return (c & 31) * 8; }
+int cy(int c) { return TOP + (c >> 5) * 8; }
+void erase(int c) { fill(cx(c), cy(c), 8, 8, SOIL); }
+
+// A piece of the body, joined to the one in cell `to`
+void piece(int c, int to, int colour) {
+    int d;
+    fill(cx(c) + 1, cy(c) + 1, 6, 6, colour);
+    d = to - c;
+    if (d == 1) fill(cx(c) + 5, cy(c) + 1, 6, 6, colour);
+    if (d == -1) fill(cx(to) + 5, cy(c) + 1, 6, 6, colour);
+    if (d == W) fill(cx(c) + 1, cy(c) + 5, 6, 6, colour);
+    if (d == -W) fill(cx(c) + 1, cy(to) + 5, 6, 6, colour);
+}
+void eyes(int c) {
+    piece(c, c, CYAN);
+    if (dx) { dot(cx(c) + 4, cy(c) + 2, BLACK); dot(cx(c) + 4, cy(c) + 5, BLACK); }
+    else { dot(cx(c) + 2, cy(c) + 4, BLACK); dot(cx(c) + 5, cy(c) + 4, BLACK); }
+}
+
+int free_cell() {
+    int c;
+    c = random(W * H);
+    while (grid[c]) c = random(W * H);
+    return c;
+}
+void apple() {
+    int c;
+    c = free_cell();
+    grid[c] = APPLE;
+    fill(cx(c) + 1, cy(c) + 2, 6, 5, RED); fill(cx(c) + 2, cy(c) + 1, 4, 7, RED);
+    dot(cx(c) + 2, cy(c) + 3, PINK); fill(cx(c) + 4, cy(c), 2, 2, LIME);
+}
+void golden() {
+    gold_at = free_cell();
+    grid[gold_at] = GOLD;
+    gold_left = 60;
+    fill(cx(gold_at) + 1, cy(gold_at) + 1, 6, 6, YELLOW); fill(cx(gold_at) + 3, cy(gold_at) + 2, 2, 4, BROWN);
+}
+
+void wall(int c) { grid[c] = WALL; fill(cx(c), cy(c), 8, 8, GREY); fill(cx(c), cy(c), 7, 7, SILVER); }
+void start() {
+    int i;
+    clear(grid, W * H);
+    fill(0, 0, 256, 192, SOIL);
+    panel("SNAKE");
+    fill(0, 10, 256, 4, GREY); fill(0, 190, 256, 2, GREY);
+    if (difficulty > 1) for (i = 0; i < 8; i++) { wall(W * 6 + 6 + i); wall(W * 15 + 18 + i); }
+    if (difficulty > 2) for (i = 0; i < 6; i++) { wall(W * (4 + i) + 23); wall(W * (12 + i) + 8); }
+    head = 0; tail = 0; size = 1; grow = 4;
+    x = 14; y = 11; dx = 1; dy = 0;
+    waiting = 0; gold_left = 0;
+    snake[0] = y * W + x;
+    grid[snake[0]] = BODY;
+    eyes(snake[0]);
+    apple();
+}
+
+void turn(int nx, int ny) {
+    if (waiting == 4) return;
+    turns[waiting] = nx; turns[waiting + 1] = ny;
+    waiting += 2;
+}
+int keys() {                                          // 1 to leave
+    int k;
+    k = key();
+    while (k) {
+        if (k == KEY_UP || k == 'w') turn(0, -1);
+        if (k == KEY_DOWN || k == 's') turn(0, 1);
+        if (k == KEY_LEFT || k == 'a') turn(-1, 0);
+        if (k == KEY_RIGHT || k == 'd') turn(1, 0);
+        if (k == KEY_ESC || k == 'p') { if (pause_or_leave(k)) return 1; fill(104, 92, 48, 8, SOIL); repaint(); }
+        k = key();
+    }
+    return 0;
+}
+void repaint() {                                      // what the word PAUSED covered
+    int i, c;
+    for (c = 0; c < W * H; c++) if (grid[c] == WALL) wall(c);
+    i = tail;
+    while (i != head) { c = i == 703 ? 0 : i + 1; piece(snake[i], snake[c], BLUE); i = c; }
+    eyes(snake[head]);
+}
+
+int move() {                                          // 0 if that was the end
+    int c, what, old, next;
+    while (waiting) {                                 // a turn back is not possible, so it is left out
+        c = turns[0]; what = turns[1];
+        turns[0] = turns[2]; turns[1] = turns[3];
+        waiting -= 2;
+        if (c != -dx && what != -dy) { dx = c; dy = what; break; }
+    }
+    x += dx; y += dy;
+    if (x < 0 || x >= W || y < 0 || y >= H) {
+        if (difficulty > 1) return 0;
+        x = x & 31; y = y < 0 ? H - 1 : y >= H ? 0 : y;
+    }
+    c = y * W + x;
+    what = grid[c];
+    if (grow) { grow--; size++; }
+    else {                                            // the end of the tail moves on before the head arrives
+        old = snake[tail];
+        grid[old] = EMPTY;
+        erase(old);
+        tail = tail == 703 ? 0 : tail + 1;
+        next = tail == 703 ? 0 : tail + 1;
+        if (tail != head) { erase(snake[tail]); piece(snake[tail], snake[next], BLUE); }
+        if (what == BODY) what = grid[c];
+    }
+    if (what == BODY || what == WALL) return 0;
+    old = snake[head];
+    head = head == 703 ? 0 : head + 1;
+    snake[head] = c;
+    grid[c] = BODY;
+    if (what) erase(c);
+    piece(old, c, BLUE);
+    eyes(c);
+    if (what == APPLE) {
+        score += 5 + 5 * difficulty; grow += 2;
+        tone(660, 40);
+        show_score();
+        apple();
+        if (size > 8 && !gold_left && !random(4)) golden();
+    }
+    if (what == GOLD) { score += 50 * difficulty; gold_left = 0; tone(1100, 90); show_score(); }
+    if (gold_left) { gold_left--; if (!gold_left && grid[gold_at] == GOLD) { grid[gold_at] = EMPTY; erase(gold_at); } }
+    return 1;
+}
+
+int play() {                                          // 0 if the player left
+    int n, i;
+    score = 0;
+    start();
+    while (1) {
+        n = larger(3, 11 - 2 * difficulty - size / 30);
+        for (i = 0; i < n; i++) { frame(); if (keys()) return 0; }
+        if (!move()) return 1;
+    }
+}
+
+void main() {
+    int again;
+    load_best("/DATA/SNAKE.HI");
+    while (title("SNAKE", "Arrows turn the snake", "Easy has no walls")) {
+        again = 1;
+        while (again) again = play() ? over(0) : 0;
+    }
+}

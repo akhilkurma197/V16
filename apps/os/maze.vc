@@ -1,0 +1,140 @@
+//! title: Maze
+//! about: A new maze every time. Find the way out before the points run out
+//! folder: /PROGRAMS/GAMES
+//! icon: maze
+//! kind: Puzzle
+//! keys: arrows walk, H shows the way and costs points, P pauses, Esc leaves
+
+use game;
+
+// Cells are 6 dots with walls between them. way: bit 0 way to the right, bit 1 way down, bit 2 visited, bit 3 on the way out
+const MOST = 640;
+int way[640], stack[640], from[640];
+int wide, high;
+int w, h, size, level, x, y, ox, oy, left, hinted;
+
+int px(int cx) { return ox + cx * size; }
+int py(int cy) { return oy + cy * size; }
+
+void carve() {                                        // a path that turns back when it is stuck, until all cells are reached
+    int c, n, d, choice, step, done;
+    clear(way, MOST);
+    c = 0; n = 0; done = 1;
+    way[0] = 4;
+    while (done < w * h) {
+        choice = 0;
+        if (c % w < w - 1 && !(way[c + 1] & 4)) choice = choice | 1;
+        if (c / w < h - 1 && !(way[c + w] & 4)) choice = choice | 2;
+        if (c % w && !(way[c - 1] & 4)) choice = choice | 4;
+        if (c / w && !(way[c - w] & 4)) choice = choice | 8;
+        if (!choice) { n--; c = stack[n]; continue; }
+        d = 1 << random(4);
+        while (!(choice & d)) d = d == 8 ? 1 : d * 2;
+        step = d == 1 ? 1 : d == 2 ? w : d == 4 ? -1 : -w;
+        if (d == 1) way[c] = way[c] | 1;
+        if (d == 2) way[c] = way[c] | 2;
+        if (d == 4) way[c - 1] = way[c - 1] | 1;
+        if (d == 8) way[c - w] = way[c - w] | 2;
+        stack[n] = c; n++;
+        c += step;
+        way[c] = way[c] | 4;
+        done++;
+        if ((done & 15) == 0) { show(c); frame(); }
+    }
+}
+void show(int c) {
+    int cx, cy;
+    cx = px(c % w); cy = py(c / w);
+    fill(cx + 1, cy + 1, size - 1, size - 1, way[c] & 8 ? TEAL : NAVY);
+    if (way[c] & 1) fill(cx + size, cy + 1, 1, size - 1, NAVY);
+    if (way[c] & 2) fill(cx + 1, cy + size, size - 1, 1, NAVY);
+}
+void walls() {
+    int c;
+    fill(ox, oy, wide, high, SILVER);
+    for (c = 0; c < w * h; c++) show(c);
+    fill(px(w - 1) + 2, py(h - 1) + 2, size - 3, size - 3, LIME);
+}
+int can(int c, int d) {                               // 0 right, 1 down, 2 left, 3 up
+    if (d == 0) return way[c] & 1;
+    if (d == 1) return way[c] & 2;
+    if (d == 2) return c % w && way[c - 1] & 1;
+    return c / w && way[c - w] & 2;
+}
+void hint() {                                         // breadth first from the exit, then along it from here
+    int a, b, c, d, n, steps;
+    steps = 0;
+    for (c = 0; c < w * h; c++) from[c] = FAILED;
+    a = 0; b = 1;
+    stack[0] = w * h - 1; from[w * h - 1] = w * h - 1;
+    while (a != b) {
+        c = stack[a]; a++;
+        for (d = 0; d < 4; d++) if (can(c, d)) {
+            n = d == 0 ? c + 1 : d == 1 ? c + w : d == 2 ? c - 1 : c - w;
+            if (from[n] == FAILED) { from[n] = c; stack[b] = n; b++; }
+        }
+    }
+    c = y * w + x;
+    while (c != w * h - 1 && steps < 14) { c = from[c]; way[c] = way[c] | 8; show(c); steps++; }
+    fill(px(w - 1) + 2, py(h - 1) + 2, size - 3, size - 3, LIME);
+}
+void player(int on) {
+    if (on) fill(px(x) + 2, py(y) + 2, size - 3, size - 3, YELLOW);
+    else fill(px(x) + 1, py(y) + 1, size - 1, size - 1, TEAL);
+}
+void prepare() {
+    size = level < 3 ? 12 : level < 6 ? 9 : 7;
+    if (difficulty == 1) size += 2;
+    if (difficulty == 3) size -= 1;
+    w = smaller(31, 244 / size); h = smaller(22, 172 / size);
+    if (w * h > MOST) h = MOST / w;
+    wide = w * size + 1; high = h * size + 1;
+    ox = (256 - w * size) / 2; oy = 12 + (178 - h * size) / 2;
+    fill(0, 0, 256, 192, BLACK);
+    panel("MAZE");
+    text(44, 1, "LEFT", SILVER + CLEAR);
+    fill(ox, oy, wide, high, BLACK);
+    carve();
+    walls();
+    x = 0; y = 0; left = 300 + w * h; hinted = 0;
+    player(1);
+}
+int play() {                                          // 0 left, 1 lost
+    int k, d, pace, c;
+    score = 0; level = 1; pace = 0;
+    prepare();
+    while (1) {
+        frame();
+        pace++;
+        if (!(pace & 7)) { left--; number_at(72, 1, left, 3, YELLOW + 16 * NAVY); if (!left) return 1; }
+        k = key();
+        if (k == 'h' || k == 'H') { hint(); player(1); left = larger(1, left - 40); }
+        if (k == 'p' || k == 'P' || k == KEY_ESC) { if (pause_or_leave(k)) return 0; walls(); player(1); }
+        d = held(KEY_RIGHT) ? 0 : held(KEY_DOWN) ? 1 : held(KEY_LEFT) ? 2 : held(KEY_UP) ? 3 : 4;
+        if (k == KEY_RIGHT) d = 0;
+        if (k == KEY_DOWN) d = 1;
+        if (k == KEY_LEFT) d = 2;
+        if (k == KEY_UP) d = 3;
+        c = y * w + x;
+        if (d < 4 && (k || !(pace & 3)) && can(c, d)) {
+            player(0);
+            if (d == 0) x++; else if (d == 1) y++; else if (d == 2) x--; else y--;
+            player(1);
+            if (x == w - 1 && y == h - 1) {
+                score += left * difficulty; level++;
+                show_score();
+                tone(880, 120); for (k = 0; k < 8; k++) frame(); tone(1170, 200);
+                for (k = 0; k < 40; k++) frame();
+                prepare();
+            }
+        }
+    }
+}
+void main() {
+    int again;
+    load_best("/DATA/MAZE.HI");
+    while (title("MAZE", "Arrows walk to the green field", "H shows a part of the way")) {
+        again = 1;
+        while (again) again = play() ? over(0) : 0;
+    }
+}

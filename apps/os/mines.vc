@@ -1,0 +1,129 @@
+//! title: Minesweeper
+//! about: Open every field without a mine. The numbers count the mines around them
+//! folder: /PROGRAMS/GAMES
+//! icon: mines
+//! kind: Puzzle
+//! keys: click opens, right click or F puts a flag, arrows and Space also work, Esc leaves
+
+use game;
+
+const S = 14, MINE = 16, OPEN = 32, FLAG = 64;        // bits 0 to 3 count the mines around
+int f[216], stack[216];
+int w, h, mines, x0, y0, cx, cy, flags, closed, started, time;
+int ink_of[] = {0, BLUE, GREEN, RED, NAVY, MAROON, TEAL, BLACK, GREY};
+
+void draw(int i) {
+    int x, y, v;
+    x = x0 + i % w * S; y = y0 + i / w * S;
+    v = f[i];
+    if (v & OPEN) {
+        fill(x, y, S - 1, S - 1, SILVER);
+        if (v & MINE) { fill(x + 3, y + 3, 7, 7, BLACK); fill(x + 6, y + 1, 1, 11, BLACK); fill(x + 1, y + 6, 11, 1, BLACK); dot(x + 5, y + 5, WHITE); }
+        else if (v & 15) letter(x + 4, y + 3, '0' + (v & 15), ink_of[v & 15] + CLEAR);
+    } else {
+        fill(x, y, S - 1, S - 1, GREY); fill(x, y, S - 1, 1, SILVER); fill(x, y, 1, S - 1, SILVER);
+        if (v & FLAG) { fill(x + 6, y + 2, 1, 9, WHITE); fill(x + 3, y + 2, 4, 4, RED); fill(x + 4, y + 10, 5, 1, WHITE); }
+    }
+    if (i == cy * w + cx) box(x, y, S - 1, S - 1, YELLOW);
+}
+void point(int x, int y) {
+    int old;
+    old = cy * w + cx;
+    cx = x; cy = y;
+    draw(old); draw(y * w + x);
+}
+void counts() { number_at(66, 1, mines - flags & 127, 2, RED + 16 * NAVY); number_at(100, 1, time, 3, WHITE + 16 * NAVY); }
+
+int near(int i, int k) {                              // neighbour k of a field, or -1
+    int x, y;
+    if (k >= 4) k++;
+    x = i % w + k % 3 - 1; y = i / w + k / 3 - 1;
+    if (x < 0 || x >= w || y < 0 || y >= h) return -1;
+    return y * w + x;
+}
+void lay(int first) {                                 // mines are placed after the first click, not around it
+    int n, i, k, j, ok;
+    n = mines;
+    while (n) {
+        i = random(w * h);
+        ok = i != first && !(f[i] & MINE);
+        for (k = 0; k < 8; k++) if (near(i, k) == first) ok = 0;
+        if (!ok) continue;
+        f[i] = f[i] | MINE; n--;
+        for (k = 0; k < 8; k++) { j = near(i, k); if (j >= 0) f[j] = f[j] + 1; }
+    }
+    started = 1;
+}
+int open_field(int i) {                               // 0 if it was a mine
+    int n, k, j;
+    if (!started) lay(i);
+    if (f[i] & (OPEN | FLAG)) return 1;
+    if (f[i] & MINE) return 0;
+    n = 1; stack[0] = i; f[i] = f[i] | OPEN; closed--;
+    while (n) {                                       // fields without mines around open their neighbours
+        n--; i = stack[n];
+        draw(i);
+        if (f[i] & 15) continue;
+        for (k = 0; k < 8; k++) {
+            j = near(i, k);
+            if (j >= 0) if (!(f[j] & (OPEN | FLAG))) { f[j] = f[j] | OPEN; closed--; stack[n] = j; n++; }
+        }
+    }
+    tone(440, 20);
+    return 1;
+}
+void flag(int i) {
+    if (f[i] & OPEN) return;
+    f[i] = f[i] ^ FLAG;
+    flags += f[i] & FLAG ? 1 : -1;
+    draw(i); counts();
+}
+int play() {                                          // 0 left, 1 lost, 2 won
+    int i, e, act, last;
+    w = difficulty == 1 ? 9 : difficulty == 2 ? 14 : 18;
+    h = difficulty == 1 ? 9 : 12;
+    mines = difficulty == 1 ? 10 : difficulty == 2 ? 26 : 42;
+    x0 = (256 - w * S) / 2; y0 = 14 + (178 - h * S) / 2;
+    score = 0; flags = 0; closed = w * h; started = 0; time = 0; cx = w / 2; cy = h / 2; last = seconds();
+    clear(f, 216);
+    fill(0, 0, 256, 192, BLACK);
+    panel("MINES");
+    for (i = 0; i < w * h; i++) draw(i);
+    counts();
+    while (1) {
+        e = event();
+        act = 0;
+        if (e == KEY) {
+            if (ev_key == KEY_ESC) return 0;
+            if (ev_key == KEY_LEFT && cx) point(cx - 1, cy);
+            if (ev_key == KEY_RIGHT && cx < w - 1) point(cx + 1, cy);
+            if (ev_key == KEY_UP && cy) point(cx, cy - 1);
+            if (ev_key == KEY_DOWN && cy < h - 1) point(cx, cy + 1);
+            if (ev_key == ' ' || ev_key == KEY_ENTER) act = 1;
+            if (ev_key == 'f' || ev_key == 'F') act = 2;
+        }
+        if (e == PRESS && inside(x0, y0, w * S, h * S)) { point((ev_x - x0) / S, (ev_y - y0) / S); act = ev_button == 2 ? 2 : 1; }
+        i = cy * w + cx;
+        if (act == 2) flag(i);
+        if (act == 1) if (!open_field(i)) {
+            for (i = 0; i < w * h; i++) if (f[i] & MINE) { f[i] = f[i] | OPEN; draw(i); tone(90 + random(60), 40); frame(); frame(); }
+            for (i = 0; i < 50; i++) frame();
+            return 1;
+        }
+        if (closed == mines) {
+            score = larger(1, 1000 - time) * difficulty;
+            show_score();
+            return 2;
+        }
+        if (!e) frame();
+        if (seconds() != last && started) { last = seconds(); if (time < 999) time++; counts(); }
+    }
+}
+void main() {
+    int again;
+    load_best("/DATA/MINES.HI");
+    while (title("MINES", "Click opens, right click flags", "Faster gives more points")) {
+        again = 1;
+        while (again) { again = play(); if (again) again = over(again == 2); }
+    }
+}

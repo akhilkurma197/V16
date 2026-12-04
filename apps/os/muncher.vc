@@ -1,0 +1,195 @@
+//! title: Muncher
+//! about: Eat every dot. Four hunters have four different ideas of how to catch you
+//! folder: /PROGRAMS/GAMES
+//! icon: muncher
+//! kind: Arcade
+//! keys: arrows, P pauses, Esc leaves
+
+use game;
+
+const W = 21, H = 21, X0 = 44, Y0 = 18;
+const DOT = 1, BIG = 2, WALL = 3, DOOR = 4;
+int plan[] = {
+    "#####################", "#.........#.........#", "#o##.####.#.####.##o#", "#...................#", "#.##.#.#######.#.##.#", "#....#....#....#....#",
+    "####.#### # ####.####", "   #.#         #.#   ", "####.# ###-### #.####", "    .  #     #  .    ", "####.# ####### #.####", "   #.#         #.#   ",
+    "####.# ####### #.####", "#.........#.........#", "#.##.####.#.####.##.#", "#o.#...... ......#.o#", "##.#.#.#######.#.#.##", "#....#....#....#....#",
+    "#.########.########.#", "#...................#", "#####################"};
+int faces[] = {                                       // the player open and closed, a hunter, a frightened one, eyes
+    0x00EE, 0xEE00, 0x0EEE, 0xEEE0, 0xEEEE, 0xE000, 0xEEE0, 0x0000, 0xEEE0, 0x0000, 0xEEEE, 0xE000, 0x0EEE, 0xEEE0, 0x00EE, 0xEE00,
+    0x00EE, 0xEE00, 0x0EEE, 0xEEE0, 0xEEEE, 0xEEEE, 0xEEEE, 0xEEEE, 0xEEEE, 0xEEEE, 0xEEEE, 0xEEEE, 0x0EEE, 0xEEE0, 0x00EE, 0xEE00,
+    0x00EE, 0xEE00, 0x0EEE, 0xEEE0, 0x00EE, 0xEEEE, 0x0000, 0xEEEE, 0x0000, 0xEEEE, 0x00EE, 0xEEEE, 0x0EEE, 0xEEE0, 0x00EE, 0xEE00,
+    0x0E00, 0x00E0, 0xEE00, 0x00EE, 0xEEE0, 0x0EEE, 0xEEE0, 0x0EEE, 0xEEEE, 0xEEEE, 0xEEEE, 0xEEEE, 0x0EEE, 0xEEE0, 0x00EE, 0xEE00,
+    0x00EE, 0xEE00, 0x0EEE, 0xEEE0, 0xEEEE, 0xEEEE, 0xEEEE, 0xEEEE, 0xEEE0, 0x0EEE, 0xEEE0, 0x0EEE, 0xEE00, 0x00EE, 0x0E00, 0x00E0,
+    0x0011, 0x1100, 0x0111, 0x1110, 0x1111, 0x1111, 0x1111, 0x1111, 0x1111, 0x1111, 0x1111, 0x1111, 0x1101, 0x1011, 0x1001, 0x1001};
+int field[441];
+// Number 0 is the player, 1 to 4 are the hunters. Places are in dots from the corner of the field.
+int x[5], y[5], dx[5], dy[5], state[5], old_x[5], old_y[5];           // state 0 hunts, 1 is afraid, 2 waits in the house
+int inks[] = {YELLOW, RED, PINK, CYAN, BROWN};
+int dots, lives, level, fear, worth, clock, want_x, want_y, chomp;
+
+int at(int cx, int cy) { if (cx < 0 || cx >= W) return 0; return field[cy * W + cx]; }
+void cell_show(int cx, int cy) {
+    int v, px, py;
+    if (cx < 0 || cx >= W) return;
+    v = field[cy * W + cx];
+    px = X0 + cx * 8; py = Y0 + cy * 8;
+    fill(px, py, 8, 8, BLACK);
+    if (v == DOT) fill(px + 3, py + 3, 2, 2, SILVER);
+    if (v == BIG) fill(px + 1, py + 1, 6, 6, WHITE);
+    if (v == DOOR) fill(px, py + 3, 8, 2, PINK);
+    if (v == WALL) {                                  // a line between neighbours that are walls too
+        fill(px + 3, py + 3, 2, 2, BLUE);
+        if (cx < W - 1) if (field[cy * W + cx + 1] == WALL) fill(px + 5, py + 3, 3, 2, BLUE);
+        if (cx) if (field[cy * W + cx - 1] == WALL) fill(px, py + 3, 3, 2, BLUE);
+        if (cy < H - 1) if (field[cy * W + cx + W] == WALL) fill(px + 3, py + 5, 2, 3, BLUE);
+        if (cy) if (field[cy * W + cx - W] == WALL) fill(px + 3, py, 2, 3, BLUE);
+    }
+}
+void lives_left() { int i; fill(0, 100, 40, 60, BLACK); for (i = 1; i < lives; i++) sprite(14, 100 + 12 * i, 8, 8, 0, 0); }
+void maze() {
+    int i, c, r;
+    dots = 0;
+    fill(0, 0, 256, 192, BLACK);
+    panel("MUNCHER");
+    for (r = 0; r < H; r++) for (i = 0; i < W; i++) {
+        c = *(plan[r] + 2 * i);
+        field[r * W + i] = c == '#' ? WALL : c == '.' ? DOT : c == 'o' ? BIG : c == '-' ? DOOR : 0;
+        if (c == '.' || c == 'o') dots++;
+    }
+    for (i = 0; i < W * H; i++) cell_show(i % W, i / W);
+    text(8, 60, "LEVEL", SILVER + CLEAR); number_at(14, 70, level, 2, WHITE);
+    lives_left();
+}
+void places() {
+    int i;
+    for (i = 0; i < 5; i++) { x[i] = 80; y[i] = 72; dx[i] = 0; dy[i] = 0; state[i] = 2; old_x[i] = 80; old_y[i] = 72; }
+    y[0] = 120; state[0] = 0;
+    x[1] = 80; y[1] = 56; state[1] = 0; dx[1] = 1;
+    x[3] = 72; x[4] = 88;
+    want_x = 0; want_y = 0; fear = 0; clock = 0;
+}
+void clean(int i) {                                   // what the figure covered
+    int cx, cy;
+    cx = old_x[i] >> 3; cy = old_y[i] >> 3;
+    if (old_x[i] < 0) { fill(X0 - 8, Y0 + old_y[i], 8, 8, BLACK); cx = 0; }
+    cell_show(cx, cy);
+    if (old_x[i] & 7) cell_show(cx + 1, cy);
+    if (old_y[i] & 7) cell_show(cx, cy + 1);
+}
+void figure(int i) {
+    int px, py, s;
+    px = X0 + x[i]; py = Y0 + y[i];
+    if (!i) {
+        s = (chomp & 7) < 3 ? 8 : dx[0] < 0 ? 16 : dy[0] < 0 ? 24 : dy[0] > 0 ? 32 : 0;
+        sprite(px, py, 8, 8, s, 0);
+    } else {
+        s = state[i] == 1 ? fear < 90 && fear & 8 ? WHITE : BLUE : inks[i];
+        stamp(px, py, 8, 8, 40, 0, s);
+        if (state[i] == 1) fill(px + 2, py + 4, 4, 1, YELLOW);
+        else { fill(px + 1, py + 2, 2, 3, WHITE); fill(px + 5, py + 2, 2, 3, WHITE); dot(px + 1 + (dx[i] > 0), py + 3 + (dy[i] > 0), NAVY); dot(px + 5 + (dx[i] > 0), py + 3 + (dy[i] > 0), NAVY); }
+    }
+    old_x[i] = x[i]; old_y[i] = y[i];
+}
+void step(int i) {
+    x[i] = x[i] + dx[i]; y[i] = y[i] + dy[i];
+    if (x[i] < -7) x[i] = W * 8 - 1;                  // the tunnel
+    if (x[i] >= W * 8) x[i] = -7;
+}
+void player() {
+    int cx, cy, v;
+    if (!(x[0] & 7) && !(y[0] & 7)) {
+        cx = x[0] >> 3; cy = y[0] >> 3;
+        v = at(cx, cy);
+        if (v == DOT || v == BIG) {
+            field[cy * W + cx] = 0; dots--;
+            score += v == DOT ? 1 : 5;
+            if (!(dots & 1)) tone(v == DOT ? 440 + 60 * (dots & 2) : 800, 18);
+            if (v == BIG) { fear = 480 - 60 * difficulty - 20 * smaller(level, 8); worth = 20; for (v = 1; v < 5; v++) if (state[v] == 0) { state[v] = 1; dx[v] = -dx[v]; dy[v] = -dy[v]; } }
+            show_score();
+        }
+        if ((want_x || want_y) && at(cx + want_x, cy + want_y) < WALL) { dx[0] = want_x; dy[0] = want_y; }
+        if (at(cx + dx[0], cy + dy[0]) >= WALL) { dx[0] = 0; dy[0] = 0; }
+    } else if (want_x && want_x == -dx[0] || want_y && want_y == -dy[0]) { dx[0] = want_x; dy[0] = want_y; }   // turning back is always possible
+    if (dx[0] || dy[0]) chomp++;
+    step(0);
+}
+// Each hunter goes for its own place and never turns back. At a crossing it takes the way that brings it nearest.
+void hunter(int i) {
+    int cx, cy, gx, gy, d, nx, ny, far, best, bx, by;
+    if (state[i] == 2) {                              // in the house until it is its turn
+        if (clock < 60 + 100 * i || fear) return;
+        clean(i);
+        x[i] = 80; y[i] = 56; dx[i] = random(2) ? 1 : -1; dy[i] = 0; state[i] = 0;
+        return;
+    }
+    if (state[i] == 1 && clock & 1) return;           // the frightened are slow
+    if (state[i] == 0 && clock % (6 + 2 * difficulty + level) == 0) return;
+    if (!(x[i] & 7) && !(y[i] & 7)) {
+        cx = x[i] >> 3; cy = y[i] >> 3;
+        gx = x[0] >> 3; gy = y[0] >> 3;
+        if (i == 2) { gx += 4 * dx[0]; gy += 4 * dy[0]; }                          // waits ahead of you
+        if (i == 3) { gx += 2 * dx[0] + gx - (x[1] >> 3); gy += 2 * dy[0] + gy - (y[1] >> 3); }   // from the other side than the first
+        if (i == 4 && absolute(gx - cx) + absolute(gy - cy) < 7) { gx = 1; gy = H - 2; }           // loses courage when it is near
+        if (clock % 1500 < 360) { gx = i & 1 ? W - 2 : 1; gy = i > 2 ? H - 2 : 1; }                // now and then all go home
+        best = 30000; bx = -dx[i]; by = -dy[i];
+        for (d = 0; d < 4; d++) {
+            nx = d == 0 ? 0 : d == 1 ? -1 : d == 2 ? 0 : 1;
+            ny = d == 0 ? -1 : d == 2 ? 1 : 0;
+            if (nx == -dx[i] && ny == -dy[i]) continue;
+            if (at(cx + nx, cy + ny) >= WALL) continue;
+            far = state[i] == 1 ? random(100) : absolute(cx + nx - gx) * absolute(cx + nx - gx) + absolute(cy + ny - gy) * absolute(cy + ny - gy);
+            if (far < best) { best = far; bx = nx; by = ny; }
+        }
+        dx[i] = bx; dy[i] = by;
+    }
+    step(i);
+}
+int meet() {                                          // 1 if the player was caught
+    int i;
+    for (i = 1; i < 5; i++) if (state[i] < 2 && absolute(x[i] - x[0]) < 6 && absolute(y[i] - y[0]) < 6) {
+        if (!state[i]) return 1;
+        score += worth; worth += worth; show_score(); tone(1000, 120);
+        clean(i);
+        x[i] = 80; y[i] = 72; old_x[i] = 80; old_y[i] = 72; dx[i] = 0; dy[i] = 0; state[i] = 2; clock = smaller(clock, 60 + 100 * i - 1);
+    }
+    return 0;
+}
+void ready(int s) { int i; for (i = 0; i < 5; i++) figure(i); text(X0 + 84 - 3 * length(s), Y0 + 89, s, YELLOW + CLEAR); for (i = 0; i < 90; i++) frame(); fill(X0 + 48, Y0 + 88, 72, 8, BLACK); while (key()) ; }
+
+int play() {
+    int k, i;
+    score = 0; lives = 3; level = 1;
+    maze(); places(); ready("READY");
+    while (1) {
+        k = key();
+        while (k) {
+            if (k <= 4) { want_x = k == KEY_LEFT ? -1 : k == KEY_RIGHT ? 1 : 0; want_y = k == KEY_UP ? -1 : k == KEY_DOWN ? 1 : 0; }
+            if (k == 'p' || k == 'P' || k == KEY_ESC) { if (pause_or_leave(k)) return 0; for (i = 0; i < W * H; i++) cell_show(i % W, i / W); }
+            k = key();
+        }
+        clock++;
+        for (i = 0; i < 5; i++) clean(i);
+        player();
+        for (i = 1; i < 5; i++) hunter(i);
+        if (fear) { fear--; if (!fear) for (i = 1; i < 5; i++) if (state[i] == 1) state[i] = 0; }
+        for (i = 4; i >= 0; i--) figure(i);
+        if (meet()) {
+            for (i = 0; i < 30; i++) { tone(500 - 12 * i, 30); fill(X0 + x[0] + 4 - i / 8, Y0 + y[0] + 4 - i / 8, i / 4, i / 4, BLACK); frame(); }
+            lives--;
+            for (i = 0; i < 5; i++) clean(i);
+            if (!lives) return 1;
+            lives_left(); places(); ready("READY");
+        }
+        if (!dots) { level++; tone(880, 300); for (i = 0; i < 60; i++) frame(); maze(); places(); ready("NEXT LEVEL"); }
+        frame();
+    }
+}
+void main() {
+    int again;
+    for (again = 0; again < 6; again++) sprites(faces + 32 * again, 8 * again, 0, 8, 8);
+    load_best("/DATA/MUNCHER.HI");
+    while (title("MUNCHER", "Arrows turn at the next crossing", "Big dots turn the hunt around")) {
+        again = 1;
+        while (again) again = play() ? over(0) : 0;
+    }
+}
