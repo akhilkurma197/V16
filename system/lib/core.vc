@@ -1,0 +1,113 @@
+// Part of every VC program: device addresses, system services, text and numbers.
+
+const KEY_UP = 1, KEY_DOWN = 2, KEY_LEFT = 3, KEY_RIGHT = 4, KEY_HOME = 6, KEY_END = 7, KEY_BACK = 8, KEY_TAB = 9;
+const KEY_ENTER = 10, KEY_PAGE_UP = 11, KEY_PAGE_DOWN = 12, KEY_ESC = 27, KEY_CLOSE = 28, KEY_DELETE = 127, KEY_CTRL = 128;
+const FAILED = 0xFFFF;
+
+int shift_left(int v, int n) { while (n) { v += v; n--; } return v; }
+int shift_right(int v, int n) { while (n) { v = v >> 1; n--; } return v; }
+
+// ---- services of the kernel (docs/SYSTEM.md)
+void exit(int result) { sys(0, result); }
+void putc(int c) { sys(1, c); }
+void puts(int s) { sys(2, s); }
+void putn(int n) { sys(3, n); }
+void cls() { sys(4); }
+void ink(int colour) { sys(5, colour); }
+void cell(int x, int y) { sys(6, x, y); }
+int key() { return sys(7); }                          // the next key, or 0
+int wait_key() { return sys(8); }
+int frame() { return sys(10); }                       // waits for the next picture, 60 in a second
+int open(int path, int mode) { return sys(11, path, mode); }          // mode 0 reads, 1 writes
+int read(int file, int to, int words) { return sys(12, file, to, words); }
+int write(int file, int from, int words) { return sys(13, file, from, words); }
+int close(int file) { return sys(14, file); }
+int stat(int path, int to) { return sys(15, path, to); }              // number of the file, its 32 words to `to`
+int entry(int number, int to) { return sys(16, number, to); }         // type of a file, 0 if there is none
+int delete(int path) { return sys(17, path); }
+int mkdir(int path) { return sys(18, path); }
+int rename(int from, int to) { return sys(19, from, to); }
+int chdir(int path) { return sys(20, path); }
+int folder() { return sys(21); }
+int path_of(int number, int to) { return sys(22, number, to); }
+int run(int path, int argument) { return sys(23, path, argument); }
+int argument(int to) { return sys(24, to); }
+int kill(int process) { return sys(25, process); }
+int free_blocks() { return sys(26); }
+
+int save_file(int path, int from, int words) {
+    int f;
+    int n;
+    f = open(path, 1);
+    if (f == FAILED) return FAILED;
+    n = write(f, from, words);
+    close(f);
+    return n == words ? 0 : FAILED;
+}
+int load_file(int path, int to, int most) {           // words read, or FAILED
+    int f;
+    int n;
+    f = open(path, 0);
+    if (f == FAILED) return FAILED;
+    n = read(f, to, most);
+    close(f);
+    return n;
+}
+
+// ---- devices
+int random(int n) { return *0xF850 % n; }
+int ticks() { return *0xF820; }                       // milliseconds
+int held(int code) { *0xF808 = code; return *0xF808; }
+void tone(int hertz, int ms) { *0xF830 = hertz; *0xF832 = ms; }
+int hours() { return *0xF826; }
+int minutes() { return *0xF828; }
+int seconds() { return *0xF82A; }
+
+// ---- text: one character in each word, 0 at the end
+int length(int s) { int n = 0; while (s[n]) n++; return n; }
+void copy(int to, int from) { while (*from) { *to = *from; to += 2; from += 2; } *to = 0; }
+void append(int to, int from) { copy(to + 2 * length(to), from); }
+int same(int a, int b) {
+    while (*a == *b) { if (!*a) return 1; a += 2; b += 2; }
+    return 0;
+}
+int upper(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
+void move_words(int to, int from, int n) {            // also if they overlap
+    if (below(from, to)) { while (n) { n--; to[n] = from[n]; } }
+    else while (n) { *to = *from; to += 2; from += 2; n--; }
+}
+void clear(int to, int n) { while (n) { *to = 0; to += 2; n--; } }
+int below(int a, int b) { return (a < b) != ((a ^ b) < 0); }          // a < b without signs
+
+int number_text[8];
+int number(int n) {                                   // n in decimal, without sign
+    int at = 7;
+    number_text[7] = 0;
+    while (at == 7 || n) { at--; number_text[at] = '0' + n % 10; n = n / 10; }
+    return number_text + 2 * at;
+}
+int signed_number(int n) {
+    int s;
+    if (n >= 0) return number(n);
+    s = number(-n) - 2;
+    *s = '-';
+    return s;
+}
+int hexadecimal(int n) {
+    int i;
+    for (i = 3; i >= 0; i--) { number_text[i] = (n & 15) + (n % 16 > 9 ? 55 : 48); n = n >> 4; }
+    number_text[4] = 0;
+    return number_text;
+}
+int digits_end;
+int parse(int s) {                                    // a decimal number at s; digits_end = what follows it
+    int n = 0;
+    int minus = 0;
+    if (*s == '-') { minus = 1; s += 2; }
+    while (*s >= '0' && *s <= '9') { n = n * 10 + *s - '0'; s += 2; }
+    digits_end = s;
+    return minus ? -n : n;
+}
+int absolute(int n) { return n < 0 ? -n : n; }
+int smaller(int a, int b) { return a < b ? a : b; }
+int larger(int a, int b) { return a > b ? a : b; }

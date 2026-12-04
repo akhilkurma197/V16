@@ -1,0 +1,77 @@
+// Drawing with the graphics controller: 256 by 192 dots in 16 colours.
+// X, Y and what follows are its registers, so each STORE goes straight to the hardware.
+
+const BLACK = 0, NAVY = 1, GREEN = 2, TEAL = 3, MAROON = 4, PURPLE = 5, BROWN = 6, SILVER = 7;
+const GREY = 8, BLUE = 9, LIME = 10, CYAN = 11, RED = 12, PINK = 13, YELLOW = 14, WHITE = 15;
+const CLEAR = 256;                                    // add it to the colour of a text to keep what is behind
+
+void fill(int x, int y, int w, int h, int colour) { *0xF8A0 = x; *0xF8A2 = y; *0xF8A4 = w; *0xF8A6 = h; *0xF8A8 = colour; *0xF8AE = 1; }
+void box(int x, int y, int w, int h, int colour) { *0xF8A0 = x; *0xF8A2 = y; *0xF8A4 = w; *0xF8A6 = h; *0xF8A8 = colour; *0xF8AE = 5; }
+void dot(int x, int y, int colour) { *0xF8A0 = x; *0xF8A2 = y; *0xF898 = colour; }
+int dot_at(int x, int y) { *0xF8A0 = x; *0xF8A2 = y; return *0xF898; }
+// colour: ink + 16 * paper, or ink + CLEAR
+void text(int x, int y, int s, int colour) {
+    *0xF8A0 = x; *0xF8A2 = y; *0xF8A8 = colour;
+    while (*s) { *0xF89A = *s; s += 2; }
+}
+void letter(int x, int y, int c, int colour) { *0xF8A0 = x; *0xF8A2 = y; *0xF8A8 = colour; *0xF89A = c; }
+void letters(int size) { *0xF89C = size; }            // 1 to 4
+void centred(int y, int s, int colour) { text(128 - length(s) * 3 * *0xF89C, y, s, colour); }
+void number_at(int x, int y, int n, int digits, int colour) {         // with zeros in front
+    x += 6 * (digits - 1) * *0xF89C;
+    while (digits) { letter(x, y, '0' + n % 10, colour); n = n / 10; x -= 6 * *0xF89C; digits--; }
+}
+
+// Pages: show one and draw on the other, then change places, and nothing flickers.
+int page;
+void pages() { page = 192; *0xF892 = 0; *0xF894 = 192; }
+void flip() { *0xF892 = page; page = 192 - page; *0xF894 = page; }
+
+// Sprites live in rows 384 to 510. Each word of the data is four dots, one hexadecimal digit each.
+void sprites(int data, int x, int y, int w, int h) {
+    int back;
+    int i;
+    back = *0xF894;
+    *0xF894 = 384;
+    while (h) {
+        *0xF8A0 = x; *0xF8A2 = y;
+        for (i = w; i > 0; i -= 4) { *0xF896 = *data; data += 2; }
+        y++; h--;
+    }
+    *0xF894 = back;
+}
+void sprite(int x, int y, int w, int h, int sx, int sy) {             // dots of colour 0 are not drawn
+    *0xF8A0 = x; *0xF8A2 = y; *0xF8A4 = w; *0xF8A6 = h; *0xF8AA = sx; *0xF8AC = 384 + sy; *0xF8AE = 3;
+}
+void stamp(int x, int y, int w, int h, int sx, int sy, int colour) {  // the shape of a sprite in one colour
+    *0xF8A0 = x; *0xF8A2 = y; *0xF8A4 = w; *0xF8A6 = h; *0xF8AA = sx; *0xF8AC = 384 + sy; *0xF8A8 = colour; *0xF8AE = 4;
+}
+void palette(int colour, int red, int green, int blue) {              // 0 to 31 each
+    int back;
+    back = *0xF894;
+    *0xF894 = 511;
+    *0xF8A0 = colour * 4; *0xF8A2 = 0;
+    *0xF896 = red << 10 | green << 5 | blue;
+    *0xF894 = back;
+}
+
+void line(int x, int y, int to_x, int to_y, int colour) {             // Bresenham
+    int dx;
+    int dy;
+    int sx;
+    int sy;
+    int error;
+    int twice;
+    dx = absolute(to_x - x);
+    dy = -absolute(to_y - y);
+    sx = x < to_x ? 1 : -1;
+    sy = y < to_y ? 1 : -1;
+    error = dx + dy;
+    while (1) {
+        *0xF8A0 = x; *0xF8A2 = y; *0xF898 = colour;
+        if (x == to_x && y == to_y) return;
+        twice = error + error;
+        if (twice >= dy) { error += dy; x += sx; }
+        if (twice <= dx) { error += dx; y += sy; }
+    }
+}

@@ -1,0 +1,60 @@
+// Keyboard and mouse as one stream of events, and the parts every window has.
+use gfx;
+
+const NOTHING = 0, KEY = 1, PRESS = 2, RELEASE = 3, WHEEL_UP = 4, WHEEL_DOWN = 5;
+int ev_key, ev_x, ev_y, ev_button;
+
+int event() {                                         // the next event; details in ev_...
+    int e;
+    ev_key = key();
+    if (ev_key) return KEY;
+    e = *0xF888;
+    if (!e) return NOTHING;
+    ev_x = *0xF88A; ev_y = *0xF88C;
+    ev_button = e >> 8;
+    return (e & 255) + 1;
+}
+int mouse_x() { return *0xF882; }
+int mouse_y() { return *0xF884; }
+int pressed() { return *0xF886 & 1; }                 // the left button is down
+
+int wait_event() {
+    int e;
+    while (1) { e = event(); if (e) return e; frame(); }
+}
+int inside(int x, int y, int w, int h) { return ev_x >= x && ev_x < x + w && ev_y >= y && ev_y < y + h; }
+
+void button(int x, int y, int w, int s, int colour) {
+    fill(x, y, w, 13, colour);
+    text(x + (w - 6 * length(s)) / 2 + 1, y + 3, s, (colour == SILVER || colour == YELLOW ? BLACK : WHITE) + CLEAR);
+}
+
+void status(int s) { fill(0, 182, 256, 10, NAVY); text(4, 183, s, SILVER + CLEAR); }
+
+// Asks for a line of text at the bottom of the window. The answer is in `to`; 0 if Esc was pressed.
+int ask(int question, int to, int most) {
+    int n;
+    int x;
+    int e;
+    x = 10 + 6 * length(question);
+    n = length(to);
+    while (1) {
+        fill(0, 180, 256, 12, BLUE);
+        text(4, 182, question, WHITE + CLEAR);
+        text(x, 182, to, YELLOW + CLEAR);
+        fill(x + 6 * n, 182, 5, 8, YELLOW);
+        while (event() != KEY) frame();
+        e = ev_key;
+        if (e == KEY_ESC || e == KEY_CLOSE) return 0;
+        if (e == KEY_ENTER) return 1;
+        if (e == KEY_BACK && n) { n--; to[n] = 0; }
+        if (e >= ' ' && e < 127 && n < most) { to[n] = e; n++; to[n] = 0; }
+    }
+}
+
+// Adds ".EXT" to a file name that has no ending.
+void ending(int name, int extension) {
+    int i;
+    for (i = 0; name[i]; i++) if (name[i] == '.') return;
+    append(name, extension);
+}

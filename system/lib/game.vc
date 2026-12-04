@@ -1,0 +1,96 @@
+// What games share: high scores in files, short sounds, pause, and the end of a game.
+use ui;
+
+int score, best, difficulty;                          // difficulty 1 to 3
+int score_file;
+int score_words[2];
+
+void load_best(int path) {
+    score_file = path;
+    score_words[0] = 0;
+    load_file(path, score_words, 1);
+    best = score_words[0];
+    if (!difficulty) difficulty = 2;
+}
+int save_best() {                                     // 1 if it is a new record
+    if (!below(best, score)) return 0;
+    best = score;
+    score_words[0] = best;
+    save_file(score_file, score_words, 1);
+    return 1;
+}
+
+void panel(int title) {                               // the strip at the top
+    fill(0, 0, 256, 10, NAVY);
+    text(3, 1, title, WHITE + CLEAR);
+    text(126, 1, "SCORE", SILVER + CLEAR); 
+    text(196, 1, "BEST", SILVER + CLEAR);
+    number_at(222, 1, best, 5, YELLOW + 16 * NAVY);
+    show_score();
+}
+void show_score() { number_at(158, 1, score, 5, WHITE + 16 * NAVY); }
+
+void message(int big, int small, int colour) {
+    fill(48, 72, 160, 48, BLACK);
+    box(48, 72, 160, 48, colour);
+    letters(2);
+    centred(80, big, colour + CLEAR);
+    letters(1);
+    centred(104, small, SILVER + CLEAR);
+}
+
+// Title page of a game. 0 if the player wants to leave.
+int title(int name, int help1, int help2) {
+    int e;
+    *0xF892 = 0; *0xF894 = 0;
+    fill(0, 0, 256, 192, BLACK);
+    letters(3);
+    centred(28, name, YELLOW + CLEAR);
+    letters(1);
+    centred(66, help1, SILVER + CLEAR);
+    centred(78, help2, SILVER + CLEAR);
+    centred(150, "Enter starts   Esc leaves", WHITE + CLEAR);
+    text(86, 168, "Best", GREY + CLEAR);
+    number_at(116, 168, best, 5, YELLOW);
+    while (1) {
+        text(50, 110, "1 Easy", difficulty == 1 ? BLACK + 16 * LIME : GREY);
+        text(104, 110, "2 Normal", difficulty == 2 ? BLACK + 16 * YELLOW : GREY);
+        text(170, 110, "3 Hard", difficulty == 3 ? BLACK + 16 * RED : GREY);
+        e = wait_event();
+        if (e == KEY) {
+            if (ev_key == KEY_ESC) return 0;
+            if (ev_key == KEY_ENTER || ev_key == ' ') return 1;
+            if (ev_key >= '1' && ev_key <= '3') difficulty = ev_key - '0';
+        }
+        if (e == PRESS) {
+            if (ev_y >= 104 && ev_y < 124) difficulty = ev_x < 92 ? 1 : ev_x < 160 ? 2 : 3;
+            else return 1;
+        }
+    }
+}
+
+// The end of a game. 1 to play again.
+int over(int won) {
+    int record;
+    record = save_best();
+    if (won) { tone(880, 120); } else tone(110, 300);
+    message(won ? "YOU WIN" : "GAME OVER", record ? "New record! Enter: again" : "Enter: again   Esc: leave", won ? LIME : RED);
+    while (1) {
+        if (wait_event() == KEY) {
+            if (ev_key == KEY_ESC) return 0;
+            if (ev_key == KEY_ENTER) return 1;
+        }
+    }
+}
+
+// Call it with every key. P stops the game until P is pressed again. 1 if the player leaves.
+int pause_or_leave(int k) {
+    if (k == KEY_ESC) return 1;
+    if (k != 'p' && k != 'P') return 0;
+    text(104, 92, " PAUSED ", BLACK + 16 * YELLOW);
+    while (1) {
+        k = wait_key();
+        if (k == KEY_ESC) return 1;
+        if (k == 'p' || k == 'P') return 0;
+    }
+}
