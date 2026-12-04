@@ -44,8 +44,8 @@ export function narrate(p: Probe): string {
           : select >= 5 ? `${hex(a)} ${VERB[select]} by ${b & 15} = ${hex(r)}`
           : `${hex(a)} ${VERB[select]} ${hex(b)} = ${hex(r)}`;
         const raised = flagText(p.out("alu", "F")).replaceAll("·", "");
-        const flags = raised ? `flags ${raised.split("").join(" and ")} set` : "all four flags clear";
-        return `${sum}. ${op === "CMP" ? `The result is dropped and only the flags are kept: ${flags}.` : `${when} ${edge ? "stored the result in ALUOut" : "enters ALUOut"}, with ${flags}.`}`;
+        const flags = raised ? `flag${raised.length > 1 ? "s" : ""} ${raised.split("").join(" and ")} set` : "all four flags clear";
+        return `${sum}. ${op === "CMP" ? `The result is dropped and only the flags are kept, with ${flags}.` : `${when} ${edge ? "stored the result in ALUOut" : "enters ALUOut"}, with ${flags}.`}`;
       }
       if (op === "JMP") return `PC ${edge ? "now holds" : "will take"} the target ${hex(p.held("EXT"))}.`;
       if (op[0] === "J") return `${op}: the condition is ${p.sig("Taken") ? "true" : "false"}, so PC ${edge ? "has taken" : "takes"} ${p.sig("Taken") ? `the target ${hex(p.held("EXT"))}` : "the next address"}.`;
