@@ -10,6 +10,12 @@ import { bitOf, type Circuit, type GateType, type Model, type Probe } from "./ha
 
 const ABOUT: Record<string, string> = {
   "alu.adder": "Sixteen full adders in a chain. Each one needs the carry of the one to its right, so a long carry arrives last. The slider under the drawing shows the carry moving, one gate delay at a time.",
+  "alu.pg": "For each bit, P says that a carry would pass through and G that a carry begins here. All sixteen pairs are ready after one gate delay.",
+  "alu.groups": "Carries into each group of four, worked out directly from P and G instead of waiting for the carry to walk through the bits.",
+  "alu.group": "Four sums. Each carry inside the group is a short expression of P, G and the carry into the group.",
+  "alu.lookahead": "Carry-lookahead: more gates than a chain, so that no carry has to wait for all the bits to its right.",
+  "alu.own": "Sixteen copies of the full adder you drew, with each carry going to the next. If it is wrong, wires that differ from a correct adder are red.",
+  "alu.fa": "This is the circuit you drew, at work inside the ALU.",
   "alu.invert": "One XOR gate for each bit of B. When Sub is 1 every bit is inverted, and Sub also enters the first full adder as a carry. Together that adds −B, so one adder both adds and subtracts.",
   "alu.logic": "AND, OR, XOR and NOT of the two operands, one gate per bit. All four are always calculated. The result multiplexer ignores the three that were not asked for.",
   "alu.shl": "Four rows of multiplexers shift by 8, 4, 2 and 1. The low four bits of B turn each row on or off, so any distance from 0 to 15 takes the same time.",
@@ -62,12 +68,16 @@ export function LevelDetails({ model, probe, live, level, bench }: Props) {
   const gates = c.nodes.filter((n) => n[1] >= 0 && within(n[3])).length;
   const leaf = !c.groups.some((x) => x.parent === g);
   const shown = leaf ? c.nodes.flatMap((n, i) => (n[3] === g && n[1] >= 0 && n[4] ? [i] : [])).slice(0, 40) : [];
-  const adder = /^fa\d/.test(name) ? "full_adder" : /^ha\d/.test(name) ? "half_adder" : null;
+  const own = part === "alu" && model.structure.own_adder, plain = name.replace(/\d+$/, "");
+  const about = part !== "alu" ? undefined
+    : name === "adder" ? ABOUT[own ? "alu.own" : c.groups.some((x) => x.name === "pg") ? "alu.lookahead" : "alu.adder"]
+    : plain === "fa" && own || plain === "group" ? ABOUT[`alu.${plain}`] : undefined;
+  const adder = /^fa\d/.test(name) ? own ? "full_adder_installed" : "full_adder" : /^ha\d/.test(name) ? "half_adder" : null;
   return (
     <div className="inspector">
       <h2>{title}</h2>
       <p className={`source s${source[0]}`}>{source}, {gates} gates</p>
-      <p>{ABOUT[`${part}.${name}`] ?? ABOUT[name.replace(/\d+$/, "")] ?? (g ? "" : `All ${gates} gates of this part, in groups. Choose a group to see its gates.`)}</p>
+      <p>{about ?? ABOUT[`${part}.${name}`] ?? ABOUT[name.replace(/\d+$/, "")] ?? (g ? "" : `All ${gates} gates of this part, in groups. Choose a group to see its gates.`)}</p>
       {adder && <TruthTable circuit={adder} model={model} c={c} v={v} bit={Number(name.slice(2))} />}
       {shown.length > 0 && <>
         <h3>{shown.length > 1 ? "Equations" : "Equation"}</h3>
@@ -99,7 +109,7 @@ function TruthTable({ circuit, model, c, v, bit }: { circuit: string; model: Mod
   }, [circuit, inputs, table]);
   // Match the inputs of this adder's own gates with the columns of the table.
   const at = (label: string) => c.nodes.findIndex((n) => n[4] === label);
-  const own = circuit === "full_adder" ? [at(`A${bit}`), at(`B'${bit}`), bit ? at(`C${bit}`) : at("Sub")] : [];
+  const own = circuit.startsWith("full_adder") ? [at(`A${bit}`), at(`B'${bit}`), bit ? at(`C${bit}`) : at("Sub")] : [];
   const seen = v && own.length && own.every((n) => n >= 0) ? own.reduce((sum, n) => sum * 2 + v[n], 0) : -1;
   return (
     <table className="truth">

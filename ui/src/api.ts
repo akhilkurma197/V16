@@ -1,5 +1,5 @@
 // Types and calls for the local server (v16/server.py).
-import type { Fault, HardwareStep, Settling, Structure } from "./hardware";
+import type { Circuit, Fault, GateType, HardwareStep, Settling, Structure } from "./hardware";
 
 export type EventKind =
   | "fetch" | "decode" | "reg_read" | "immediate" | "alu" | "flags" | "mem_read"
@@ -64,6 +64,7 @@ export interface Snapshot {
   checks: Check[];
   hardware: HardwareStep | null;
   faults: Fault[];
+  adder: { kind: "ripple" | "lookahead" | "own"; fitted: number; wrong: boolean };
   recorded: [first: number, last: number, take: number];      // instructions that can be looked at again
   computer: Look;
   moved?: boolean;
@@ -88,6 +89,21 @@ export interface Comparison {
   instructions: number; stop: string; hits: number; misses: number;
   designs: { name: string; cycles: number; cpi: number }[];
 }
+
+/** A half or full adder as it is drawn. Wires 0, 1 (and 2) are the inputs, then one number for each gate. */
+export interface Drawing { stage: "half" | "full"; gates: [type: GateType, a: number | null, b: number | null][]; outs: [number | null, number | null] }
+export interface DrawingCheck {
+  inputs: string[]; outputs: string[];
+  rows: { in: number[]; gates: (number | null)[]; out: (number | null)[]; want: number[] }[];
+  problems: { text: string; gates: number[] }[];
+  complete: boolean; correct: boolean; gates: number; depth: number | null;
+}
+export interface AdderFacts {
+  title: string; circuit: string; gates: number; depth: number; alu_gates: number; alu_depth: number;
+  tried: number; wrong: number;                 // sums that were checked
+  fitted: boolean;                              // in the ALU now
+}
+export type AdderChoice = "ripple" | "lookahead" | Drawing;
 
 /** One instruction in the logic analyser. */
 export interface WaveStep extends HardwareStep { text: string }
@@ -140,7 +156,11 @@ export const api = {
   find: (kind: string, index: number, from: { instruction: number; cycle: number }, forward: boolean) =>
     call<{ instruction: number; cycle: number } | null>("find", { kind, index, ...from, forward }),
   vcd: () => call<string>("vcd", undefined, true),
-  settle: (target: { part: number } | { circuit: string }, sets: number[][]) => call<Settling>("settle", { ...target, sets }),
+  draw: (drawing: Drawing) => call<DrawingCheck>("draw", drawing),
+  adders: (own: Drawing) => call<Partial<Record<"ripple" | "lookahead" | "own", AdderFacts>>>("adders", { own }),
+  circuits: () => call<Circuit[]>("circuits"),
+  fit: (memory: number, adder: AdderChoice) => call<Snapshot>("adder", { memory, adder, trace: true }),
+  settle: (target: { part: number; unbroken?: boolean } | { circuit: string }, sets: number[][]) => call<Settling>("settle", { ...target, sets }),
   /** Checks a program from its start, or the machine from where it is now. */
   lockstep: (source: string, here: boolean) => call<{ agreed: number; difference: string; finished: boolean }>("lockstep", { source, here }),
   faults: (memory: number, faults: Fault[]) => call<Snapshot>("faults", { memory, faults, trace: true }),

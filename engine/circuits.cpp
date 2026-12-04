@@ -62,7 +62,7 @@ static int lookahead(Circuit& c, const Bus& p, const Bus& g, int carry, int coun
 
 static Sum carry_lookahead(Circuit& c, const Bus& a, const Bus& b, int carry) {
     Bus p, g, group_p, group_g;
-    c.open("pg", "Propagate and generate");
+    c.open("pg", "P and G");
     for (int i = 0; i < 16; i++) {
         p.push_back(c.Xor(a[i], b[i], "P" + n(i)));
         g.push_back(c.And(a[i], b[i], "G" + n(i)));

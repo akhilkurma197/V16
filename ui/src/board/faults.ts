@@ -52,7 +52,7 @@ export const wrongRegister = (p: Probe | null, healthy: Probe | null, name: stri
 
 /** Does anything inside this level carry a wrong value, and is the broken wire in it? */
 export function marksOf(model: Model, key: string, faults: Fault[], wrong: (part: string) => Set<number> | null, p: Probe | null, healthy: Probe | null): { wrong: boolean; stuck: boolean } {
-  if (!faults.length) return { wrong: false, stuck: false };
+  if (!faults.length && !healthy) return { wrong: false, stuck: false };
   const [kind, part, number] = key.split(":");
   if (kind === "r" || kind === "f") {
     const register = model.register(part), bit = kind === "f" ? Number(number) : -1;

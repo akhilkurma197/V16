@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, hex, type Assembly, type ComputerFile, type Sample, type Unit } from "./api";
+import { api, hex, type AdderChoice, type Assembly, type ComputerFile, type Sample, type Unit } from "./api";
 import { Analysis, TABS, type Tab } from "./Analysis";
 import { CpuWorkspace } from "./CpuWorkspace";
 import { Editor } from "./Editor";
@@ -7,6 +7,9 @@ import { Model } from "./hardware";
 import { Listing } from "./Listing";
 import { Computer } from "./computer/Computer";
 import { COMPUTER, useMachine, type Speed } from "./useMachine";
+import { Builder } from "./lab/Builder";
+import { Compare } from "./lab/Compare";
+import { LabTabs, readDrawing, type LabView } from "./lab/drawing";
 import { Workspaces, type Workspace } from "./Workspaces";
 
 const SPEEDS: [Speed, string, string][] = [
@@ -27,6 +30,8 @@ export function App() {
   const [left, setLeft] = useState<"Program" | "Machine code">("Program");
   const [drawer, setDrawer] = useState<Tab | null>(null);
   const [space, setSpace] = useState<Workspace>("lab");
+  const [view, setView] = useState<LabView>("board");
+  const [inside, setInside] = useState(false);            // show the adder of the ALU first
   const [sound, setSound] = useState(true);
   // The monitor and the programs of its disk. While they execute, CPU Lab shows them.
   const [onComputer, setOnComputer] = useState(false);
@@ -139,6 +144,22 @@ export function App() {
   const examine = () => { resume.current = running; machine.pause(); setPinned(null); setSpace("lab"); };
   const stopAt = (unit: Unit) => { resume.current = true; setPinned(null); machine.catchDevice(unit); };
   useEffect(() => { if (machine.caught) setSpace("lab"); }, [machine.caught]);
+
+  /** Puts another adder into the ALU. Its gates are new, so their structure is fetched again. */
+  const fit = async (adder: AdderChoice, show: boolean) => {
+    try {
+      await machine.alter(async (memory) => {
+        const next = await api.fit(memory, adder);
+        setModel(new Model(await api.hardware()));
+        return next;
+      });
+      setInside(show);
+      if (show) setView("board");
+    } catch (e) {
+      machine.setMessage({ tone: "bad", text: (e as Error).message });
+    }
+  };
+  const tabs = <LabTabs view={view} choose={(to) => { setInside(false); setView(to); }} />;
 
   const install = async (name: string) => {
     try {
@@ -256,11 +277,15 @@ export function App() {
           {!onComputer && <ToDisk install={install} ready={!broken} />}
         </section>
 
-        {snap && model
-          ? <CpuWorkspace model={model} snap={snap} machine={machine} source={onComputer ? COMPUTER : source} valid={!broken} line={shown} idle={idle} visible={space === "lab"} />
+        {snap && view === "builder" ? <Builder tabs={tabs} fitted={snap.adder.kind === "own"} fit={fit} compare={() => setView("adders")} />
+          : snap && view === "adders" ? <Compare tabs={tabs} now={snap.adder.fitted} own={readDrawing("full")} fit={fit} build={() => setView("builder")} />
+          : snap && model
+          ? <CpuWorkspace key={model.id} inside={inside} tabs={tabs}
+              fitted={snap.adder.kind !== "ripple" && <span className="fitted">ALU: {snap.adder.kind === "own" ? "your adder" : "carry-lookahead"} <button onClick={() => void fit("ripple", false)}>Standard adder</button></span>}
+              model={model} snap={snap} machine={machine} source={onComputer ? COMPUTER : source} valid={!broken} line={shown} idle={idle} visible={space === "lab"} />
           : <section className="bench"><p className="empty">{machine.message?.text ?? "Connecting to the hardware model…"}</p></section>}
 
-        <section className={`panel drawer ${drawer ? "open" : ""} ${drawer === "Logic analyser" ? "tall" : ""}`}>
+        <section hidden={view !== "board"} className={`panel drawer ${drawer ? "open" : ""} ${drawer === "Logic analyser" ? "tall" : ""}`}>
           <header role="tablist">
             {TABS.map((name) => (
               <button key={name} role="tab" aria-selected={drawer === name} onClick={() => setDrawer(drawer === name ? null : name)}>{name}</button>

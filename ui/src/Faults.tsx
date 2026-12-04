@@ -37,14 +37,14 @@ export function FaultBar({ model, machine, bench }: { model: Model; machine: Mac
   const [busy, setBusy] = useState(false);
   return (
     <span className="lockstep bad">
-      <button className="link" onClick={() => bench.enter(first[0], first[1])} title={faults.map((f) => faultName(model, f)).join("\n")}>
+      {!first ? <span>The ALU has an adder that is wrong</span> : <button className="link" onClick={() => bench.enter(first[0], first[1])} title={faults.map((f) => faultName(model, f)).join("\n")}>
         {faultName(model, first)}{faults.length > 1 && ` and ${faults.length - 1} more`}
-      </button>
+      </button>}
       <button disabled={busy || !bench.valid} title="Runs this broken board beside the engine until they differ, then shows that instruction"
               onClick={async () => { setBusy(true); await machine.diagnose(here ? "" : bench.source, here); setBusy(false); }}>
         {busy ? "Looking…" : here ? "Find the next error" : "Find the first error"}
       </button>
-      <button onClick={() => void machine.setFaults([])}>Repair</button>
+      {first && <button onClick={() => void machine.setFaults([])}>Repair</button>}
     </span>
   );
 }

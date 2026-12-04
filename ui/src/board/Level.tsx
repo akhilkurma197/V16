@@ -229,7 +229,7 @@ function AdderView({ level, ctx, part, block }: ViewProps) {
             <text className={`sum ${s ? "one" : ""} ${bad(`S${i}`)}`} x={x} y={374}>{s}</text>
             {block(p, <>
               <text className="block-note" x={p.w / 2} y={26} textAnchor="middle">bit {i}</text>
-              <text className={generate ? "stage on" : "stage"} x={p.w / 2} y={64}>{!v ? "" : generate ? "generate" : propagate ? "propagate" : "stop"}</text>
+              <text className={generate ? "stage on" : "stage"} x={p.w / 2} y={64}>{!v || generate === undefined ? "" : generate ? "generate" : propagate ? "propagate" : "stop"}</text>
               <text className={cout ? "cout on" : "cout"} x={p.w / 2} y={118}>{cout}</text>
               <text className="block-note" x={p.w / 2} y={148} textAnchor="middle">C{i + 1}</text>
             </>, cout ? "lit" : "")}

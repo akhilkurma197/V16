@@ -12,6 +12,8 @@ export interface Circuit {
 }
 export interface Structure {
   parts: { name: string; title: string; circuit: string }[];
+  own_adder: boolean;                           // the ALU contains the user's full adder
+  standard_alu: Circuit;                        // the ALU as V16 is designed
   circuits: Circuit[]; library: Circuit[]; registers: string[]; states: string[];
 }
 
@@ -35,7 +37,9 @@ export interface Settling { start: number[]; steps: { stable: boolean; changes: 
 /** Bit i of a value that may be wider than 32 bits. */
 export const bitOf = (value: number, i: number) => Math.floor(value / 2 ** i) % 2;
 
+let models = 0;
 export class Model {
+  readonly id = ++models;
   readonly circuits = new Map<string, Circuit>();
   readonly partIndex = new Map<string, number>();
   /** Instruction names in the order of the decoder's output lines. */

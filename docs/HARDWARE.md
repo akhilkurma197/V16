@@ -250,6 +250,33 @@ cycle. Nothing is recorded while the computer runs at full speed, so it costs no
 * On a broken board each instruction starts from the correct state, as on the board drawing, and
   differences from a healthy board are red.
 
+## Circuit builder and adder comparison
+
+A drawing becomes a list of gates, sorted so that each comes after the gates it uses
+(`v16/builder.py`). Loops, missing wires and outputs without a gate of their own are refused. The
+result is an `AdderCell`, evaluated by the same netlist simulator as every other circuit. The only
+thing written in Python is the order of the gates and what a sum must be.
+
+Installing a full adder builds a new ALU netlist with sixteen copies of it (`make_alu`), so stuck
+wires of the old ALU are gone. The engine is not touched and still judges every instruction. If the
+adder gives wrong sums, the board is treated as a broken one: differences are red, and fault
+coverage is refused because the healthy run is already wrong.
+
+| 16-bit adder with inverter | Gates | Longest path | ALU gates | ALU longest path |
+|---|---|---|---|---|
+| Ripple-carry | 96 | 34 | 863 | 42 |
+| Carry-lookahead | 206 | 15 | 973 | 24 |
+| Nine NAND gates for each bit | 160 | measured in the program | | |
+
+"Average time" is the settling time of 63 fixed sums, each starting from the one before. For such
+ordinary sums the two standard adders are equally quick: lookahead improves the worst case, and the
+worst case decides how fast a clock may be. V16's clock is fixed, so installing a faster adder
+changes no cycle count.
+
+The 16-bit check tries all 65,536 values of A with 128 values of B, adding and subtracting. Any
+full adder that is wrong in a single row of its truth table fails it
+(`test_every_mistake_in_one_row_is_noticed_by_the_16_bit_check`).
+
 ## Verification
 
 | Check | Coverage |
@@ -271,6 +298,7 @@ cycle. Nothing is recorded while the computer runs at full speed, so it costs no
 | Waveforms | VCD files of four programs read back by a separate reader and compared with the trace, for every signal in every cycle |
 | Seeking | State, memory, cache, stack, log and picture equal at the same instruction, whatever the way there, also in the running computer with keys |
 | Search | Every change in both directions against a separate step-by-step run |
+| Circuit builder | 150 random drawings of up to 40 gates against a second evaluation, every single-row mistake, loops, and all programs in lockstep on a nine-NAND adder |
 | Trace | A register changes only in a cycle where its write signal is 1 |
 
 Random tests alone would not be evidence that a circuit is correct. That is why everything

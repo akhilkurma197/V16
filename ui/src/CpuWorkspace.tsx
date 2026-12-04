@@ -1,5 +1,5 @@
 // The CPU workspace: the board, the clock cycles of the instruction on it, and the inspector.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, decimal, type Snapshot } from "./api";
 import { Board } from "./board/Board";
 import { COMPONENT } from "./board/layout";
@@ -20,6 +20,8 @@ interface Props {
   line: string;                     // the instruction on the board, as written in the program
   idle: string;                     // what to say when nothing has run
   visible: boolean;
+  inside: boolean;                  // begin inside the adder of the ALU
+  tabs: ReactNode; fitted: ReactNode;
 }
 
 /** Parts whose gates are on screen. */
@@ -33,15 +35,15 @@ function partsIn(path: string[], selection: Selection | null): string[] {
   return [...parts].sort();
 }
 
-export function CpuWorkspace({ model, snap, machine, source, valid, line, idle, visible }: Props) {
-  const [path, setPath] = useState<string[]>([]);
+export function CpuWorkspace({ model, snap, machine, source, valid, line, idle, visible, inside, tabs, fitted }: Props) {
+  const [path, setPath] = useState<string[]>(() => (inside ? ["alu", "g:alu:0", `g:alu:${model.circuit("alu").groups.findIndex((g) => g.name === "adder")}`] : []));
   const [selection, setSelection] = useState<Selection | null>(null);
   const [side, setSide] = useState<"Inspect" | "Memory" | "Display">("Inspect");
   const { moment } = machine;
   const cycle = moment?.step.cycles[moment.index];
   const probe = useMemo(() => (cycle ? new Probe(model, cycle, moment!.edge) : null), [model, cycle, moment?.edge]);
   const interrupted = moment ? new Probe(model, moment.step.cycles[0], false).out("interrupt", "Take") === 1 : false;
-  const live = useSettling(model, moment, partsIn(path, selection), path.length > 1, snap.faults);
+  const live = useSettling(model, moment, partsIn(path, selection), path.length > 1, snap.faults, snap.adder.wrong);
 
   const open = (next: string[]) => {
     setPath(next);
@@ -87,8 +89,9 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle, 
     <>
       <section className="bench">
         <div className="over">
-          <nav className="crumbs" aria-label="Depth">
-            <button onClick={() => { setPath([]); setSelection(null); }} aria-current={!deep}>Board</button>
+          {tabs}
+          <nav className="crumbs" aria-label="Depth" hidden={!deep}>
+            <button onClick={() => { setPath([]); setSelection(null); }} aria-current={!deep}>Whole board</button>
             {path.slice(1).map((key, i) => (
               <button key={key} onClick={() => setPath(path.slice(0, i + 2))} aria-current={i === path.length - 2}>
                 {i === 0 ? COMPONENT.get(path[0])!.name : levelOf(model, key).title}
@@ -96,7 +99,8 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle, 
             ))}
           </nav>
           <span className={`source s${label[0]}`} title={SOURCES[label[0]]}>{label}</span>
-          {snap.faults.length ? <FaultBar model={model} machine={machine} bench={bench} /> : <Lockstep machine={machine} source={source} valid={valid} />}
+          {fitted}
+          {snap.faults.length || snap.adder.wrong ? <FaultBar model={model} machine={machine} bench={bench} /> : <Lockstep machine={machine} source={source} valid={valid} />}
         </div>
         <Board model={model} state={snap.state} moment={moment} live={live} faults={snap.faults} path={path} open={open} selection={selection} select={select} />
         {deep && <GateClock live={live} kind={path.at(-1)![0]} />}

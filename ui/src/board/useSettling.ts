@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import type { Fault, Model, Settling } from "../hardware";
+import type { Circuit, Fault, Model, Settling } from "../hardware";
+import { wire } from "./levels";
 import type { Moment } from "../useMachine";
 
 const UNIT_MS = 45;                       // screen time for one gate delay
@@ -22,8 +23,16 @@ function settled(record: Settling, until = Infinity): number[] {
   return out;
 }
 
+/** Wires of an ALU with a wrong adder that differ from the wires of the same name in the standard ALU. */
+function misnamed(c: Circuit, now: number[], standard: Circuit, should: number[]): number[] {
+  return now.flatMap((v, n) => {
+    const label = c.nodes[n][4], same = label ? wire(standard, label) : -1;
+    return same >= 0 && should[same] !== v ? [n] : [];
+  });
+}
+
 /** Asks the simulator how the gates of the parts in view settle, and plays that record back. */
-export function useSettling(model: Model | null, moment: Moment | null, parts: string[], animate: boolean, faults: Fault[]): Live {
+export function useSettling(model: Model | null, moment: Moment | null, parts: string[], animate: boolean, faults: Fault[], wrongAdder: boolean): Live {
   const [records, setRecords] = useState<Record<string, Settling>>({});
   const [errors, setErrors] = useState<Record<string, Set<number>>>({});
   const [time, setTime] = useState(Infinity);
@@ -52,12 +61,16 @@ export function useSettling(model: Model | null, moment: Moment | null, parts: s
     void Promise.all(names.split(",").map(async (part) => {
       const sets = [model.inputs(part, first), model.inputs(part, cycle)];
       const index = model.partIndex.get(part)!, stuck = faults.some((f) => f[0] === index);
-      const [record, healthy] = await Promise.all([
+      const [record, healthy, standard] = await Promise.all([
         api.settle({ part: index }, sets),
-        stuck ? api.settle({ circuit: model.structure.parts[index].circuit }, sets) : null,
+        stuck ? api.settle({ part: index, unbroken: true }, sets) : null,
+        wrongAdder && part === "alu" ? api.settle({ circuit: "alu" }, sets) : null,
       ]);
-      const should = healthy && settled(healthy);
-      return { part, record, wrong: new Set(should ? settled(record).flatMap((v, n) => (v === should[n] ? [] : [n])) : []) };
+      const now = settled(record), should = healthy && settled(healthy);
+      return { part, record, wrong: new Set([
+        ...should ? now.flatMap((v, n) => (v === should[n] ? [] : [n])) : [],
+        ...standard ? misnamed(model.circuit(part), now, model.structure.standard_alu, settled(standard)) : [],
+      ]) };
     })).then((replies) => {
       if (stale) return;
       const next: Record<string, Settling> = Object.fromEntries(replies.map((r) => [r.part, r.record]));
@@ -66,7 +79,7 @@ export function useSettling(model: Model | null, moment: Moment | null, parts: s
       play(animate ? Math.max(0, ...Object.values(next).map((r) => r.steps[0]?.changes.at(-1)?.[0] ?? 0)) : 0);
     }).catch(() => {});
     return () => { stale = true; cancelAnimationFrame(frame.current); };
-  }, [model, cycle, first, names, animate, broken]);
+  }, [model, cycle, first, names, animate, broken, wrongAdder]);
 
   const values = (part: string) => {
     const record = records[part];

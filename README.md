@@ -110,6 +110,16 @@ instructions, about 17 ms at full speed.
 - *Try every fault*, on the page of a part made of gates, breaks each of its wires in turn and
   counts how many of those faults the program notices. *ALU self-test* is written to notice them.
 
+### Building your own adder
+
+- *Circuit builder*, above the board: draw a half adder, then a full adder, from seven kinds of
+  gate. Drag from an output dot to an input dot. The truth table is checked while you draw.
+- *Install in the CPU* puts sixteen copies of your full adder into the ALU. Programs on the board
+  then add with your gates. A wrong one can be installed too: *Find the first error* shows the first
+  instruction it spoils, and the wires that differ from a correct adder are red.
+- *Adder comparison* gives the same sum to a ripple-carry adder, a carry-lookahead adder and yours,
+  and shows when each bit is final. Any of them can go into the ALU.
+
 The label beside the breadcrumb says what you are looking at: gate simulation, register
 transfer, or a timing model.
 
@@ -128,7 +138,9 @@ transfer, or a timing model.
    clock cycle. Drag back to see where the program calculated the address.
 9. **Arithmetic and the ALU** again: open the ALU, the adder and full adder 3, break `S3`, then
    *Find the first error*. Repair it, and compare *Try every fault* with **ALU self-test**.
-10. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
+10. *Circuit builder*: draw a full adder, or take *With a mistake* from the examples, install it and
+    find the first error. Then *Adder comparison*, *Longest carry*.
+11. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
 
 ## Development
 
