@@ -85,6 +85,11 @@ API void v16_storage(Cpu* cpu, int at, int count, u16* words, int write) {
     if (write) std::copy(words, words + count, cpu->storage().begin() + at);
     else std::copy_n(cpu->storage().begin() + at, count, words);
 }
+API void v16_bus(Cpu* cpu, BusUse* out, int clear) {
+    std::copy(cpu->bus(), cpu->bus() + UNITS + 1, out);
+    if (clear) std::fill(cpu->bus(), cpu->bus() + UNITS + 1, BusUse{});
+}
+API void v16_watch(Cpu* cpu, u32 units) { cpu->watch(units); }
 API int v16_is_code(const Cpu* cpu, u16 address) { return cpu->executable()[address] || cpu->state().devices.is_code(address); }
 
 // Direct access for tests

@@ -72,7 +72,13 @@ struct Record {
     int undo_count = 0;
 };
 
-enum StopReason : int { STOP_LIMIT, STOP_HALTED, STOP_FAULT, STOP_BREAKPOINT };
+enum StopReason : int { STOP_LIMIT, STOP_HALTED, STOP_FAULT, STOP_BREAKPOINT, STOP_DEVICE };
+
+// What the host is told about the data bus. Watching changes nothing in the machine.
+struct BusUse {
+    u64 reads, writes;
+    u16 address, value, pc, wrote;       // the latest access
+};
 
 class Cpu {
 public:
@@ -104,6 +110,9 @@ public:
     const Trace* recent(int age) const;                  // 0 = latest
     int history_size() const { return size_; }
     u16 peek(u16 address) const;
+    // ---- watching the devices; entry UNITS is main memory
+    BusUse* bus() { return bus_; }
+    void watch(u32 units) { watch_ = units; }            // run() stops after an access to one of these
     // Read-only access for the hardware model (hardware.hpp)
     const Record& record(int age) const { return history_[(head_ + HISTORY - 1 - age) % HISTORY]; }
     const std::vector<u8>& memory() const { return memory_; }
@@ -114,6 +123,7 @@ private:
 
     void execute();
     void interrupt();
+    void note(int unit, u16 address, u16 value, bool wrote);
     void save(u16 address, u16 old, bool storage);
     void enter_trap(u16 vector, u16 address, u16 resume);
     void event(Phase phase, EventKind kind, u16 a = 0, u16 b = 0, u16 c = 0, u16 d = 0);
@@ -135,6 +145,9 @@ private:
     std::vector<u16> storage_;
     std::vector<Input> inputs_;
     std::bitset<0x10000> executable_, breakpoints_;
+    BusUse bus_[UNITS + 1] = {};
+    u32 watch_ = 0;
+    bool watched_ = false;
 
     // Scratch values for the instruction being executed
     Trace trace_;

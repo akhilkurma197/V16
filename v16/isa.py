@@ -76,6 +76,7 @@ MEMORY_SIZE = 0x10000
 DISK_WORDS = 0x10000
 APP_BASE = 0x4000         # where the monitor loads a program
 APP_WORDS = 4096
+UNITS = ("PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM")
 
 FLAG_Z, FLAG_C, FLAG_N, FLAG_V = 1, 2, 4, 8
 

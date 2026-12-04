@@ -13,7 +13,7 @@ MAX_EVENTS = 24
 MAX_LINES = 64
 
 STATUS = ("ready", "halted", "fault")
-STOP = ("limit", "halted", "fault", "breakpoint")
+STOP = ("limit", "halted", "fault", "breakpoint", "device")
 INPUTS = ("down", "up", "time")
 EVENT_KINDS = ("", "fetch", "decode", "reg_read", "immediate", "alu", "flags", "mem_read",
                "mem_write", "reg_write", "pc", "sp", "trap", "branch", "halt")
@@ -64,6 +64,10 @@ class _Devices(C.Structure):
     ]
 
 
+class _BusUse(C.Structure):
+    _fields_ = [("reads", u64), ("writes", u64), ("address", u16), ("value", u16), ("pc", u16), ("wrote", u16)]
+
+
 def _open() -> C.CDLL:
     if not LIBRARY.exists():
         raise SystemExit("The CPU engine is not built yet. Run: python -m v16.build")
@@ -81,6 +85,7 @@ def _open() -> C.CDLL:
         "input": (None, [cpu, C.c_int, u32]), "input_count": (C.c_int, [cpu]),
         "get_inputs": (None, [cpu, C.POINTER(_Input)]), "set_inputs": (None, [cpu, C.POINTER(_Input), C.c_int]),
         "devices": (None, [cpu, C.POINTER(_Devices)]), "is_code": (C.c_int, [cpu, u16]),
+        "bus": (None, [cpu, C.POINTER(_BusUse), C.c_int]), "watch": (None, [cpu, u32]),
         "storage": (None, [cpu, C.c_int, C.c_int, C.POINTER(u16), C.c_int]),
         "state": (None, [cpu, C.POINTER(_State)]),
         "read": (None, [cpu, u16, C.c_int, C.POINTER(u16)]),
@@ -186,6 +191,17 @@ class Machine:
         d = _Devices()
         lib.v16_devices(self._cpu, d)
         return {name: getattr(d, name) for name, _ in _Devices._fields_ if name != "keys"} | {"keys": list(d.keys[:d.key_count])}
+
+    def bus(self, clear: bool = False) -> dict[str, dict]:
+        """Data accesses for each device, and for memory ("RAM"), since the last clear."""
+        buffer = (_BusUse * (len(isa.UNITS) + 1))()
+        lib.v16_bus(self._cpu, buffer, clear)
+        return {name: {f: getattr(use, f) for f, _ in _BusUse._fields_} | {"wrote": bool(use.wrote)}
+                for name, use in zip((*isa.UNITS, "RAM"), buffer)}
+
+    def watch(self, *units: str) -> None:
+        """Make run() stop after the next access to one of these devices. None: do not stop."""
+        lib.v16_watch(self._cpu, sum(1 << isa.UNITS.index(u) for u in units))
 
     def read_disk(self, at: int = 0, count: int = isa.DISK_WORDS) -> list[int]:
         self._check_disk(at, count)

@@ -109,16 +109,18 @@ void Cpu::check_address(u16 address, bool write) const {
 u16 Cpu::read_memory(u16 address, u16 purpose) {
     u16 cycles = DEVICE_CYCLES, value = 0;
     CacheOutcome outcome = DEVICE;
+    const int unit = address < DEVICE_BASE ? int(UNITS) : unit_at(address);
     if (address < DEVICE_BASE) {
         outcome = s_.cache.access(address, false, cycles);
         value = peek(address);
-    } else if (const int unit = unit_at(address); unit <= U_TEXT) {
+    } else if (unit <= U_TEXT) {
         value = peek(address);                         // video memory
     } else if (unit < UNITS) {
         const int reg = address / 2 % 8;
         value = s_.devices.read(unit, reg, now_, storage_);
         s_.devices.read_done(unit, reg);
     }
+    if (address < DEVICE_BASE || unit < UNITS) note(unit, address, value, false);
     event(MEMORY, EV_MEM_READ, address, value, purpose, outcome);
     s_.mem_reads++;
     retired_.memory += cycles;
@@ -141,9 +143,17 @@ void Cpu::write_memory(u16 address, u16 value, u16) {
         if (unit == U_DISK) save(s_.devices.disk, storage_[s_.devices.disk], true);
         s_.devices.write(unit, reg, value, now_, storage_);
     }
+    if (address < DEVICE_BASE || unit < UNITS) note(unit, address, value, true);
     event(MEMORY, EV_MEM_WRITE, address, value, old, outcome);
     s_.mem_writes++;
     retired_.memory += cycles;
+}
+
+void Cpu::note(int unit, u16 address, u16 value, bool wrote) {
+    BusUse& use = bus_[unit];
+    (wrote ? use.writes : use.reads)++;
+    use.address = address; use.value = value; use.pc = trace_.pc; use.wrote = wrote;
+    if (watch_ >> unit & 1) watched_ = true;
 }
 
 void Cpu::save(u16 address, u16 old, bool storage) { undo_[undo_count_++] = {address, old, storage}; }
@@ -359,7 +369,9 @@ StopReason Cpu::run(u64 limit, bool resume) {
         if (s_.status == HALTED) return STOP_HALTED;
         if (s_.status == FAULT) return STOP_FAULT;
         if (breakpoints_[s_.pc] && !(resume && i == 0)) return STOP_BREAKPOINT;
+        watched_ = false;
         step();
+        if (watched_ && s_.status == READY) return STOP_DEVICE;
     }
     if (s_.status == HALTED) return STOP_HALTED;
     return s_.status == FAULT ? STOP_FAULT : STOP_LIMIT;

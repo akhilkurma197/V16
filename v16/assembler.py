@@ -249,12 +249,12 @@ class Program:
 
 
 class Assembler:
-    def __init__(self, source: str):
+    def __init__(self, source: str, text: int = isa.TEXT_BASE, data: int = isa.DATA_BASE):
         self.lines = source.splitlines()
         self.program = Program()
         self.items: list[Item] = []
         self.vectors: list[tuple[Token, Expr, Expr]] = []
-        self.cursor = {"text": isa.TEXT_BASE, "data": isa.DATA_BASE}
+        self.cursor = {"text": text, "data": data}
         self.section = "text"
 
     def run(self) -> Program:
@@ -527,5 +527,5 @@ def _suggest(word: str, options) -> str:
     return f". Did you mean '{close[0]}'?" if close else ""
 
 
-def assemble(source: str) -> Program:
-    return Assembler(source).run()
+def assemble(source: str, text: int = isa.TEXT_BASE, data: int = isa.DATA_BASE) -> Program:
+    return Assembler(source, text, data).run()

@@ -523,3 +523,24 @@ def test_wrong_device_selected_is_detected():
     m.press(9)
     hw.set_faults([(part("address"), output_node("address", "CS", 2), 0)])
     assert hw.lockstep(m) == (0, "R1: hardware 0000, engine 0009")
+
+
+# ---------------------------------------------------------------- watching
+
+def test_bus_use_is_counted_for_each_device():
+    m = machine("LOADI R1, 9\nSTORE R1, [0xF004]\nSTORE R1, [0xF006]\nLOAD R2, [0xF804]\nSTORE R1, [0x3000]\nLOAD R3, [0xF900]\nHALT")
+    m.run()
+    bus = m.bus(clear=True)
+    assert {name: (u["reads"], u["writes"]) for name, u in bus.items() if u["reads"] + u["writes"]} \
+        == {"PICTURE": (0, 2), "KEYBOARD": (1, 0), "RAM": (0, 1)}
+    assert bus["PICTURE"] == {"reads": 0, "writes": 2, "address": 0xF006, "value": 9, "pc": 0x108, "wrote": True}
+    assert not any(u["reads"] + u["writes"] for u in m.bus().values())
+
+
+def test_run_stops_after_a_watched_device_is_used():
+    m = machine("L: LOAD R1, [0xF804]\nINC R2\nCMP R2, 50\nJNZ L\nSTORE R2, [0xF000]\nJMP L")
+    m.watch("PICTURE")
+    assert m.run(10_000) == "device" and registers(m)[2] == 50 and m.recent(1)[0]["pc"] == 0x10E
+    assert m.run_cycles(60 * SECOND) == "device"
+    m.watch()
+    assert m.run(1000) == "limit"
