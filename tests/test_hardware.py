@@ -409,7 +409,7 @@ def halted(m):
 @pytest.mark.parametrize("lookahead", [False, True])
 def test_sample_programs_in_lockstep(path, lookahead):
     m, hw = machine(path.read_text(encoding="utf-8")), Hardware()
-    hw.use_lookahead_adder(lookahead)
+    hw.install_adder("lookahead" if lookahead else "ripple")
     agreed, difference = hw.lockstep(m)
     assert difference == "" and agreed == m.state()["instructions"] and halted(m)
 

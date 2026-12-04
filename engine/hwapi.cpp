@@ -251,11 +251,41 @@ API int v16_hw_set_faults(Bench* b, const int* f, int count) {
     b->hw.set_faults(faults);
     return 1;
 }
-API void v16_hw_install_adder(Bench* b, int lookahead) {
-    b->hw.install_adder(lookahead ? Adder::Lookahead : Adder::Ripple);
+
+// Reads a drawing: triples of gate type and two nodes. Every gate must come after the gates it uses,
+// so there can be no loop.
+static bool read_cell(AdderCell& cell, int inputs, const int* gates, int count, int sum, int carry) {
+    if (inputs < 2 || inputs > 3 || count < 0 || count > 1000) return false;
+    for (int i = 0; i < count; i++, gates += 3) {
+        const bool known = gates[0] >= int(Gate::Not) && gates[0] <= int(Gate::Xnor);
+        if (!known || gates[1] < 0 || gates[1] >= inputs + i || gates[2] < 0 || gates[2] >= inputs + i) return false;
+        cell.gates.push_back({Gate(gates[0]), gates[1], gates[2]});
+    }
+    cell.sum = sum;
+    cell.carry = carry;
+    return sum >= 0 && sum < inputs + count && carry >= 0 && carry < inputs + count;
+}
+
+// kind: 0 ripple, 1 lookahead, 2 a ripple adder made of sixteen copies of the full adder that follows
+API int v16_hw_install_adder(Bench* b, int kind, const int* gates, int count, int sum, int carry) {
+    AdderCell cell;
+    if (kind < 0 || kind > 2 || (kind == 2 && !read_cell(cell, 3, gates, count, sum, carry))) return 0;
+    b->hw.install_adder(Adder(kind), kind == 2 ? &cell : nullptr);
+    return 1;
 }
 
 // ------------------------------------------------------------ single circuits
+
+// A circuit of the library, or null. It is never destroyed.
+API const Circuit* v16_circuit_find(const char* name) { return find(name); }
+
+// A circuit from a drawing: the half or full adder itself, or sixteen full adders in a row.
+API const Circuit* v16_circuit_create(int inputs, const int* gates, int count, int sum, int carry, int sixteen) {
+    AdderCell cell;
+    if (!read_cell(cell, inputs, gates, count, sum, carry) || (sixteen && inputs != 3)) return nullptr;
+    return new Circuit(sixteen ? make_adder(Adder::Custom, &cell) : make_cell(cell, inputs));
+}
+API void v16_circuit_destroy(const Circuit* c) { delete c; }
 
 API const char* v16_circuit_names() {
     static const std::string names = [] {
@@ -266,17 +296,15 @@ API const char* v16_circuit_names() {
     return names.c_str();
 }
 
-API const char* v16_circuit_json(const char* name) {
+API const char* v16_circuit_json(const Circuit* c) {
     static thread_local std::string reply;
-    const Circuit* c = find(name);
-    reply = c ? c->json() : "";
+    reply = c->json();
     return reply.c_str();
 }
 
 // Evaluates `count` input sets, 64 at a time. Inputs and outputs are one u64 per port.
-API int v16_circuit_evaluate(const char* name, int count, const u64* inputs, u64* outputs) {
-    const Circuit* c = find(name);
-    if (!c || c->feedback) return 0;
+API int v16_circuit_evaluate(const Circuit* c, int count, const u64* inputs, u64* outputs) {
+    if (c->feedback) return 0;
     Values v = c->blank();
     const size_t ins = c->in.size(), outs = c->out.size();
     for (int base = 0; base < count; base += 64) {
@@ -314,10 +342,9 @@ static std::string settle(const Circuit& c, const u64* inputs, int count, const 
     return "{\"start\":" + numbers(start) + ",\"steps\":[" + steps + "]}";
 }
 
-API const char* v16_circuit_settle(const char* name, const u64* inputs, int count) {
+API const char* v16_circuit_settle(const Circuit* c, const u64* inputs, int count) {
     static thread_local std::string reply;
-    const Circuit* c = find(name);
-    reply = c ? settle(*c, inputs, count, {}) : "";
+    reply = settle(*c, inputs, count, {});
     return reply.c_str();
 }
 
@@ -331,9 +358,8 @@ API const char* v16_hw_settle(Bench* b, int part, const u64* inputs, int count) 
 
 // Checks every A for each B in [b_from, b_to) against integer arithmetic, 64 values of A at
 // a time. Returns the number of wrong cases. All 65536 B values cover every possible input.
-API u64 v16_prove_adder(const char* name, int subtract, int b_from, int b_to) {
-    const Circuit* c = find(name);
-    if (!c || std::strncmp(name, "adder_", 6) != 0) return ALL;
+API u64 v16_prove_adder(const Circuit* c, int subtract, int b_from, int b_to) {
+    if (c->name.compare(0, 6, "adder_") != 0) return ALL;
     Values v = c->blank();
     c->evaluate(v);
     u64 low[6];

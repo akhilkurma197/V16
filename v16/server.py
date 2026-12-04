@@ -7,17 +7,17 @@ import threading
 import time
 from collections import OrderedDict, deque
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import disk, isa
+from . import builder, disk, isa
 from . import waves as waveforms
 from .assembler import Program, assemble
 from .engine import Machine, compare
-from .hardware import Hardware, circuit, circuit_names
+from .hardware import Cell, Custom, Hardware, circuit, circuit_names
 from .hardware import settle as circuit_settle
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,6 +41,9 @@ class Session:
         self.hardware = Hardware()                           # the board on screen, with its faults
         self.healthy = Hardware()
         self.faults: list[tuple[int, int, bool]] = []
+        self.adder: str | Cell = "ripple"                    # in the ALU of the board on screen
+        self.fitted = 0                                      # how often an adder was installed
+        self.circuits: dict[str, Custom] = {}                # the user's own
         self.lock = threading.Lock()
         self.saved: deque[Machine] = deque(maxlen=90)        # the machine once a second, to go back in time
         self.newest = 0                                      # instructions recorded, also after stepping back from there
@@ -50,8 +53,9 @@ class Session:
         self.sources = {"MONITOR": disk.monitor_source(), **disk.app_sources()}
 
     def board(self) -> Hardware:
-        """Another board with the same faults, free to run away from the one on screen."""
+        """Another board with the same adder and faults, free to run away from the one on screen."""
         twin = Hardware()
+        twin.install_adder(self.adder)
         twin.set_faults(self.faults)
         return twin
 
@@ -62,7 +66,7 @@ class Session:
 
     def steps(self, machine: Machine, back: int, keep: int) -> list[dict]:
         steps = self.hardware.replay(machine, back, keep)
-        if self.faults:
+        if self.faults or isinstance(self.adder, Cell):
             for step, healthy in zip(steps, self.healthy.replay(machine, back, keep)):
                 step["healthy"] = healthy["cycles"]
         for step, trace in zip(steps, reversed(machine.recent(len(steps), back - len(steps)))):
@@ -78,6 +82,16 @@ class Session:
             machine.run(end - now)
             now = end
         return self.steps(machine, now - first, end - first)
+
+    def install(self, adder: str | Cell) -> None:
+        """Change the adder. The ALU gets new wires, so its broken ones are gone."""
+        self.hardware.install_adder(adder)
+        alu = next(i for i, p in enumerate(self.hardware.describe()["parts"]) if p["name"] == "alu")
+        self.faults = [f for f in self.faults if f[0] != alu]
+        self.adder = adder
+        self.fitted += 1
+        if isinstance(adder, Cell):
+            self.circuits["full_adder_installed"] = Custom(adder)
 
     def forget(self) -> None:
         """What was recorded after the present moment is no longer what will happen."""
@@ -199,6 +213,24 @@ class Faults(View):
     faults: list[tuple[int, int, bool]] = Field(max_length=8)
 
 
+class Drawing(BaseModel):
+    """Gates as (type, wire, wire). Wires are numbered: inputs first, then each gate's output."""
+    stage: Literal["half", "full"]
+    gates: list[tuple[Literal["NOT", "AND", "OR", "XOR", "NAND", "NOR", "XNOR"], int | None, int | None]] = Field(max_length=builder.LIMIT)
+    outs: tuple[int | None, int | None]
+
+    def drawing(self) -> builder.Drawing:
+        return builder.Drawing(self.stage, tuple(self.gates), self.outs)
+
+
+class Adders(BaseModel):
+    own: Drawing | None = None
+
+
+class Adder(View):
+    adder: Literal["ripple", "lookahead"] | Drawing
+
+
 class Boot(View):
     new_disk: bool = False
 
@@ -302,6 +334,7 @@ def snapshot(session: Session, view: View, **extra) -> dict:
         "checks": machine.check_expectations() if state["status"] == "halted" else [],
         "hardware": session.replay(1) if view.trace else None,
         "faults": session.faults,
+        "adder": {"kind": "own" if isinstance(session.adder, Cell) else session.adder, "fitted": session.fitted},
         "recorded": [*session.recording(), session.take],
         "computer": look(session),
         **extra,
@@ -473,8 +506,9 @@ def hardware(session: Current) -> dict:
     """Structure of the hardware model: parts, gates, registers and states."""
     with session.lock:
         info = session.hardware.describe()
+        own = isinstance(session.adder, Cell)
     placed = {c["name"] for c in info["circuits"]}
-    return info | {"library": [circuit(name) for name in circuit_names() if name not in placed]}
+    return info | {"own_adder": own, "library": [circuit(name) for name in circuit_names() if name not in placed]}
 
 
 @app.post("/api/settle")
@@ -482,7 +516,7 @@ def settle(body: Settle, session: Current) -> dict:
     """Unit-delay simulation of one part as its inputs change."""
     with session.lock:
         try:
-            return circuit_settle(body.circuit, *body.sets) if body.circuit else session.hardware.settle(body.part, *body.sets)
+            return circuit_settle(session.circuits.get(body.circuit, body.circuit), *body.sets) if body.circuit else session.hardware.settle(body.part, *body.sets)
         except (KeyError, ValueError, IndexError):
             raise HTTPException(422, "Those are not inputs of a hardware part") from None
 
@@ -590,6 +624,42 @@ def faults(body: Faults, session: Current) -> dict:
         return snapshot(session, body)
 
 
+@app.post("/api/draw")
+def draw(body: Drawing) -> dict:
+    """The truth table of a drawing, next to the one it should have."""
+    try:
+        return builder.check(body.drawing())
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+
+
+@app.post("/api/adders")
+def adders(body: Adders, session: Current) -> dict:
+    """The 16-bit adders that can go into the ALU: both standard ones, and one made of the user's full adder."""
+    out = {name: builder.facts(name) for name in ("ripple", "lookahead")}
+    if body.own:
+        try:
+            cell = builder.full_adder(body.own.drawing())
+        except ValueError:
+            return out                                       # it is not finished
+        out["own"] = builder.facts(cell)
+        with session.lock:
+            session.circuits["adder_custom"] = Custom(cell, sixteen=True)
+    return out
+
+
+@app.post("/api/adder")
+def adder(body: Adder, session: Current) -> dict:
+    """Put an adder into the ALU of the board on screen, right or wrong. The engine is never touched."""
+    try:
+        chosen = body.adder if isinstance(body.adder, str) else builder.full_adder(body.adder.drawing())
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
+    with session.lock:
+        session.install(chosen)
+        return snapshot(session, body)
+
+
 @app.post("/api/diagnose")
 def diagnose(body: Diagnose, session: Current) -> dict:
     """Find the first instruction the board gets wrong, put it on screen, and see how the board ends up."""
@@ -626,7 +696,12 @@ def coverage(body: Coverage, session: Current) -> dict:
         machine = start(body, session)
         if not 0 <= body.part < len(session.hardware.describe()["parts"]):
             raise HTTPException(422, "There is no such part")
-    found = Hardware().coverage(machine, body.part)
+        fitted = session.adder
+    if builder.facts(fitted)["wrong"]:
+        raise HTTPException(422, "Your adder gives wrong sums already, so broken wires cannot be told apart")
+    board = Hardware()
+    board.install_adder(fitted)
+    found = board.coverage(machine, body.part)
     tried = [n for pair in found for n in pair if n != -2]
     return {"tried": len(tried), "noticed": sum(n >= 0 for n in tried),
             "missed": [[node, value] for node, pair in enumerate(found) for value in (0, 1) if pair[value] == -1]}

@@ -16,6 +16,16 @@ static SumCarry full_adder(Circuit& c, int a, int b, int cin, const std::string&
     return {s, c.Or(g, t, "C" + (i.empty() ? "out" : n(std::stoi(i) + 1)))};
 }
 
+// The same, with the gates of a circuit from outside. `node` holds its inputs.
+static SumCarry custom_adder(Circuit& c, const AdderCell& cell, std::vector<int> node, const std::string& sum, const std::string& carry) {
+    const int inputs = int(node.size());
+    for (int g = 0; g < int(cell.gates.size()); g++) {
+        const Cell& gate = cell.gates[g];
+        node.push_back(c.gate(gate.type, node[gate.a], node[gate.b], inputs + g == cell.sum ? sum : inputs + g == cell.carry ? carry : ""));
+    }
+    return {node[cell.sum], node[cell.carry]};
+}
+
 struct Sum { Bus s; int carry_out, carry_15; };
 
 static Sum ripple(Circuit& c, const Bus& a, const Bus& b, int carry, const AdderCell* custom) {
@@ -23,18 +33,8 @@ static Sum ripple(Circuit& c, const Bus& a, const Bus& b, int carry, const Adder
     for (int i = 0; i < 16; i++) {
         c.open("fa" + n(i), "Full adder " + n(i));
         if (i == 15) out.carry_15 = carry;
-        SumCarry r;
-        if (custom) {
-            std::vector<int> node = {a[i], b[i], carry};
-            for (size_t g = 0; g < custom->gates.size(); g++) {
-                const Cell& cell = custom->gates[g];
-                std::string label = int(g) + 3 == custom->sum ? "S" + n(i) : int(g) + 3 == custom->carry ? "C" + n(i + 1) : "";
-                node.push_back(c.gate(cell.type, node[cell.a], node[cell.b], label));
-            }
-            r = {node[custom->sum], node[custom->carry]};
-        } else {
-            r = full_adder(c, a[i], b[i], carry, n(i));
-        }
+        const SumCarry r = custom ? custom_adder(c, *custom, {a[i], b[i], carry}, "S" + n(i), "C" + n(i + 1))
+                                  : full_adder(c, a[i], b[i], carry, n(i));
         c.close();
         out.s.push_back(r.sum);
         carry = r.carry;
@@ -96,7 +96,7 @@ static Sum build_adder(Circuit& c, Adder kind, const Bus& a, const Bus& b, int s
     Bus inverted;
     for (int i = 0; i < 16; i++) inverted.push_back(c.Xor(b[i], sub, "B'" + n(i)));
     c.close();
-    c.open("adder", kind == Adder::Lookahead ? "Carry-lookahead adder" : "Ripple-carry adder");
+    c.open("adder", kind == Adder::Lookahead ? "Carry-lookahead adder" : kind == Adder::Custom ? "Your adder" : "Ripple-carry adder");
     const Sum out = kind == Adder::Lookahead ? carry_lookahead(c, a, inverted, sub)
                                              : ripple(c, a, inverted, sub, kind == Adder::Custom ? custom : nullptr);
     c.close();
@@ -120,9 +120,20 @@ Circuit make_full_adder() {
     return c;
 }
 
+Circuit make_cell(const AdderCell& cell, int inputs) {
+    Circuit c(inputs == 2 ? "half_adder_custom" : "full_adder_custom", inputs == 2 ? "Your half adder" : "Your full adder");
+    std::vector<int> node = {c.input("A", 1)[0], c.input("B", 1)[0]};
+    if (inputs == 3) node.push_back(c.input("Cin", 1)[0]);
+    const char* carry = inputs == 2 ? "C" : "Cout";
+    const SumCarry r = custom_adder(c, cell, node, "S", carry);
+    c.output("S", {r.sum});
+    c.output(carry, {r.carry});
+    return c;
+}
+
 Circuit make_adder(Adder kind, const AdderCell* custom) {
     Circuit c(kind == Adder::Lookahead ? "adder_lookahead" : kind == Adder::Custom ? "adder_custom" : "adder_ripple",
-              kind == Adder::Lookahead ? "16-bit carry-lookahead adder" : "16-bit ripple-carry adder");
+              kind == Adder::Lookahead ? "16-bit carry-lookahead adder" : kind == Adder::Custom ? "Your 16-bit adder" : "16-bit ripple-carry adder");
     const Bus a = c.input("A", 16), b = c.input("B", 16);
     const int sub = c.input("Sub", 1)[0];
     const Sum r = build_adder(c, kind, a, b, sub, custom);

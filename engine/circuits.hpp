@@ -8,8 +8,8 @@ namespace v16 {
 
 enum class Adder { Ripple, Lookahead, Custom };
 
-// A one-bit full adder supplied from outside (the circuit builder). Nodes 0, 1 and 2 are
-// A, B and carry in; gate i drives node 3 + i.
+// A one-bit half or full adder supplied from outside (the circuit builder). Nodes 0 and 1 are A
+// and B, node 2 of a full adder is the carry in, and the gates drive the nodes after them.
 struct AdderCell {
     std::vector<Cell> gates;
     int sum = 0, carry = 0;
@@ -18,6 +18,7 @@ struct AdderCell {
 // ---- arithmetic
 Circuit make_half_adder();
 Circuit make_full_adder();
+Circuit make_cell(const AdderCell& cell, int inputs);                // the circuit builder's own drawing
 Circuit make_adder(Adder kind, const AdderCell* custom = nullptr);   // A, B, Sub -> S, Cout, C15
 Circuit make_alu(Adder kind, const AdderCell* custom = nullptr);
 Circuit make_incrementer();       // X, En -> X + 2 when En
