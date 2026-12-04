@@ -396,7 +396,7 @@ function Face({ c, p, healthy, state, model, opened }: FaceProps) {
           <>
             {body}
             <text className="label small" x={x + 12} y={y + 22}>{c.name}</text>
-            {["RAM", ...CHIPS].map((name, i) => <rect key={name} className={(i ? bitOf(lines, i - 1) : ram) ? "bit violet on" : "bit"} x={x + 12 + i * 16 + (i ? 8 : 0)} y={y + 32} width={12} height={14}><title>{name}</title></rect>)}
+            {["RAM", ...CHIPS].map((name, i) => <rect key={name} className={(i ? bitOf(lines, i - 1) : ram) ? "bit violet on" : "bit"} x={x + 12 + i * 12 + (i ? 4 : 0)} y={y + 32} width={9} height={14}><title>{name}</title></rect>)}
             <text className={there || ram ? "pickname" : "note"} x={x + 12} y={y + 68}>{there ? there.chip : ram ? "main memory" : p && usage(p).fetch ? "fetch" : "not used"}</text>
           </>
         );
@@ -409,11 +409,11 @@ function Face({ c, p, healthy, state, model, opened }: FaceProps) {
             <text className="label small" x={x + 9} y={y + 26}>{c.name}</text>
             <text className="state" x={x + 9} y={y + 62}>{take ? "IRQ" : "none"}</text>
             <text className="note tiny" x={x + 44} y={y + 82}>asks may</text>
-            {["key", "time", "tone"].map((name, i) => (
+            {["key", "time", "tone", "panel"].map((name, i) => (
               <g key={name}>
-                <text className="note tiny" x={x + 9} y={y + 100 + i * 17}>{name}</text>
-                <rect className={ask >> i & 1 ? "bit violet on" : "bit"} x={x + 50} y={y + 89 + i * 17} width={15} height={12} />
-                <rect className={may >> i & 1 ? "bit violet on" : "bit"} x={x + 78} y={y + 89 + i * 17} width={15} height={12} />
+                <text className="note tiny" x={x + 9} y={y + 98 + i * 14}>{name}</text>
+                <rect className={ask >> i & 1 ? "bit violet on" : "bit"} x={x + 50} y={y + 88 + i * 14} width={15} height={11} />
+                <rect className={may >> i & 1 ? "bit violet on" : "bit"} x={x + 78} y={y + 88 + i * 14} width={15} height={11} />
               </g>
             ))}
           </>

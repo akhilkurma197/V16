@@ -25,7 +25,7 @@ APP, APP_TOP = 0x4000, 0xE000
 FS, FAT, DIRECTORY, BLOCKS, DATA, ENTRIES = 960, 961, 968, 1088, 32, 192
 MAGIC = "V16FS1"
 FOLDER, PROGRAM, TEXT, PICTURE, OTHER, TABLE, RECORDS, SONG = range(1, 9)
-KINDS = {"APP": PROGRAM, "TXT": TEXT, "PIC": PICTURE, "TAB": TABLE, "REC": RECORDS, "SNG": SONG}
+KINDS = {"APP": PROGRAM, "TXT": TEXT, "VC": TEXT, "ASM": TEXT, "PIC": PICTURE, "TAB": TABLE, "REC": RECORDS, "SNG": SONG}
 LAST = 0xFFFF
 CONSOLE, ASK_TO_CLOSE = 1, 2                                  # flags of a program
 OPEN, FOCUS, CLOSE, SLEEP = 1, 2, 3, 4                        # requests of the front panel
@@ -144,6 +144,13 @@ class FileSystem:
         self.words[at + 14:at + 16] = [free[0] if need else 0, len(words)]
         self.words[at + 19] = int(protected)
         return self.entry(e.number)
+
+    def remove(self, path: str) -> None:
+        """Delete a file, if there is one."""
+        if (e := self.find(path)) and e.kind != FOLDER:
+            for b in self.chain(e.first):
+                self.words[256 + b] = 0
+            self.words[self._at(e.number):self._at(e.number) + 32] = [0] * 32
 
     def check(self) -> list[str]:
         """What is wrong with the structures. Every block must belong to one file, or to none and be free."""

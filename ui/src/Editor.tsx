@@ -29,6 +29,26 @@ const language = StreamLanguage.define({
   languageData: { commentTokens: { line: ";" } },
 });
 
+const vcLanguage = StreamLanguage.define<{ block: boolean }>({
+  startState: () => ({ block: false }),
+  token(stream, state) {
+    if (state.block) { if (stream.skipTo("*/")) { stream.match("*/"); state.block = false; } else stream.skipToEnd(); return "comment"; }
+    if (stream.eatSpace()) return null;
+    if (stream.match("//!")) { stream.skipToEnd(); return "meta"; }
+    if (stream.match("//")) { stream.skipToEnd(); return "comment"; }
+    if (stream.match("/*")) { state.block = true; return "comment"; }
+    if (stream.match(/^"(\\.|[^"\\])*"?/) || stream.match(/^'(\\.|[^'\\])'/)) return "string";
+    if (stream.match(/^(int|void|if|else|while|for|do|return|break|continue|use|const|asm)\b/)) return "keyword";
+    if (stream.match(/^(0x[0-9a-f]+|0b[01]+|\d+)\b/i)) return "number";
+    if (stream.match(/^[A-Z][A-Z0-9_]+\b/)) return "variableName";
+    if (stream.match(/^[A-Za-z_]\w*(?=\s*\()/)) return "labelName";
+    if (stream.match(/^[A-Za-z_]\w*/)) return null;
+    stream.next();
+    return null;
+  },
+  languageData: { commentTokens: { line: "//" } },
+});
+
 const colours = HighlightStyle.define([
   { tag: tags.comment, color: "#82908a" },
   { tag: tags.keyword, color: "#7cc7ee", fontWeight: "700" },
@@ -93,9 +113,10 @@ interface Props {
   onBreakpoints: (lines: number[]) => void;
   fixed?: boolean;                     // can be read but not changed
   marks?: number[];                    // breakpoints at the start
+  vc?: boolean;                        // the language is VC, not assembly, and has no breakpoints
 }
 
-export function Editor({ source, errors, current, onChange, onBreakpoints, fixed = false, marks = [] }: Props) {
+export function Editor({ source, errors, current, onChange, onBreakpoints, fixed = false, marks = [], vc = false }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView>(null);
   const callbacks = useRef({ onChange, onBreakpoints });
@@ -108,7 +129,7 @@ export function Editor({ source, errors, current, onChange, onBreakpoints, fixed
         doc: source,
         extensions: [
           breakpoints, currentLine,
-          gutter({
+          vc ? [] : gutter({
             class: "breakpoint-gutter",
             markers: (v) => v.state.field(breakpoints),
             initialSpacer: () => dot,
@@ -121,10 +142,10 @@ export function Editor({ source, errors, current, onChange, onBreakpoints, fixed
           }),
           EditorView.theme({}, { dark: true }),
           lineNumbers(), history(), drawSelection(), highlightActiveLine(),
-          language, syntaxHighlighting(colours),
+          vc ? vcLanguage : language, syntaxHighlighting(colours),
           EditorState.readOnly.of(fixed),
-          EditorState.tabSize.of(8),
-          EditorView.contentAttributes.of({ "aria-label": "Assembly source" }),
+          EditorState.tabSize.of(vc ? 4 : 8),
+          EditorView.contentAttributes.of({ "aria-label": vc ? "VC source" : "Assembly source" }),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) callbacks.current.onChange(u.state.doc.toString());

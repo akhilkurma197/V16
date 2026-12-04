@@ -7,6 +7,7 @@ import { flagText } from "./board/layout";
 const VECTORS: Record<number, string> = {
   8: "Division by zero", 9: "Invalid opcode", 10: "Invalid memory access", 11: "Stack overflow", 12: "Stack underflow",
   13: "Device interrupt",
+  14: "Front panel request",
 };
 const vectorName = (v: number) => VECTORS[v] ?? `Interrupt ${v}`;
 const VERB = ["", "AND", "OR", "XOR", "NOT", "shifted left", "shifted right"];
@@ -28,8 +29,8 @@ export function narrate(p: Probe): string {
   switch (state) {
     case "FETCH":
       if (p.out("interrupt", "Take")) {
-        const who = ["keyboard", "timer", "sound"].filter((_, i) => bitOf(p.in("interrupt", "Ask") & p.in("interrupt", "Enable"), i)).join(" and ");
-        return `The ${who} device asks for attention. The word just read is dropped. The processor goes to vector 13 instead, and comes back to ${hex(p.held("PC"))} later.`;
+        const who = ["keyboard", "timer", "sound", "panel"].filter((_, i) => bitOf(p.in("interrupt", "Ask") & p.in("interrupt", "Enable"), i)).join(" and ");
+        return `The ${who} device asks for attention. The word just read is dropped. The processor goes to vector ${p.out("interrupt", "VEC")} instead, and comes back to ${hex(p.held("PC"))} later.`;
       }
       if (p.sig("PendSet")) return `PC holds ${hex(c.address)}, where there is no instruction. The error is raised in EXECUTE.`;
       return edge ? `The clock edge has stored ${hex(c.data)} in IR, and NPC now points at ${hex(p.reg("NPC"))}.`

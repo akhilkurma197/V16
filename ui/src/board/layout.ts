@@ -63,7 +63,7 @@ export const COMPONENTS: Component[] = [
   { id: "memory", kind: "memory", name: "Memory  64 KB", code: "U14", x: 384, y: 484, w: 206, h: 120, source: "Word-level block",
     about: "Instructions, data and stack, as 16-bit words. This part is an array in the simulator, not gates. Hit or miss comes from the cache model, which only decides how many cycles an access takes." },
   { id: "devices", kind: "word", name: "Devices", code: "U28", x: 384, y: 616, w: 206, h: 80, source: "Word-level block",
-    about: "Display, keyboard, timer, sound, disk, random numbers, interrupt control and system registers. The processor uses them like memory. The inside of a device is C++ code, not gates; choosing one is done by the gates of the address decoder." },
+    about: "Display and graphics controller, keyboard, mouse, timer, sound, disk, random numbers, interrupt control, front panel and system registers. The processor uses them like memory. The inside of a device is C++ code, not gates; choosing one is done by the gates of the address decoder." },
   mux("muxData", "Store data", "U15", [360, 762, 220, 40], "up", "DataSrc", ["Rd", "NPC", "FLAGS"],
       "Chooses the word to store: a register, the return address, or the flags."),
   reg("ext", "EXT", "U16", 675, 392, "EXT", "EXTWrite", "Second word of the instruction: a constant, an address or a jump target."),

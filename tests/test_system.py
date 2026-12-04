@@ -295,3 +295,16 @@ def test_step_back_through_a_process_switch():
         m.run(6_000)
         assert everything() == after
     assert c.running == "A.APP"
+
+
+@pytest.mark.parametrize("wait", [0.3, 7, 40, 180, 500])
+def test_closing_the_only_program_leaves_the_kernel_waiting(wait):
+    """It is current and next at once, so nothing is left to go on with."""
+    c = Computer()
+    for path in ("/PROGRAMS/UTILITIES/FILES.APP", "/PROGRAMS/UTILITIES/CALC.APP", TERMINAL):
+        c.open(path, wait)
+        c.close(0, 300)
+        assert c.machine.state()["status"] == "ready" and c.processes["list"] == [] and c.processes["crash"]["count"] == 0
+    c.open(TERMINAL)
+    c.command("ver")
+    assert "V16/OS" in c.text()

@@ -207,6 +207,7 @@ export const api = {
     files: () => call<OsFiles>("os/files"),
     surface: (surface: number) => call<{ video: string }>("os/surface", { surface }),
     source: (name: string) => call<ComputerFile>("os/source", { name }),
+    text: (number: number) => call<{ text: string }>("os/text", { number }),
     sources: () => call<{ path: string; file: string; source: string }[]>("os/sources"),
     build: (name: string, source: string) => call<Build>("os/build", { name, source }),
     install: (name: string, source: string) => call<{ path: string; number: number; words: number; code: number }>("os/install", { name, source }),

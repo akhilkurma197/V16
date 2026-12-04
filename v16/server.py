@@ -61,6 +61,7 @@ class Session:
         self.mark = b""
         self.snapshots: dict[int, dict] = {}                 # named copies of the whole computer
         self.images = dict(disk.original_images())           # programs we can recognise in memory
+        self.built: dict[str, system.App] = {}               # programs the user wrote for V16/OS, by path
         self.sources = {"MONITOR": disk.monitor_source(), **disk.app_sources()}
 
     def board(self) -> Hardware:
@@ -731,11 +732,35 @@ def os_files(session: Current) -> dict:
             content = fs.content(e)[:16]
             item["title"] = system.title_of(content) if len(content) == 16 else e.name
             item["console"] = len(content) == 16 and bool(content[5] & system.CONSOLE)
-            file, text = system.sources().get(path, ("", ""))
+            file, text = system.sources().get(path) or written(session, fs, path)
             item["info"] = {key: system.meta(text, key) for key in ("about", "icon", "keys", "kind", "status")}
             item["language"] = "VC" if file.endswith(".vc") else "assembly" if file else ""
+            best = fs.find(f"/DATA/{e.name.removesuffix('.APP')}.HI")
+            item["best"] = fs.content(best)[0] if best and best.length else 0
         out.append(item)
     return {"version": version, "free": words[256 + system.DATA:256 + system.BLOCKS].count(0), "files": out}
+
+
+def written(session: Session, fs: system.FileSystem, path: str) -> tuple[str, str]:
+    """Name and text of the source a user wrote for this program. It lies beside the program on the V16 disk."""
+    if known := session.built.get(path):
+        return (".vc" if known.source != known.original else ".asm"), known.original
+    name = path.rpartition("/")[2].removesuffix(".APP")
+    for end in (".vc", ".asm"):
+        if e := fs.find(f"/PROGRAMS/SOURCE/{name}{end}"):
+            return name + end, "".join(chr(w & 127) for w in fs.content(e))
+    return "", ""
+
+
+@app.post("/api/os/text")
+def os_text(body: Number, session: Current) -> dict:
+    """A text on the V16 disk, for the editor of V16 Studio."""
+    with session.lock:
+        fs = system.FileSystem(system.taken_out(session.machine))
+    e = fs.entry(body.number)
+    if not e or e.kind != system.KINDS["TXT"]:
+        raise HTTPException(404, "This is not a text")
+    return {"text": "".join(chr(w & 127) for w in fs.content(e))}
 
 
 @app.post("/api/os/surface")
@@ -750,11 +775,13 @@ def os_source(body: Name, session: Current) -> dict:
     """The assembly of the kernel or of a program, for CPU Lab. Programs the user wrote are known until the server stops."""
     if body.name == "KERNEL":
         return {"name": "KERNEL", "source": system.kernel_source(), "assembly": describe(system.kernel())}
-    built = session.sources.get(body.name) if isinstance(session.sources.get(body.name), system.App) else system.programs().get(body.name)
+    built = session.built.get(body.name) or system.programs().get(body.name)
     with session.lock:
         words = system.taken_out(session.machine)
     fs = system.FileSystem(words)
     e = fs.find(body.name)
+    if not built and e and (text := written(session, fs, body.name)[1]):
+        built = session.built[body.name] = system.build(text, body.name)
     if not built or not e or fs.content(e) != built.words:
         raise HTTPException(404, "The source of this program is not known")
     return {"name": body.name, "source": built.source, "assembly": describe(built.program)}
@@ -795,10 +822,14 @@ def os_install(body: Install, session: Current) -> dict:
             if old and old.protected:
                 raise ValueError("A program of the system has this name")
             e = fs.put(path, built.words)
+            source = f"/PROGRAMS/SOURCE/{path.rpartition('/')[2].removesuffix('.APP')}"
+            fs.remove(source + ".VC")
+            fs.remove(source + ".ASM")
+            fs.put(source + (".VC" if built.source != built.original else ".ASM"), [ord(c) & 127 for c in built.original.replace("\r\n", "\n")])
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         system.insert(session.machine, fs.words)
-        session.sources[path] = built
+        session.built[path] = built
         session.forget()
         session.saved.clear()
         session.written = True

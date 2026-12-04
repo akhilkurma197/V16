@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, hex, type AdderChoice, type Assembly, type ComputerFile, type Sample, type Unit } from "./api";
 import { Analysis, TABS, type Tab } from "./Analysis";
 import { CpuWorkspace } from "./CpuWorkspace";
 import { Editor } from "./Editor";
 import { Model } from "./hardware";
 import { Listing } from "./Listing";
-import { Computer } from "./computer/Computer";
+import { Desktop } from "./desktop/Desktop";
 import { COMPUTER, useMachine, type Speed } from "./useMachine";
+import { frames } from "./computer/display";
 import { Builder } from "./lab/Builder";
 import { Compare } from "./lab/Compare";
 import { LabTabs, readDrawing, type LabView } from "./lab/drawing";
@@ -32,21 +33,27 @@ export function App() {
   const [space, setSpace] = useState<Workspace>("lab");
   const [view, setView] = useState<LabView>("board");
   const [inside, setInside] = useState(false);            // show the adder of the ALU first
-  const [sound, setSound] = useState(true);
   // The monitor and the programs of its disk. While they execute, CPU Lab shows them.
   const [onComputer, setOnComputer] = useState(false);
-  const [files, setFiles] = useState<ComputerFile[]>([]);
+  const [monitorFiles, setMonitorFiles] = useState<ComputerFile[]>([]);
+  const [osFiles, setOsFiles] = useState<Record<string, ComputerFile | null>>({});        // null: the source is not known
+  const [full, setFull] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState<string | null>(null);
   const [fileMarks, setFileMarks] = useState<Record<string, number[]>>({});
   const resume = useRef(false);                          // carry on when the user goes back to the computer
   const file = useRef<HTMLInputElement>(null);
 
+  // All programs run at the same address, so only the breakpoints of the one in memory count.
+  const [inMemory, setInMemory] = useState({ kind: "", program: "" });
+  const rom = inMemory.kind === "system" ? "KERNEL" : "MONITOR", { program } = inMemory;
+  const files = useMemo(() => (inMemory.kind === "system" ? Object.values(osFiles).filter((f) => f !== null) : monitorFiles), [inMemory.kind, osFiles, monitorFiles]);
   const breakpoints = useMemo(() => {
     const at = (result: Assembly | undefined, lines: number[]) =>
       lines.flatMap((line) => result?.rows.find((r) => r.line === line && r.kind === "code")?.address ?? []);
-    const all = onComputer ? files.flatMap((f) => at(f.assembly, fileMarks[f.name] ?? [])) : at(assembly?.result, breakLines);
+    const all = onComputer ? files.filter((f) => f.name === rom || f.name === program).flatMap((f) => at(f.assembly, fileMarks[f.name] ?? [])) : at(assembly?.result, breakLines);
     return all.sort((a, b) => a - b);
-  }, [assembly, breakLines, onComputer, files, fileMarks]);
+  }, [assembly, breakLines, onComputer, files, fileMarks, rom, program]);
 
   const machine = useMachine(onComputer ? COMPUTER : source, breakpoints);
   const { snap, running, speed, moment } = machine;
@@ -55,9 +62,8 @@ export function App() {
   // The line to mark: the instruction being clocked through, otherwise the next one.
   const pc = !isLoaded || !snap ? null : machine.clocking || moment?.past || (running && moment) ? moment!.step.pc : snap.state.pc;
   // The file that holds it. At full speed that changes all the time, so the program stays in view.
-  const program = snap?.computer.program ?? "";
-  const executing = !running && pc !== null && pc < 0x4000 ? "MONITOR" : program;
-  const shownFile = onComputer ? files.find((f) => f.name === (pinned ?? executing)) ?? files.find((f) => f.name === "MONITOR") : undefined;
+  const executing = !running && pc !== null && pc < 0x4000 ? rom : program;
+  const shownFile = onComputer ? files.find((f) => f.name === (pinned ?? executing)) ?? files.find((f) => f.name === rom) : undefined;
   const shownSource = shownFile ? shownFile.source : source;
   const current = shownFile ? shownFile.assembly : assembly?.source === source ? assembly.result : null;
 
@@ -68,9 +74,35 @@ export function App() {
       setSource((text) => text || list[0]?.source || "");
     }).catch(failed);
     api.hardware().then((structure) => setModel(new Model(structure))).catch(failed);
-    api.files().then(setFiles).catch(failed);
+    api.files().then(setMonitorFiles).catch(failed);
     void machine.reset();
   }, []);
+
+  // Which program is in memory, and its source as soon as it is.
+  useEffect(() => frames.subscribe(() => {
+    const { kind, program } = frames.get()!;
+    setInMemory((old) => (old.kind === kind && old.program === program ? old : { kind, program }));
+  }), []);
+  useEffect(() => {
+    if (inMemory.kind !== "system") return;
+    for (const name of new Set(["KERNEL", program, ...(pinned ? [pinned] : [])])) {
+      if (!name || name in osFiles) continue;
+      api.os.source(name).then((f) => setOsFiles((all) => ({ ...all, [name]: f })), () => setOsFiles((all) => ({ ...all, [name]: null })));
+    }
+  }, [inMemory, pinned, osFiles]);
+  useEffect(() => {
+    const changed = () => setFull(document.fullscreenElement !== null);
+    document.addEventListener("fullscreenchange", changed);
+    return () => document.removeEventListener("fullscreenchange", changed);
+  }, []);
+  const fullScreen = async (want: boolean) => {
+    try { await (want ? root.current!.requestFullscreen() : document.exitFullscreen()); return true; } catch { return false; }
+  };
+  const sourceAt = useCallback((address: number) => {
+    const code = onComputer || machine.loaded === COMPUTER ? files.find((f) => f.name === (address >= 0x4000 ? program : rom))?.assembly
+      : assembly?.source === machine.loaded ? assembly?.result : undefined;
+    return code?.rows.find((r) => r.address === address && r.kind === "code")?.source ?? "";
+  }, [files, program, rom, assembly, onComputer, machine.loaded]);
 
   // Assemble as you type, so mistakes are underlined straight away.
   useEffect(() => {
@@ -104,7 +136,7 @@ export function App() {
   const rowAt = (address: number | null) => (address === null ? undefined : current?.rows.find((r) => r.address === address && r.kind === "code"));
   const marked = running && speed === "real" ? undefined : rowAt(pc);
   const shown = isLoaded && moment
-    ? moment.step.cycles.length && rowAt(moment.step.pc)?.source || files.find((f) => onComputer && f.name === (moment.step.pc < 0x4000 ? "MONITOR" : program))
+    ? moment.step.cycles.length && rowAt(moment.step.pc)?.source || files.find((f) => onComputer && f.name === (moment.step.pc < 0x4000 ? rom : program))
       ?.assembly.rows.find((r) => r.address === moment.step.pc && r.kind === "code")?.source || hex(moment.step.pc)
     : "";
 
@@ -140,7 +172,7 @@ export function App() {
     if (resume.current && !running && snap?.state.status === "ready") { machine.setSpeed("real"); machine.run(); }
     resume.current = false;
   };
-  const switchOn = () => { resume.current = false; setPinned(null); setOnComputer(true); void machine.boot(); };
+  useEffect(() => { if (machine.loaded === COMPUTER) { resume.current = false; setPinned(null); setOnComputer(true); } }, [machine.loaded]);
   const examine = () => { resume.current = running; machine.pause(); setPinned(null); setSpace("lab"); };
   const stopAt = (unit: Unit) => { resume.current = true; setPinned(null); machine.catchDevice(unit); };
   useEffect(() => { if (machine.caught) setSpace("lab"); }, [machine.caught]);
@@ -163,13 +195,20 @@ export function App() {
 
   const install = async (name: string) => {
     try {
+      if (inMemory.kind === "system") {
+        const made = await api.os.install(name, source);
+        installed(made.path);
+        machine.setMessage({ tone: "good", text: `${made.path} is on the disk: ${made.words.toLocaleString()} words. Open it from the start menu of the V16 computer.` });
+        return;
+      }
       const made = await api.install(name, source);
-      setFiles(await api.files());
-      machine.setMessage({ tone: "good", text: `${made.name} is on the disk: ${made.words.toLocaleString()} words. Type its name on the V16 computer to run it.` });
+      setMonitorFiles(await api.files());
+      machine.setMessage({ tone: "good", text: `${made.name} is on the disk of the maintenance monitor: ${made.words.toLocaleString()} words. Type its name there to run it.` });
     } catch (e) {
       machine.setMessage({ tone: "bad", text: (e as Error).message });
     }
   };
+  const installed = (path: string) => setOsFiles(({ [path]: _, ...rest }) => rest);
   const save = () => {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([source], { type: "text/plain" }));
@@ -184,28 +223,21 @@ export function App() {
     : status === "ready" ? `Next instruction: ${marked?.source ?? hex(pc)}` : "";
 
   return (
-    <div className="app">
-      <Workspaces shown={space} choose={go} online={machine.online} />
-      <header className="top">
-        {space === "computer" ? (
-          <div className="group">
-            <button onClick={switchOn}>{machine.loaded === COMPUTER ? "Restart" : "Switch on"}</button>
-            <button onClick={() => void machine.rewind(5)} disabled={!isLoaded || !snap?.state.cycles}
-                    title="Goes back 5 seconds of the computer's time, then repeats your key presses">Back 5 s</button>
-            <button onClick={() => setSound(!sound)} aria-pressed={sound}>{sound ? "Sound on" : "Sound off"}</button>
-          </div>
-        ) : <div className="group">
+    <div className="app" ref={root}>
+      {!(full && space === "computer") && <Workspaces shown={space} choose={go} online={machine.online} />}
+      <header className="top" hidden={space === "computer"}>
+        <div className="group">
           <button onClick={assemble} disabled={onComputer || !source.trim()}>Assemble</button>
           <button onClick={() => void machine.load()} disabled={running || broken}>Load</button>
           <button onClick={() => void machine.reset()} disabled={running}>Reset</button>
-        </div>}
+        </div>
         <div className="group transport">
           <button onClick={() => void machine.back()} disabled={running || !snap?.state.history} title="Undo one instruction (F9)">Step back</button>
           <button onClick={() => void machine.clock()} disabled={!canStep} title="One clock cycle (F7)">Clock</button>
           <button onClick={() => void machine.step()} disabled={!canStep} title="One instruction (F10)">Step</button>
           {running
             ? <button className="primary" onClick={machine.pause} title="Pause (F8)">Pause</button>
-            : <button className="primary" onClick={machine.run} disabled={broken || (space === "computer" && machine.loaded === null)} title="Run the program (F8)">Run</button>}
+            : <button className="primary" onClick={machine.run} disabled={broken} title="Run the program (F8)">Run</button>}
         </div>
         <fieldset className="speed">
           <legend>Speed</legend>
@@ -222,8 +254,8 @@ export function App() {
         </p>
       </header>
 
-      <Computer machine={machine} visible={space === "computer"} sound={sound} files={files} own={assembly?.source === machine.loaded ? assembly.result : null} switchOn={switchOn} examine={examine} stopAt={stopAt}
-                title={samples.find((s) => s.source === machine.loaded)?.title ?? "Your program"} />
+      <Desktop machine={machine} visible={space === "computer"} source={sourceAt} examine={examine} stopAt={stopAt} installed={installed} full={full} setFull={fullScreen}
+               title={samples.find((s) => s.source === machine.loaded)?.title ?? "Your program"} />
 
       <main className={drawer ? "with-drawer" : ""} hidden={space !== "lab"}>
         <section className="panel program">
@@ -242,7 +274,7 @@ export function App() {
               <option value="" disabled>Your program</option>
               {machine.loaded === COMPUTER && (
                 <optgroup label="In the V16 computer">
-                  <option value=":">Executing: {shownFile?.name ?? "MONITOR"}</option>
+                  <option value=":">Executing: {shownFile?.name ?? rom}</option>
                   {files.map((f) => <option key={f.name} value={`:${f.name}`}>{f.name}</option>)}
                 </optgroup>
               )}
@@ -304,7 +336,7 @@ function ToDisk({ install, ready }: { install: (name: string) => Promise<void>; 
   return (
     <form className="to-disk" onSubmit={(e) => { e.preventDefault(); if (name.trim()) void install(name); }}>
       <input value={name} maxLength={8} placeholder="Name" aria-label="File name" onChange={(e) => setName(e.target.value.toUpperCase())} />
-      <button disabled={!ready || !name.trim()} title="Assembles this program for address 4000 and writes it to the disk of the V16 computer">Put on V16 disk</button>
+      <button disabled={!ready || !name.trim()} title="Assembles this program for address 4000 and writes it to the disk of the system that is running: V16/OS, or otherwise the maintenance monitor">Put on V16 disk</button>
     </form>
   );
 }

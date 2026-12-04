@@ -64,7 +64,7 @@ export function Inspector({ path, model, probe, live, selection, select, bench }
       {probe && (c.id === "address" || c.id === "devices") && <Access probe={probe} />}
       {probe && c.id === "interrupt" && (
         <table className="facts"><thead><tr><th>Device</th><th>Asks</th><th>Allowed</th></tr></thead><tbody>
-          {["Keyboard", "Timer", "Sound"].map((name, i) => {
+          {["Keyboard", "Timer", "Sound", "Front panel"].map((name, i) => {
             const ask = probe.in("interrupt", "Ask") >> i & 1, may = probe.in("interrupt", "Enable") >> i & 1;
             return <tr key={name} className={ask && may ? "on" : ""}><th>{name}</th><td>{ask}</td><td>{may}</td></tr>;
           })}

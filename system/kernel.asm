@@ -371,10 +371,10 @@ SAVE1:  LOAD  R1, [R2]
 SAVE2:  CALL  REQUESTS
         LOAD  R1, [CURRENT]
         LOAD  R2, [NEXT]
+        CMP   R1, 0xFFFF
+        JZ    DISPATCH                  ; it was closed, and NEXT may be nobody too
         CMP   R1, R2
         JZ    RESTORE                   ; it may go on
-        CMP   R1, 0xFFFF
-        JZ    DISPATCH                  ; it was closed
 
 ; ------------------------------------------------------------ write the program to the disk
 
