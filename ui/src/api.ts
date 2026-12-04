@@ -28,6 +28,33 @@ export interface CpuState {
 export interface Check { name: string; expected: number; actual: number; ok: boolean }
 export interface CacheLine { address: number; valid: boolean; dirty: boolean }
 
+export const UNITS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM"] as const;
+export type Unit = (typeof UNITS)[number];
+
+/** Device registers as the engine holds them (engine/devices.hpp). */
+export interface DeviceState {
+  keys: number[]; key_count: number; held: number; mode: number; cursor: number; period: number; alarm: number;
+  tone: number; length: number; sounding: number; tone_end: number; disk: number; random: number;
+  enable: number; busy: number; code_base: number; code_end: number; inputs: number;
+}
+
+/** What somebody in front of the computer sees. */
+export interface Look {
+  program: string;                  // MONITOR, the name of a program, or "" when no monitor is running
+  picture: string;                  // 1024 colours, one hexadecimal digit each
+  text: string;                     // 512 cells, four hexadecimal digits each
+  playing: number;                  // milliseconds of the note that are left
+  devices: DeviceState;
+  bus: Record<Unit | "RAM", BusUse>;  // data accesses since the last reply
+}
+
+export interface BusUse { reads: number; writes: number; address: number; value: number; pc: number; wrote: boolean }
+export type Stop = "limit" | "halted" | "fault" | "breakpoint" | "device" | "";
+export interface Frame extends Look { state: CpuState; stop: Stop }
+
+export interface ComputerFile { name: string; source: string; assembly: Assembly }
+export interface DiskFile { slot: number; name: string; kind: "program" | "text"; words: number; code: number }
+
 export interface Snapshot {
   state: CpuState;
   log: Trace[];
@@ -36,8 +63,9 @@ export interface Snapshot {
   cache: { shape: [number, number, number]; lines: CacheLine[] };
   checks: Check[];
   hardware: HardwareStep | null;
+  computer: Look;
   moved?: boolean;
-  stop?: "limit" | "halted" | "fault" | "breakpoint";
+  stop?: Stop;
 }
 
 export interface AsmError { line: number; start: number; end: number; message: string }
@@ -52,7 +80,7 @@ export interface Assembly {
   meta: { title: string; about: string; expect: { target: string | number; value: number }[] };
 }
 
-export interface Sample { name: string; title: string; about: string; source: string }
+export interface Sample { name: string; title: string; about: string; source: string; group: "processor" | "devices" }
 
 export interface Comparison {
   instructions: number; stop: string; hits: number; misses: number;
@@ -72,11 +100,15 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
   } catch {
     throw new Error("The simulator server is not running. Start it with start.bat, then try again.");
   }
-  if (!reply.ok) throw new Error(`The server could not do that (${path}, error ${reply.status}).`);
+  if (!reply.ok) {
+    const detail = await reply.json().then((r) => r.detail, () => null);
+    throw new Error(typeof detail === "string" ? `${detail}.` : `The server could not do that (${path}, error ${reply.status}).`);
+  }
   return reply.json();
 }
 
 export const api = {
+  isa: () => call<unknown>("isa"),
   samples: () => call<Sample[]>("programs"),
   assemble: (source: string) => call<Assembly>("assemble", { source }),
   load: (source: string, memory: number) => call<Snapshot>("load", { source, memory }),
@@ -92,7 +124,15 @@ export const api = {
   hardware: () => call<Structure>("hardware"),
   past: (back: number) => call<HardwareStep>("past", { back }),
   settle: (target: { part: number } | { circuit: string }, sets: number[][]) => call<Settling>("settle", { ...target, sets }),
-  lockstep: (source: string) => call<{ agreed: number; difference: string; finished: boolean }>("lockstep", { source }),
+  /** Checks a program from its start, or the machine from where it is now. */
+  lockstep: (source: string, here: boolean) => call<{ agreed: number; difference: string; finished: boolean }>("lockstep", { source, here }),
+  boot: (memory: number, new_disk: boolean) => call<Snapshot>("boot", { memory, new_disk, trace: true }),
+  frame: (cycles: number, keys: [boolean, number][], resume: boolean, watch: Unit[]) =>
+    call<Frame>("frame", { cycles, keys, resume, watch }),
+  rewind: (memory: number, seconds: number) => call<Snapshot>("rewind", { memory, seconds, trace: true }),
+  files: () => call<ComputerFile[]>("computer"),
+  disk: () => call<DiskFile[]>("disk"),
+  install: (name: string, source: string) => call<{ name: string; slot: number; words: number; code: number }>("install", { name, source }),
 };
 
 export const hex = (value: number, digits = 4) => value.toString(16).toUpperCase().padStart(digits, "0");

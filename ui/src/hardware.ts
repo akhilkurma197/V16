@@ -19,7 +19,7 @@ export interface Structure {
 export interface Cycle {
   number: number; repeat: number; wait: boolean;
   before: number[]; after: number[];            // registers, either side of the clock edge
-  address: number; data: number; access: 0 | 1 | 2; outcome: 0 | 1 | 2; external: number;
+  address: number; data: number; access: 0 | 1 | 2; outcome: 0 | 1 | 2 | 3; external: number;
   ports: number[];                              // each part's inputs and outputs
 }
 export interface HardwareStep { pc: number; difference: string; cycles: Cycle[] }
@@ -86,6 +86,26 @@ export class Probe {
     const lines = this.out("decoder", "I");
     return this.model.instructions.find((_, i) => bitOf(lines, i)) ?? "";
   }
+}
+
+// ---------------------------------------------------------------- devices
+
+/** Lines of the address decoder, in order, and the registers of each block (docs/COMPUTER.md). */
+export const CHIPS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM"];
+const REGISTERS: Record<string, string[]> = {
+  KEYBOARD: ["KEY_STATUS", "KEY_DATA", "FRAME", "KEY_HELD"], VIDEO: ["VIDEO_MODE", "CURSOR"],
+  TIMER: ["MILLIS", "TIMER_PERIOD", "TIMER_DONE", "HOURS", "MINUTES", "SECONDS"], SOUND: ["TONE", "LENGTH", "PLAYING"],
+  DISK: ["DISK_BLOCK", "DISK_WORD", "DISK_DATA"], RANDOM: ["RANDOM"], IRQ: ["IRQ_ENABLE", "IRQ_PENDING", "IRQ_DONE"],
+  SYSTEM: ["MACHINE", "DEVICES", "CODE_BASE", "CODE_END"],
+};
+
+/** The device chosen in this cycle by the gates of the address decoder, or null for main memory. */
+export function deviceOf(p: Probe): { chip: string; register: string } | null {
+  if (!p.out("address", "IO")) return null;
+  const lines = p.out("address", "CS"), chip = CHIPS.find((_, i) => bitOf(lines, i)) ?? "nothing", a = p.cycle.address;
+  if (chip === "PICTURE") return { chip, register: `row ${a >> 6 & 31}, column ${a >> 1 & 31}` };
+  if (chip === "TEXT") return { chip, register: `row ${a >> 6 & 15}, column ${a >> 1 & 31}` };
+  return { chip, register: REGISTERS[chip]?.[p.out("address", "Reg")] ?? "unused" };
 }
 
 // ---------------------------------------------------------------- control signals

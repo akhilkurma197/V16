@@ -10,16 +10,16 @@ V16 exists twice in this project, both times in C++.
 
 The hardware model is given a starting state and a memory image. It then fetches and executes
 by itself and never reads the engine's results. After every instruction the two are compared:
-R0–R7, PC, SP, FLAGS, IR, EXT, status, fault code and address, all of memory, the instruction
-count and the cycle count. This is called **lockstep**.
+R0–R7, PC, SP, FLAGS, IR, EXT, status, fault code and address, all of memory, the device
+registers, the disk, the instruction count and the cycle count. This is called **lockstep**.
 
 ## What is simulated at which level
 
 | Level | Parts |
 |---|---|
-| **Gate simulation**: each output is calculated gate by gate | Adder, B inverter, logic unit, shifters, result multiplexer, flag logic, instruction decoder, control unit, sequencer, exception logic, PC incrementer, stack pointer adder, every multiplexer, register write decoder, the D flip-flop view |
+| **Gate simulation**: each output is calculated gate by gate | Adder, B inverter, logic unit, shifters, result multiplexer, flag logic, instruction decoder, control unit, sequencer, exception logic, address decoder, interrupt unit, PC incrementer, stack pointer adder, every multiplexer, register write decoder, the D flip-flop view |
 | **Register transfer**: whole words move on a clock edge | Storage in the registers, the buses, the order of events inside one cycle |
-| **Word level**: calculated by an algorithm, not by gates | Multiply and divide block, main memory, the range comparisons on SP, the lookup of which addresses hold code |
+| **Word level**: calculated by an algorithm, not by gates | Multiply and divide block, main memory, the inside of the devices, the range comparisons on SP, the lookup of which addresses hold code |
 | **Timing model**: says how long something takes, executes nothing | Cache and memory wait states, five-stage pipeline chart |
 
 ## Netlists
@@ -124,6 +124,40 @@ Equations are written once, in a small notation in `circuits.cpp` that creates t
 the text on screen together. A test parses the displayed text, evaluates it and compares it
 with the gates.
 
+### Address decoder
+
+Every data access passes through `make_address_decoder` (49 gates). Instruction fetches do not:
+code always comes from main memory.
+
+| Output | Equation |
+|---|---|
+| `ACCESS` | `(MemRead + MemWrite)·¬Fetching` |
+| `IO` | `ACCESS·A15·A14·A13·A12` |
+| `RAM` | `ACCESS·¬(A15·A14·A13·A12)` |
+| `PICTURE` | `IO·¬A11` |
+| `TEXT` | `IO·A11·A10` |
+| `REGISTERS` | `IO·A11·¬A10·¬(A9 + A8 + A7)` |
+| one of eight blocks | `REGISTERS·Yk`, where a 3-to-8 decoder makes `Yk` from A6 A5 A4 |
+
+At most one of the 11 select lines is 1. Device accesses do not use the cache and take 2 cycles.
+
+### Interrupt unit
+
+`make_interrupt` (14 gates) sits between the exception logic and the sequencer, and neither of
+them knows about it:
+
+```
+REQUEST  = ASK_KEYBOARD·EN_KEYBOARD + ASK_TIMER·EN_TIMER + ASK_SOUND·EN_SOUND
+Take     = REQUEST·¬Busy·FETCH
+TrapReq  = Trap + Take
+VEC      = V + Take·13
+FetchBad = Bad + Take
+```
+
+To the sequencer, an interrupt is a fetch that failed and trapped at once. The word that was read
+is dropped, NPC keeps the address of the instruction that did not start, and TRAP1 to TRAP3 save
+FLAGS and that address as for any trap.
+
 ### States
 
 | State | What happens | Next |
@@ -182,6 +216,9 @@ loop, the model gives up after 32 states and reports that the instruction never 
 | Sequencer | Every combination that can occur, against a separately written state machine |
 | ALU | Every operation on edge values and 5,000 random pairs; every shift distance with each wire alone |
 | Multiplexers | Each input wire alone, at each select value |
+| Address decoder | Every address, reading, writing and fetching |
+| Interrupt unit | Every input |
+| Computer | Boot, every command, every application and a whole game of Snake, with parts of each in lockstep |
 | Flip-flop | 300 random changes of D and clock |
 | Netlist shown on screen | Re-evaluated in Python from the published wiring |
 | Lockstep | All programs with both adders and four cache shapes, every exception, and 400 random machine-code programs that must cover all 34 instructions, invalid opcodes and all vectors |

@@ -39,6 +39,9 @@ export const COMPONENTS: Component[] = [
   { id: "trap", kind: "unit", name: "Exceptions", code: "U4", x: 1530, y: 40, w: 180, h: 150, part: "trap", inside: true, source: "Gate simulation",
     about: "Watches for division by zero, bad opcodes, bad addresses and stack limits. A priority encoder turns the fault lines into a vector number." },
 
+  { id: "interrupt", kind: "unit", name: "Interrupts", code: "U29", x: 1732, y: 40, w: 106, h: 150, part: "interrupt", inside: true, source: "Gate simulation",
+    about: "Between two instructions, a device that is allowed to may ask for attention. This unit then makes the fetch look like an exception with vector 13, so the control unit saves FLAGS and PC and jumps to the handler. It needed no change to the control unit." },
+
   mux("muxPC", "Next PC", "U5", [75, 300, 160, 40], "down", "PCSrc", ["NPC", "EXT", "Memory"],
       "Chooses the next program counter: the following instruction, a jump target, or an address read from memory."),
   reg("pc", "PC", "U6", 60, 372, "PC", "PCWrite",
@@ -55,8 +58,12 @@ export const COMPONENTS: Component[] = [
 
   mux("muxAddr", "Address", "U13", [360, 302, 220, 40], "down", "AddrSrc", ["Fetch", "ALUOut", "SP", "Vector"],
       "Chooses the address sent to memory: an instruction, a calculated data address, the stack, or the vector table."),
-  { id: "memory", kind: "memory", name: "Memory  64 KB", code: "U14", x: 350, y: 392, w: 240, h: 300, source: "Word-level block",
-    about: "Instructions, data and stack, as 16-bit words. This part is an array in the simulator, not gates. The cache beside it only decides how many cycles an access takes." },
+  { id: "address", kind: "unit", name: "Address decoder", code: "U27", x: 384, y: 392, w: 206, h: 80, part: "address", inside: true, source: "Gate simulation",
+    about: "Looks at the address of every LOAD, STORE and stack access. If its top four bits are 1111 the access goes to a device, otherwise to main memory. A STORE to the right address is all it takes to light a pixel or start a note." },
+  { id: "memory", kind: "memory", name: "Memory  64 KB", code: "U14", x: 384, y: 484, w: 206, h: 120, source: "Word-level block",
+    about: "Instructions, data and stack, as 16-bit words. This part is an array in the simulator, not gates. Hit or miss comes from the cache model, which only decides how many cycles an access takes." },
+  { id: "devices", kind: "word", name: "Devices", code: "U28", x: 384, y: 616, w: 206, h: 80, source: "Word-level block",
+    about: "Display, keyboard, timer, sound, disk, random numbers, interrupt control and system registers. The processor uses them like memory. The inside of a device is C++ code, not gates; choosing one is done by the gates of the address decoder." },
   mux("muxData", "Store data", "U15", [360, 762, 220, 40], "up", "DataSrc", ["Rd", "NPC", "FLAGS"],
       "Chooses the word to store: a register, the return address, or the flags."),
   reg("ext", "EXT", "U16", 675, 392, "EXT", "EXTWrite", "Second word of the instruction: a constant, an address or a jump target."),
@@ -94,12 +101,13 @@ export interface Wire {
 }
 
 /** What the current cycle is doing, read from its control signals. */
-export interface Usage { fetch: boolean; read: boolean; write: boolean; alu: boolean; wb: boolean; pc: boolean; sp: boolean; flags: boolean; decode: boolean }
+export interface Usage { io: boolean; fetch: boolean; read: boolean; write: boolean; alu: boolean; wb: boolean; pc: boolean; sp: boolean; flags: boolean; decode: boolean }
 
 const CALCULATES = new Set("ADD SUB MUL DIV MOD INC DEC NEG AND OR XOR NOT SHL SHR CMP LOAD STORE".split(" "));
 export function usage(p: Probe): Usage {
   const state = p.state;
   return {
+    io: p.out("address", "IO") === 1,
     fetch: state === "FETCH" || state === "FETCH2",
     read: p.sig("MemRead") === 1, write: p.sig("MemWrite") === 1,
     alu: state === "EXECUTE" && CALCULATES.has(p.instruction) && p.held("PEND") === 0,
@@ -129,7 +137,11 @@ export const WIRES: Wire[] = [
   w("fetchAddr", "address", "muxFetch", "muxAddr", [[155, 522], [155, 541], [275, 541], [275, 268], [385, 268], [385, 302]], [275, 452], pick("muxAddr", 0, addr), input("muxAddr", "Fetch"), [155, 541]),
   w("spAddr", "address", "sp", "muxAddr", [[250, 812], [291, 812], [291, 278], [485, 278], [485, 302]], [291, 620], pick("muxAddr", 2, addr), input("muxAddr", "SP")),
   w("vecAddr", "address", "vec", "muxAddr", [[250, 1000], [307, 1000], [307, 288], [535, 288], [535, 302]], [307, 712], pick("muxAddr", 3, addr), input("muxAddr", "Vector")),
-  w("addrMem", "address", "muxAddr", "memory", [[470, 342], [470, 392]], [470, 367], (_, u) => addr(u), (p) => p.cycle.address),
+  w("addrDec", "address", "muxAddr", "address", [[470, 342], [470, 392]], [470, 367], (_, u) => addr(u), (p) => p.cycle.address),
+  w("addrMem", "address", "muxAddr", "memory", [[470, 342], [470, 367], [617, 367], [617, 510], [590, 510]], [0, 0], (_, u) => addr(u) && !u.io, () => "", [470, 367]),
+  w("addrDev", "address", "muxAddr", "devices", [[470, 342], [470, 367], [617, 367], [617, 636], [590, 636]], [0, 0], (_, u) => addr(u) && u.io, () => "", [617, 510]),
+  w("selMem", "control", "address", "memory", [[430, 472], [430, 484]], [0, 0], (p) => p.out("address", "RAM") === 1, () => ""),
+  w("selDev", "control", "address", "devices", [[384, 440], [368, 440], [368, 656], [384, 656]], [0, 0], (_, u) => u.io, () => ""),
   // ---- stack pointer loop
   w("spStepIn", "address", "sp", "spStep", [[155, 858], [155, 892]], [155, 875], (_, u) => u.sp, input("spStep", "X")),
   w("spStepOut", "address", "spStep", "sp", [[75, 914], [42, 914], [42, 825], [60, 825]], [42, 870], (_, u) => u.sp, output("spStep")),
@@ -137,13 +149,15 @@ export const WIRES: Wire[] = [
   w("npcData", "data", "npc", "muxData", [[250, 685], [323, 685], [323, 884], [470, 884], [470, 802]], [323, 780], pick("muxData", 1, (u) => u.write), input("muxData", "NPC")),
   w("rdData", "data", "bank", "muxData", [[1190, 362], [1206, 362], [1206, 916], [400, 916], [400, 802]], [640, 916], pick("muxData", 0, (u) => u.write), input("muxData", "Rd")),
   w("flagsData", "data", "flags", "muxData", [[1500, 988], [540, 988], [540, 802]], [760, 988], pick("muxData", 2, (u) => u.write), input("muxData", "FLAGS")),
-  w("dataMem", "data", "muxData", "memory", [[470, 762], [470, 692]], [470, 727], (_, u) => u.write, output("muxData")),
+  w("dataMem", "data", "muxData", "memory", [[470, 762], [470, 728], [352, 728], [352, 560], [384, 560]], [420, 728], (_, u) => u.write && !u.io, output("muxData")),
+  w("dataDev", "data", "muxData", "devices", [[470, 762], [470, 696]], [470, 728], (_, u) => u.write && u.io, output("muxData"), [470, 728]),
   // ---- memory data out
-  w("memIr", "data", "memory", "ir", [[590, 470], [630, 470], [630, 136]], [630, 214], (p) => p.sig("IRWrite") === 1, (p) => p.cycle.data),
-  w("memExt", "data", "memory", "ext", [[590, 470], [630, 470], [630, 425], [675, 425]], [652, 410], (p) => p.sig("EXTWrite") === 1, (p) => p.cycle.data, [630, 425]),
-  w("memMdr", "data", "memory", "mdr", [[590, 470], [630, 470], [630, 595], [675, 595]], [630, 540], (p) => p.sig("MDRWrite") === 1, (p) => p.cycle.data, [630, 470]),
-  w("memPC", "address", "memory", "muxPC", [[590, 470], [630, 470], [630, 245], [205, 245], [205, 300]], [330, 245], pick("muxPC", 2, (u) => u.pc), (p) => p.in("muxPC", "Memory"), [630, 245]),
-  w("memFlag", "data", "memory", "muxFlag", [[590, 470], [630, 470], [630, 738], [1440, 738], [1440, 866], [1550, 866], [1550, 880]], [1340, 738], pick("muxFlag", 1, (u) => u.flags), (p) => p.in("muxFlag", "Memory"), [630, 595]),
+  w("memIr", "data", "memory", "ir", [[590, 540], [630, 540], [630, 136]], [630, 214], (p) => p.sig("IRWrite") === 1, (p) => p.cycle.data),
+  w("memExt", "data", "memory", "ext", [[590, 540], [630, 540], [630, 425], [675, 425]], [652, 410], (p) => p.sig("EXTWrite") === 1, (p) => p.cycle.data, [630, 425]),
+  w("memMdr", "data", "memory", "mdr", [[590, 540], [630, 540], [630, 595], [675, 595]], [630, 568], (p, u) => p.sig("MDRWrite") === 1 && !u.io, (p) => p.cycle.data, [630, 540]),
+  w("devMdr", "data", "devices", "mdr", [[590, 670], [630, 670], [630, 595], [675, 595]], [630, 634], (p, u) => p.sig("MDRWrite") === 1 && u.io, (p) => p.cycle.data, [630, 595]),
+  w("memPC", "address", "memory", "muxPC", [[590, 540], [630, 540], [630, 245], [205, 245], [205, 300]], [330, 245], pick("muxPC", 2, (u) => u.pc), (p) => p.in("muxPC", "Memory"), [630, 245]),
+  w("memFlag", "data", "memory", "muxFlag", [[590, 540], [630, 540], [630, 738], [1440, 738], [1440, 866], [1550, 866], [1550, 880]], [1340, 738], pick("muxFlag", 1, (u) => u.flags), (p) => p.in("muxFlag", "Memory")),
   // ---- EXT and MDR
   w("extPC", "address", "ext", "muxPC", [[720, 392], [720, 232], [155, 232], [155, 300]], [430, 232], pick("muxPC", 1, (u) => u.pc), input("muxPC", "EXT")),
   w("extB", "data", "ext", "muxB", [[865, 425], [892, 425], [892, 722], [1226, 722], [1226, 548], [1255, 548]], [892, 630], pick("muxB", 1, (u) => u.alu), input("muxB", "EXT")),
@@ -177,9 +191,11 @@ export const WIRES: Wire[] = [
     (p) => `Rd=${p.held("IR") >> 7 & 7}`),
   w("flagCtl", "control", "flags", "control", [[1690, 988], [1840, 988], [1840, 218], [1425, 218], [1425, 190]], [1840, 640],
     (p) => p.state === "EXECUTE" && /^J(?!MP)/.test(p.instruction), (p) => flagText(p.held("FLAGS"))),
-  w("trapVec", "control", "trap", "vec", [[1710, 115], [1852, 115], [1852, 1056], [12, 1056], [12, 1000], [60, 1000]], [1100, 1056],
-    (p) => p.sig("EnterTrap") === 1, (p) => p.out("trap", "VEC")),
-  w("trapCtl", "control", "trap", "control", [[1530, 115], [1460, 115]], [1495, 115], (p) => p.sig("TrapReq") === 1, () => "trap"),
+  w("trapIrq", "control", "trap", "interrupt", [[1710, 115], [1732, 115]], [0, 0], (p) => p.sig("TrapReq") === 1, () => ""),
+  w("devIrq", "control", "devices", "interrupt", [[590, 686], [606, 686], [606, 1036], [1831, 1036], [1831, 190]], [1300, 1036], (p) => p.out("interrupt", "Take") === 1, () => "ask"),
+  w("trapVec", "control", "interrupt", "vec", [[1838, 115], [1852, 115], [1852, 1056], [12, 1056], [12, 1000], [60, 1000]], [1100, 1056],
+    (p) => p.sig("EnterTrap") === 1, (p) => p.out("interrupt", "VEC")),
+  w("trapCtl", "control", "interrupt", "control", [[1784, 190], [1784, 208], [1495, 208], [1495, 115], [1460, 115]], [1620, 208], (p) => p.out("interrupt", "TrapReq") === 1, () => "trap"),
 ];
 
 export function flagText(flags: number) {

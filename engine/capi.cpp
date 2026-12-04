@@ -29,6 +29,12 @@ static PipelineInfo info(const Pipeline& p) {
 }
 
 API Cpu* v16_create() { return new Cpu; }
+API Cpu* v16_clone(const Cpu* cpu) {                // a copy that can run on without touching this one
+    Cpu* copy = new Cpu(*cpu);
+    copy->enable_history(false);
+    copy->watch(0);
+    return copy;
+}
 API void v16_destroy(Cpu* cpu) { delete cpu; }
 API void v16_clear(Cpu* cpu) { cpu->clear(); }
 API void v16_load(Cpu* cpu, u16 address, const u16* words, int count, int executable) {

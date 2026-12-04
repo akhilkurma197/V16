@@ -74,7 +74,7 @@ def _open() -> C.CDLL:
     lib = C.CDLL(str(LIBRARY))
     cpu = C.c_void_p
     signatures = {
-        "create": (cpu, []), "destroy": (None, [cpu]), "clear": (None, [cpu]),
+        "create": (cpu, []), "clone": (cpu, [cpu]), "destroy": (None, [cpu]), "clear": (None, [cpu]),
         "load": (None, [cpu, u16, C.POINTER(u16), C.c_int, C.c_int]),
         "set_entry": (None, [cpu, u16]),
         "configure_cache": (None, [cpu, u16, u16, u16]),
@@ -118,6 +118,14 @@ class Machine:
         if getattr(self, "_cpu", None):
             lib.v16_destroy(self._cpu)
             self._cpu = None
+
+    def copy(self, history: bool = False) -> "Machine":
+        """A second machine in exactly the same state, with an empty history or none."""
+        twin = Machine.__new__(Machine)
+        twin._cpu = lib.v16_clone(self._cpu)
+        lib.v16_enable_history(twin._cpu, history)
+        twin.cache, twin.breakpoints, twin.program = self.cache, set(self.breakpoints), self.program
+        return twin
 
     def load(self, program: Program) -> None:
         if not program.ok:

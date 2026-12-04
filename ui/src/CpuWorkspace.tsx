@@ -10,12 +10,14 @@ import { Probe, SIGNALS, type Model } from "./hardware";
 import { Inspector } from "./Inspector";
 import { MemoryPanel } from "./MemoryPanel";
 import { narrate } from "./narrate";
-import type { MachineControls } from "./useMachine";
+import { Display } from "./computer/SmallDisplay";
+import { COMPUTER, type MachineControls } from "./useMachine";
 
 interface Props {
   model: Model; snap: Snapshot; machine: MachineControls; source: string; valid: boolean;
   line: string;                     // the instruction on the board, as written in the program
   idle: string;                     // what to say when nothing has run
+  visible: boolean;
 }
 
 /** Parts whose gates are on screen. */
@@ -29,13 +31,14 @@ function partsIn(path: string[], selection: Selection | null): string[] {
   return [...parts].sort();
 }
 
-export function CpuWorkspace({ model, snap, machine, source, valid, line, idle }: Props) {
+export function CpuWorkspace({ model, snap, machine, source, valid, line, idle, visible }: Props) {
   const [path, setPath] = useState<string[]>([]);
   const [selection, setSelection] = useState<Selection | null>(null);
-  const [side, setSide] = useState<"Inspect" | "Memory">("Inspect");
+  const [side, setSide] = useState<"Inspect" | "Memory" | "Display">("Inspect");
   const { moment } = machine;
   const cycle = moment?.step.cycles[moment.index];
   const probe = useMemo(() => (cycle ? new Probe(model, cycle, moment!.edge) : null), [model, cycle, moment?.edge]);
+  const interrupted = moment ? new Probe(model, moment.step.cycles[0], false).out("interrupt", "Take") === 1 : false;
   const live = useSettling(model, moment, partsIn(path, selection), path.length > 1);
 
   const open = (next: string[]) => {
@@ -44,6 +47,8 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle }
     setSide("Inspect");
   };
   const select = (s: Selection | null) => { setSelection(s); if (s) setSide("Inspect"); };
+  const shown = useRef(visible);
+  shown.current = visible;
   const out = useRef(() => {});
   out.current = () => {
     if (selection?.kind === "gate" || (selection?.kind === "signal" && path.length < 2)) setSelection(path[0] ? { kind: "component", id: path[0] } : null);
@@ -51,7 +56,7 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle }
     else { setPath([]); setSelection(null); }
   };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && !(e.target as Element).closest?.(".cm-editor, input, select")) out.current(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape" && shown.current && !(e.target as Element).closest?.(".cm-editor, input, select, .small-display")) out.current(); };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
   }, []);
@@ -86,7 +91,7 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle }
       <section className="strip">
         <div className="instruction">
           {moment?.past && <span className="past">No. {moment.past.toLocaleString()}, finished <button onClick={() => void machine.recall(1)}>Latest</button></span>}
-          <code>{line || "No instruction yet"}</code>
+          <code>{interrupted ? "Device interrupt" : line || "No instruction yet"}</code>
           {moment && (
             <ol className="cycles" aria-label="Clock cycles of this instruction">
               {moment.step.cycles.map((c, i) => {
@@ -115,11 +120,12 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle }
 
       <aside className="panel side">
         <header role="tablist">
-          {(["Inspect", "Memory"] as const).map((name) => <button key={name} role="tab" aria-selected={side === name} onClick={() => setSide(name)}>{name}</button>)}
+          {(["Inspect", "Memory", "Display"] as const).map((name) => <button key={name} role="tab" aria-selected={side === name} onClick={() => setSide(name)}>{name}</button>)}
         </header>
         {side === "Inspect"
           ? <div className="scroll" role="tabpanel"><Inspector path={path} model={model} probe={probe} live={live} selection={selection} select={select} /></div>
-          : <MemoryPanel snap={snap} look={machine.look} />}
+          : side === "Memory" ? <MemoryPanel snap={snap} look={machine.look} />
+          : <Display machine={machine} />}
       </aside>
     </>
   );
@@ -134,14 +140,15 @@ const SOURCES: Record<string, string> = {
 function Lockstep({ machine, source, valid }: { machine: MachineControls; source: string; valid: boolean }) {
   const [whole, setWhole] = useState<{ source: string; text: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const here = source === COMPUTER;                      // the monitor never ends: check from this moment on
   const { count, difference } = machine.checked;
   const result = whole?.source === source ? whole : null;
   const check = async () => {
     setBusy(true);
     try {
-      const r = await api.lockstep(source);
+      const r = await api.lockstep(here ? "" : source, here);
       const n = r.agreed.toLocaleString();
-      setWhole({ source, ok: !r.difference, text: r.difference ? `differs after ${n}: ${r.difference}` : r.finished ? `whole program agrees, ${n} instructions` : `first ${n} instructions agree` });
+      setWhole({ source, ok: !r.difference, text: r.difference ? `differs after ${n}: ${r.difference}` : here ? `next ${n} instructions agree` : r.finished ? `whole program agrees, ${n} instructions` : `first ${n} instructions agree` });
     } catch (e) {
       setWhole({ source, ok: false, text: (e as Error).message });
     } finally { setBusy(false); }
@@ -152,7 +159,7 @@ function Lockstep({ machine, source, valid }: { machine: MachineControls; source
       <span title="The hardware model executes each instruction by itself. Registers, flags, memory and cycle counts are then compared with the engine.">
         {difference ? `Hardware differs: ${difference}` : result ? `Hardware and engine: ${result.text}` : count ? `Hardware matches engine, ${count.toLocaleString()} checked` : "Hardware not checked yet"}
       </span>
-      <button onClick={check} disabled={busy || !valid}>{busy ? "Checking…" : "Check whole program"}</button>
+      <button onClick={check} disabled={busy || !valid}>{busy ? "Checking…" : here ? "Check from here" : "Check whole program"}</button>
     </span>
   );
 }

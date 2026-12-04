@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { decimal, hex, type Snapshot } from "./api";
 
-const PLACES: [string, number][] = [["Vectors", 0], ["Low", 0x60], ["Code", 0x100], ["Data", 0x2000], ["Stack", 0xef00]];
+const PLACES: [string, number][] = [["Vectors", 0], ["Low", 0x60], ["Code", 0x100], ["Data", 0x2000], ["Stack", 0xef00], ["Devices", 0xf800]];
 const STACK_TOP = 0xf000;
 
 interface Props { snap: Snapshot; look: (address: number) => void }

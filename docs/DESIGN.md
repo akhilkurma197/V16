@@ -72,8 +72,13 @@ Windows, states change without travel.
 
 ## Navigation
 
-Three workspaces: **CPU**, **Logic lab**, **Computer**. A breadcrumb shows depth
-(Board / ALU / Adder / Stage 5). Click goes in and Escape comes out.
+Two workspaces, always at the top: **CPU Lab** (green) and **V16 Computer** (blue). They show the
+same machine, so the row of execution controls below them never moves. In CPU Lab a breadcrumb
+shows depth (Board / ALU / Adder / Stage 5). Click goes in and Escape comes out.
+
+The computer is laid out like a desk: storage on the left, monitor and keyboard in the middle,
+devices on the right. The monitor is the only large bright object. Lamps light only when the engine
+counted an access, and keys light only while they are down.
 
 ## Honesty labels
 

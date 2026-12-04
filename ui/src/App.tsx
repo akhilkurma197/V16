@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, hex, type Assembly, type Sample } from "./api";
+import { api, hex, type Assembly, type ComputerFile, type Sample, type Unit } from "./api";
 import { Analysis, TABS, type Tab } from "./Analysis";
 import { CpuWorkspace } from "./CpuWorkspace";
 import { Editor } from "./Editor";
 import { Model } from "./hardware";
 import { Listing } from "./Listing";
-import { useMachine, type Speed } from "./useMachine";
+import { Computer } from "./computer/Computer";
+import { COMPUTER, useMachine, type Speed } from "./useMachine";
+import { Workspaces, type Workspace } from "./Workspaces";
 
 const SPEEDS: [Speed, string, string][] = [
   ["slow", "Slow", "Every clock cycle, slow enough to explain"],
   ["normal", "Normal", "Every clock cycle, animated"],
   ["quick", "Quick", "Several instructions a second"],
+  ["real", "Real time", "2.4 million clock cycles a second, as a real one would run"],
   ["turbo", "Turbo", "As fast as the engine can go"],
 ];
 const STORAGE = "v16-source";
@@ -23,16 +26,35 @@ export function App() {
   const [model, setModel] = useState<Model | null>(null);
   const [left, setLeft] = useState<"Program" | "Machine code">("Program");
   const [drawer, setDrawer] = useState<Tab | null>(null);
+  const [space, setSpace] = useState<Workspace>("lab");
+  const [sound, setSound] = useState(true);
+  // The monitor and the programs of its disk. While they execute, CPU Lab shows them.
+  const [onComputer, setOnComputer] = useState(false);
+  const [files, setFiles] = useState<ComputerFile[]>([]);
+  const [pinned, setPinned] = useState<string | null>(null);
+  const [fileMarks, setFileMarks] = useState<Record<string, number[]>>({});
+  const resume = useRef(false);                          // carry on when the user goes back to the computer
   const file = useRef<HTMLInputElement>(null);
 
-  const current = assembly?.source === source ? assembly.result : null;
   const breakpoints = useMemo(() => {
-    const rows = assembly?.result.rows.filter((r) => r.kind === "code") ?? [];
-    return breakLines.flatMap((line) => rows.find((r) => r.line === line)?.address ?? []).sort((a, b) => a - b);
-  }, [assembly, breakLines]);
+    const at = (result: Assembly | undefined, lines: number[]) =>
+      lines.flatMap((line) => result?.rows.find((r) => r.line === line && r.kind === "code")?.address ?? []);
+    const all = onComputer ? files.flatMap((f) => at(f.assembly, fileMarks[f.name] ?? [])) : at(assembly?.result, breakLines);
+    return all.sort((a, b) => a - b);
+  }, [assembly, breakLines, onComputer, files, fileMarks]);
 
-  const machine = useMachine(source, breakpoints);
+  const machine = useMachine(onComputer ? COMPUTER : source, breakpoints);
   const { snap, running, speed, moment } = machine;
+
+  const isLoaded = machine.loaded !== null && machine.loaded === (onComputer ? COMPUTER : source);
+  // The line to mark: the instruction being clocked through, otherwise the next one.
+  const pc = !isLoaded || !snap ? null : machine.clocking || moment?.past || (running && moment) ? moment!.step.pc : snap.state.pc;
+  // The file that holds it. At full speed that changes all the time, so the program stays in view.
+  const program = snap?.computer.program ?? "";
+  const executing = !running && pc !== null && pc < 0x4000 ? "MONITOR" : program;
+  const shownFile = onComputer ? files.find((f) => f.name === (pinned ?? executing)) ?? files.find((f) => f.name === "MONITOR") : undefined;
+  const shownSource = shownFile ? shownFile.source : source;
+  const current = shownFile ? shownFile.assembly : assembly?.source === source ? assembly.result : null;
 
   useEffect(() => {
     const failed = (e: Error) => machine.setMessage({ tone: "bad", text: e.message });
@@ -41,6 +63,7 @@ export function App() {
       setSource((text) => text || list[0]?.source || "");
     }).catch(failed);
     api.hardware().then((structure) => setModel(new Model(structure))).catch(failed);
+    api.files().then(setFiles).catch(failed);
     void machine.reset();
   }, []);
 
@@ -70,15 +93,15 @@ export function App() {
     }
   };
 
-  const isLoaded = machine.loaded !== null && machine.loaded === source;
-  const broken = Boolean(current?.errors.length) || !source.trim();
+  const broken = !onComputer && (Boolean(current?.errors.length) || !source.trim());
   const status = snap?.state.status ?? "ready";
   const canStep = !running && !broken && (!isLoaded || status === "ready" || machine.clocking);
-  // The line to mark: the instruction being clocked through, otherwise the next one.
-  const pc = !isLoaded || !snap ? null : machine.clocking || moment?.past || (running && moment) ? moment!.step.pc : snap.state.pc;
   const rowAt = (address: number | null) => (address === null ? undefined : current?.rows.find((r) => r.address === address && r.kind === "code"));
-  const marked = rowAt(pc);
-  const shown = isLoaded && moment ? rowAt(moment.step.pc)?.source ?? hex(moment.step.pc) : "";
+  const marked = running && speed === "real" ? undefined : rowAt(pc);
+  const shown = isLoaded && moment
+    ? moment.step.cycles.length && rowAt(moment.step.pc)?.source || files.find((f) => onComputer && f.name === (moment.step.pc < 0x4000 ? "MONITOR" : program))
+      ?.assembly.rows.find((r) => r.address === moment.step.pc && r.kind === "code")?.source || hex(moment.step.pc)
+    : "";
 
   const recall = (address: number) => {
     const at = isLoaded && !running && snap ? snap.log.findIndex((t) => t.pc === address) : -1;
@@ -101,7 +124,31 @@ export function App() {
     return () => removeEventListener("keydown", onKey);
   }, []);
 
-  const choose = (text: string) => { machine.pause(); machine.setMessage(null); setSource(text); };
+  const choose = (text: string) => { if (running && machine.loaded === COMPUTER) resume.current = true; machine.pause(); machine.setMessage(null); setOnComputer(false); setSource(text); };
+
+  // ---------------------------------------------------------------- two workspaces, one machine
+
+  const go = (to: Workspace) => {
+    setSpace(to);
+    if (to !== "computer") return;
+    if (machine.loaded === COMPUTER) setOnComputer(true);
+    if (resume.current && !running && snap?.state.status === "ready") { machine.setSpeed("real"); machine.run(); }
+    resume.current = false;
+  };
+  const switchOn = () => { resume.current = false; setPinned(null); setOnComputer(true); void machine.boot(); };
+  const examine = () => { resume.current = running; machine.pause(); setPinned(null); setSpace("lab"); };
+  const stopAt = (unit: Unit) => { resume.current = true; setPinned(null); machine.catchDevice(unit); };
+  useEffect(() => { if (machine.caught) setSpace("lab"); }, [machine.caught]);
+
+  const install = async (name: string) => {
+    try {
+      const made = await api.install(name, source);
+      setFiles(await api.files());
+      machine.setMessage({ tone: "good", text: `${made.name} is on the disk: ${made.words.toLocaleString()} words. Type its name on the V16 computer to run it.` });
+    } catch (e) {
+      machine.setMessage({ tone: "bad", text: (e as Error).message });
+    }
+  };
   const save = () => {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(new Blob([source], { type: "text/plain" }));
@@ -110,27 +157,34 @@ export function App() {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   };
 
-  const about = samples.find((s) => s.source === source)?.about;
+  const about = onComputer ? shownFile?.assembly.meta.about : samples.find((s) => s.source === source)?.about;
   const idle = pc === null || !moment
     ? about ?? "Press Clock to load this program and run its first clock cycle."
     : status === "ready" ? `Next instruction: ${marked?.source ?? hex(pc)}` : "";
 
   return (
     <div className="app">
+      <Workspaces shown={space} choose={go} online={machine.online} />
       <header className="top">
-        <h1>V16</h1>
-        <div className="group">
-          <button onClick={assemble} disabled={!source.trim()}>Assemble</button>
+        {space === "computer" ? (
+          <div className="group">
+            <button onClick={switchOn}>{machine.loaded === COMPUTER ? "Restart" : "Switch on"}</button>
+            <button onClick={() => void machine.rewind(5)} disabled={!isLoaded || !snap?.state.cycles}
+                    title="Goes back 5 seconds of the computer's time, then repeats your key presses">Back 5 s</button>
+            <button onClick={() => setSound(!sound)} aria-pressed={sound}>{sound ? "Sound on" : "Sound off"}</button>
+          </div>
+        ) : <div className="group">
+          <button onClick={assemble} disabled={onComputer || !source.trim()}>Assemble</button>
           <button onClick={() => void machine.load()} disabled={running || broken}>Load</button>
           <button onClick={() => void machine.reset()} disabled={running}>Reset</button>
-        </div>
+        </div>}
         <div className="group transport">
           <button onClick={() => void machine.back()} disabled={running || !snap?.state.history} title="Undo one instruction (F9)">Step back</button>
           <button onClick={() => void machine.clock()} disabled={!canStep} title="One clock cycle (F7)">Clock</button>
           <button onClick={() => void machine.step()} disabled={!canStep} title="One instruction (F10)">Step</button>
           {running
             ? <button className="primary" onClick={machine.pause} title="Pause (F8)">Pause</button>
-            : <button className="primary" onClick={machine.run} disabled={broken} title="Run the program (F8)">Run</button>}
+            : <button className="primary" onClick={machine.run} disabled={broken || (space === "computer" && machine.loaded === null)} title="Run the program (F8)">Run</button>}
         </div>
         <fieldset className="speed">
           <legend>Speed</legend>
@@ -147,7 +201,10 @@ export function App() {
         </p>
       </header>
 
-      <main className={drawer ? "with-drawer" : ""}>
+      <Computer machine={machine} visible={space === "computer"} sound={sound} files={files} switchOn={switchOn} examine={examine} stopAt={stopAt}
+                title={samples.find((s) => s.source === machine.loaded)?.title ?? "Your program"} />
+
+      <main className={drawer ? "with-drawer" : ""} hidden={space !== "lab"}>
         <section className="panel program">
           <header role="tablist">
             {(["Program", "Machine code"] as const).map((name) => (
@@ -155,13 +212,29 @@ export function App() {
             ))}
           </header>
           <div className="files">
-            <select aria-label="Sample programs" value={samples.find((s) => s.source === source)?.name ?? ""}
-                    onChange={(e) => choose(samples.find((s) => s.name === e.target.value)!.source)}>
+            <select aria-label="Sample programs" value={onComputer ? `:${pinned ?? ""}` : samples.find((s) => s.source === source)?.name ?? ""}
+                    onChange={(e) => {
+                      const name = e.target.value;
+                      if (name[0] === ":") { setOnComputer(true); setPinned(name.slice(1) || null); }
+                      else choose(samples.find((s) => s.name === name)!.source);
+                    }}>
               <option value="" disabled>Your program</option>
-              {samples.map((s) => <option key={s.name} value={s.name}>{s.title}</option>)}
+              {machine.loaded === COMPUTER && (
+                <optgroup label="In the V16 computer">
+                  <option value=":">Executing: {shownFile?.name ?? "MONITOR"}</option>
+                  {files.map((f) => <option key={f.name} value={`:${f.name}`}>{f.name}</option>)}
+                </optgroup>
+              )}
+              <optgroup label="The processor">
+                {samples.filter((s) => s.group === "processor").map((s) => <option key={s.name} value={s.name}>{s.title}</option>)}
+              </optgroup>
+              <optgroup label="Display, keyboard and sound">
+                {samples.filter((s) => s.group === "devices").map((s) => <option key={s.name} value={s.name}>{s.title}</option>)}
+              </optgroup>
             </select>
-            <button onClick={() => file.current!.click()}>Open</button>
-            <button onClick={save} disabled={!source}>Save</button>
+            {shownFile
+              ? <button onClick={() => choose(shownFile.source)} title="Programs in the computer are fixed. This makes a copy you can change">Edit a copy</button>
+              : <><button onClick={() => file.current!.click()}>Open</button><button onClick={save} disabled={!source}>Save</button></>}
             <input ref={file} type="file" accept=".asm,.s,.txt" hidden onChange={async (e) => {
               const picked = e.target.files?.[0];
               const text = await picked?.text();
@@ -170,17 +243,21 @@ export function App() {
             }} />
           </div>
           <div className="pane" hidden={left !== "Program"}>
-            <Editor source={source} errors={current?.errors ?? NO_ERRORS} current={marked?.line ?? null}
-                    onChange={setSource} onBreakpoints={setBreakLines} />
+            {shownFile
+              ? <Editor key={shownFile.name} source={shownSource} errors={NO_ERRORS} current={marked?.line ?? null} fixed marks={fileMarks[shownFile.name]}
+                        onChange={() => {}} onBreakpoints={(lines) => setFileMarks((all) => ({ ...all, [shownFile.name]: lines }))} />
+              : <Editor key="own" source={source} errors={current?.errors ?? NO_ERRORS} current={marked?.line ?? null} marks={breakLines}
+                        onChange={setSource} onBreakpoints={setBreakLines} />}
           </div>
-          {left === "Machine code" && <div className="scroll"><Listing assembly={assembly?.result ?? null} pc={pc} recall={recall} /></div>}
+          {left === "Machine code" && <div className="scroll"><Listing assembly={current ?? assembly?.result ?? null} pc={pc} recall={recall} /></div>}
           <footer>{breakpoints.length
             ? `${breakpoints.length} ${breakpoints.length === 1 ? "breakpoint" : "breakpoints"} set`
             : "Click left of a line number to set a breakpoint"}</footer>
+          {!onComputer && <ToDisk install={install} ready={!broken} />}
         </section>
 
         {snap && model
-          ? <CpuWorkspace model={model} snap={snap} machine={machine} source={source} valid={!broken} line={shown} idle={idle} />
+          ? <CpuWorkspace model={model} snap={snap} machine={machine} source={onComputer ? COMPUTER : source} valid={!broken} line={shown} idle={idle} visible={space === "lab"} />
           : <section className="bench"><p className="empty">{machine.message?.text ?? "Connecting to the hardware model…"}</p></section>}
 
         <section className={drawer ? "panel drawer open" : "panel drawer"}>
@@ -189,10 +266,21 @@ export function App() {
               <button key={name} role="tab" aria-selected={drawer === name} onClick={() => setDrawer(drawer === name ? null : name)}>{name}</button>
             ))}
           </header>
-          {drawer && snap && <Analysis tab={drawer} snap={snap} assembly={current} source={source} machine={machine} />}
+          {drawer && snap && <Analysis tab={drawer} snap={snap} assembly={current} source={onComputer ? COMPUTER : source} machine={machine} />}
         </section>
       </main>
     </div>
+  );
+}
+
+/** Puts the user's own program on the disk of the computer. */
+function ToDisk({ install, ready }: { install: (name: string) => Promise<void>; ready: boolean }) {
+  const [name, setName] = useState("");
+  return (
+    <form className="to-disk" onSubmit={(e) => { e.preventDefault(); if (name.trim()) void install(name); }}>
+      <input value={name} maxLength={8} placeholder="Name" aria-label="File name" onChange={(e) => setName(e.target.value.toUpperCase())} />
+      <button disabled={!ready || !name.trim()} title="Assembles this program for address 4000 and writes it to the disk of the V16 computer">Put on V16 disk</button>
+    </form>
   );
 }
 

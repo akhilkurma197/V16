@@ -5,7 +5,8 @@ import type { Selection } from "./board/Level";
 import { writeEnable } from "./board/Storage";
 import type { Live } from "./board/useSettling";
 import { LevelDetails } from "./LevelDetails";
-import { SIGNALS, signalText, type GateType, type Model, type Probe } from "./hardware";
+import { Address } from "./computer/Devices";
+import { SIGNALS, deviceOf, signalText, type GateType, type Model, type Probe } from "./hardware";
 
 /** Definition of each gate: its output for inputs 00, 01, 10 and 11, or 0 and 1. */
 const TRUTH: Partial<Record<GateType, string>> = {
@@ -58,9 +59,37 @@ export function Inspector({ path, model, probe, live, selection, select }: Props
           {model.circuit(c.part).out.map((port) => <tr key={port.name} className="on"><th>out {port.name}</th><td>{value(probe.out(c.part!, port.name), port.nodes.length)}</td></tr>)}
         </tbody></table>
       )}
+      {probe && (c.id === "address" || c.id === "devices") && <Access probe={probe} />}
+      {probe && c.id === "interrupt" && (
+        <table className="facts"><thead><tr><th>Device</th><th>Asks</th><th>Allowed</th></tr></thead><tbody>
+          {["Keyboard", "Timer", "Sound"].map((name, i) => {
+            const ask = probe.in("interrupt", "Ask") >> i & 1, may = probe.in("interrupt", "Enable") >> i & 1;
+            return <tr key={name} className={ask && may ? "on" : ""}><th>{name}</th><td>{ask}</td><td>{may}</td></tr>;
+          })}
+          <tr><th>One is being handled</th><td>{probe.in("interrupt", "Busy")}</td><td /></tr>
+          <tr className={probe.out("interrupt", "Take") ? "on" : ""}><th>Take it now</th><td>{probe.out("interrupt", "Take")}</td><td /></tr>
+        </tbody></table>
+      )}
       {signals.length > 0 && <><h3>Controlled by</h3><SignalList model={model} probe={probe} select={select} names={signals} /></>}
       {c.id === "control" && <><h3>Signals that are on</h3>{probe && <SignalList model={model} probe={probe} select={select} names={SIGNALS.filter((s) => probe.sig(s.name)).map((s) => s.name)} />}</>}
     </div>
+  );
+}
+
+/** How the gates of the address decoder used the address of this cycle. */
+function Access({ probe }: { probe: Probe }) {
+  const there = deviceOf(probe);
+  if (!there) return <p className="hint">{probe.out("address", "RAM") ? `Address ${hex(probe.cycle.address)} does not begin with 1111, so this access goes to main memory.` : "No data access in this cycle. Step to the MEMORY state of a LOAD or STORE."}</p>;
+  return (
+    <>
+      <h3>Address {hex(probe.cycle.address)}</h3>
+      <Address unit={there.chip} address={probe.cycle.address} />
+      <table className="facts"><tbody>
+        <tr className="on"><th>Device</th><td>{there.chip}</td></tr>
+        <tr><th>Inside it</th><td>{there.register}</td></tr>
+        <tr><th>{probe.cycle.access === 2 ? "Stores" : "Answers"}</th><td>{hex(probe.cycle.data)}</td></tr>
+      </tbody></table>
+    </>
   );
 }
 

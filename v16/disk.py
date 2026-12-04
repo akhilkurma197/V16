@@ -11,6 +11,7 @@ from .engine import Machine
 ROOT = Path(__file__).resolve().parent.parent
 SLOT_WORDS = 4096
 FREE, PROGRAM, TEXT = range(3)
+COMMANDS = ("HELP", "FILES", "TYPE", "DELETE", "DEVICES", "MEM", "DUMP", "TIME", "CLS", "REBOOT")
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,12 @@ def original() -> tuple[int, ...]:
         text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
         put(disk, File(clean_name(path.stem), TEXT, tuple(map(ord, text))))
     return tuple(disk)
+
+
+@lru_cache
+def original_images() -> dict[str, tuple[int, ...]]:
+    """The code words of each program on the original disk, to recognise it in memory."""
+    return {f.name: f.words[:f.code] for f in files(list(original())).values() if f.kind == PROGRAM}
 
 
 def monitor_source() -> str:

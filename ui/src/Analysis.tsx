@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, hex, type Assembly, type Comparison, type Snapshot } from "./api";
 import { effect } from "./narrate";
-import type { MachineControls } from "./useMachine";
+import { COMPUTER, type MachineControls } from "./useMachine";
 
 export const TABS = ["Execution trace", "Pipeline", "Performance"] as const;
 export type Tab = (typeof TABS)[number];
@@ -32,7 +32,7 @@ function TraceTable({ snap, sources, machine }: { snap: Snapshot; sources: Map<n
           <tr key={snap.state.instructions - i} className={snap.state.instructions - i === shown ? "current" : ""}>
             <td>{snap.state.instructions - i}</td>
             <td>{hex(t.pc)}</td>
-            <td><button disabled={machine.running} onClick={() => void machine.recall(i + 1)} title="Show what the hardware did">{sources.get(t.pc) ?? t.text}</button></td>
+            <td><button disabled={machine.running} onClick={() => void machine.recall(i + 1)} title="Show what the hardware did">{(t.words && sources.get(t.pc)) || t.text}</button></td>
             <td>{effect(t)}</td>
             <td>{t.cycles}</td>
           </tr>
@@ -66,7 +66,7 @@ function PipelineChart({ snap, sources }: { snap: Snapshot; sources: Map<number,
           <tbody>
             {rows.map((t, r) => (
               <tr key={r}>
-                <th>{sources.get(t.pc) ?? t.text}</th>
+                <th>{(t.words && sources.get(t.pc)) || t.text}</th>
                 {cycles.map((c) => {
                   if (c < t.stage[0] || c > t.stage[4]) return <td key={c} />;
                   const s = t.stage.findLastIndex((enter) => c >= enter);
@@ -162,9 +162,9 @@ function Performance({ snap, source, machine, valid }: {
 
       <div>
         <h3>Compare processor designs</h3>
-        <button onClick={compare} disabled={busy || !valid}>{busy ? "Running…" : "Run on all four designs"}</button>
+        <button onClick={compare} disabled={busy || !valid || source === COMPUTER}>{busy ? "Running…" : "Run on all four designs"}</button>
         {!result
-          ? <p className="hint">Runs the whole program on each design and counts the clock cycles.</p>
+          ? <p className="hint">{source === COMPUTER ? "Load a program of its own to compare. The monitor never ends, so it cannot be compared." : "Runs the whole program on each design and counts the clock cycles."}</p>
           : (
             <>
               <ul className="bars">

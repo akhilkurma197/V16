@@ -1,11 +1,12 @@
 // Puts the trace into words. Every value comes from the hardware model or the engine.
 import { decimal, hex, type Trace } from "./api";
-import type { Probe } from "./hardware";
+import { bitOf, deviceOf, type Probe } from "./hardware";
 import { usage } from "./board/layout";
 import { flagText } from "./board/layout";
 
 const VECTORS: Record<number, string> = {
   8: "Division by zero", 9: "Invalid opcode", 10: "Invalid memory access", 11: "Stack overflow", 12: "Stack underflow",
+  13: "Device interrupt",
 };
 const vectorName = (v: number) => VECTORS[v] ?? `Interrupt ${v}`;
 const VERB = ["", "AND", "OR", "XOR", "NOT", "shifted left", "shifted right"];
@@ -19,12 +20,17 @@ export function narrate(p: Probe): string {
   if (c.wait) {
     return state === "EXECUTE"
       ? `The ${op === "MUL" ? "multiplier" : "divider"} is working. Nothing is stored for ${c.repeat} clock ${c.repeat === 1 ? "cycle" : "cycles"}.`
+      : c.outcome === 3 ? "The device needs one more clock cycle. The control unit waits with every write signal at 0."
       : `Memory is not ready. The control unit waits ${c.repeat} clock ${c.repeat === 1 ? "cycle" : "cycles"} with every write signal at 0.`;
   }
   const trapping = p.sig("TrapReq")
     ? `${vectorName(p.out("trap", "VEC"))}. ${p.sig("EnterTrap") ? "The instruction stores nothing; the trap begins instead." : "There is no usable handler, so the CPU stops."}` : "";
   switch (state) {
     case "FETCH":
+      if (p.out("interrupt", "Take")) {
+        const who = ["keyboard", "timer", "sound"].filter((_, i) => bitOf(p.in("interrupt", "Ask") & p.in("interrupt", "Enable"), i)).join(" and ");
+        return `The ${who} device asks for attention. The word just read is dropped. The processor goes to vector 13 instead, and comes back to ${hex(p.held("PC"))} later.`;
+      }
       if (p.sig("PendSet")) return `PC holds ${hex(c.address)}, where there is no instruction. The error is raised in EXECUTE.`;
       return edge ? `The clock edge has stored ${hex(c.data)} in IR, and NPC now points at ${hex(p.reg("NPC"))}.`
         : `PC sends address ${hex(c.address)}. Memory answers with ${hex(c.data)}, which waits at the input of IR.`;
@@ -56,6 +62,12 @@ export function narrate(p: Probe): string {
       return `${op}: the stack pointer already holds the address it needs.`;
     }
     case "MEMORY": case "MEMORY2": {
+      const there = deviceOf(p);
+      if (there && there.chip !== "nothing") {
+        const place = /^[A-Z]/.test(there.register) ? `${there.register} in ${there.chip}` : `${there.chip}, ${there.register}`;
+        return u.write ? `The address decoder sends ${hex(c.address)} to ${place}. The device ${edge ? "has stored" : "will store"} ${decimal(c.data)}.`
+          : `The address decoder sends ${hex(c.address)} to ${place}. It answers with ${hex(c.data)}, which ${edge ? "is now in MDR" : "enters MDR on the clock edge"}.`;
+      }
       const stack = p.sig("AddrSrc") === 2 ? "The stack at" : "Memory at";
       if (u.write) return `${op === "CALL" ? `The return address ${hex(c.data)}` : decimal(c.data)} ${edge ? "has been" : "will be"} written to ${hex(c.address)}${op === "CALL" ? `, and PC ${edge ? "has taken" : "takes"} the target ${hex(p.held("EXT"))}` : ""}.`;
       const where = state === "MEMORY2" ? "FLAGS" : op === "RET" || op === "IRET" ? "PC" : "MDR";

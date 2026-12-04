@@ -1,8 +1,15 @@
 # V16: a custom 16-bit computer in software
 
 V16 is a complete computer system built from scratch: its own instruction set,
-assembler, machine code, processor, memory, and an interactive simulator that shows
-every value moving through the CPU.
+assembler, machine code, processor, memory, devices, operating software and applications.
+
+It has one processor and two workspaces:
+
+* **CPU Lab** shows how the processor works, down to single gates.
+* **V16 Computer** is the same processor with a monitor, keyboard, disk, timer and sound. Its
+  command interpreter and all its programs, Snake included, are V16 machine code.
+
+Switching between them never changes what is being executed.
 
 ## Run it
 
@@ -29,6 +36,10 @@ every value moving through the CPU.
 | `docs/HARDWARE.md` | The gate-level CPU: datapath, states, control equations, proofs, limits |
 | `engine/netlist.cpp`, `engine/circuits.cpp` | Gate simulator and the circuits built from gates |
 | `engine/hardware.cpp` | The clocked machine: registers, control unit, datapath |
+| `docs/COMPUTER.md` | The computer: address map, device registers, interrupts, disk, monitor |
+| `engine/devices.hpp` | The devices |
+| `system/monitor.asm` | Operating software: boot, commands, program loader, services |
+| `apps/` | Snake, lights, draw, bounce, music, clock, calculator, text editor, primes |
 | `programs/` | 11 demonstration programs with their expected results |
 | `tests/` | Automated tests |
 
@@ -50,7 +61,22 @@ are compared. The board shows the hardware model.
 | Reset | | Restart the loaded program |
 
 Step and Run load the program first if it has changed. Click left of a line number to
-set a breakpoint. Use Slow while explaining and Turbo for long programs.
+set a breakpoint. Use Slow while explaining, Real time for programs with a display, and Turbo
+for long calculations.
+
+### The computer
+
+1. Open *V16 Computer* and choose *Switch on*. The monitor tests memory and devices.
+2. Type `HELP`, or click a file. Clicking types its name on the V16 keyboard for you.
+3. Choose a device on the right to see who uses it, at which address, and how the address bits
+   choose it.
+4. *Stop at the next use* runs until an instruction touches that device, then opens CPU Lab on
+   that clock cycle.
+5. *Back 5 s* goes back in time and presses your keys again. *Step back* undoes one instruction.
+
+In CPU Lab, *Display* beside *Inspect* shows the monitor while you step. *Put on V16 disk* turns
+your own program into a file that the computer can run. It is linked for address `0x4000` and
+returns to the monitor with `RET`.
 
 ### Looking inside
 
@@ -74,7 +100,9 @@ transfer, or a timing model.
 5. **Processor exceptions**: press Clock through the `DIV` to see a trap being entered, then Turbo.
 6. **Matrix by rows**, then **by columns**, Turbo: same instructions, different cache hit
    rate. Use *Performance → Run on all four designs*.
-7. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
+7. **V16 Computer**: switch on, start Snake, then choose PICTURE and *Stop at the next use*. One
+   STORE, one pixel: follow it from the register through the address decoder.
+8. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
 
 ## Development
 
@@ -94,4 +122,5 @@ To add an instruction: update `docs/ISA.md`, `v16/isa.py`, `engine/isa.hpp`,
 
 The pipeline and cache are timing models driven by the instructions the CPU executes.
 They calculate when each step would happen; they never change results. Instruction fetch
-is assumed to take one cycle per word. There are no hardware interrupts or I/O devices yet.
+is assumed to take one cycle per word. The inside of a device is C++ code, not gates; the
+address decoder and the interrupt unit that connect devices to the processor are gates.

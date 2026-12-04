@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from "react";
-import { bits, hex, signed, type CpuState } from "../api";
-import { Probe, SIGNALS, bitOf, signalText, type Model } from "../hardware";
+import { bits, hex, type CpuState } from "../api";
+import { CHIPS, Probe, SIGNALS, bitOf, deviceOf, signalText, type Model } from "../hardware";
 import type { Moment } from "../useMachine";
 import { BOARD, COMPONENTS, WIRES, settleOrder, trace, usage, type Component, type Rect, type Wire } from "./layout";
 import { LevelView, type LevelContext, type Selection } from "./Level";
@@ -184,11 +184,11 @@ const Substrate = memo(function Substrate() {
                 ? <g key={i} className="pin"><rect x={c.x + at - 3} y={c.y - 7} width={6} height={9} /><rect x={c.x + at - 3} y={c.y + c.h - 2} width={6} height={9} /></g>
                 : <g key={i} className="pin"><rect x={c.x - 7} y={c.y + at - 3} width={9} height={6} /><rect x={c.x + c.w - 2} y={c.y + at - 3} width={9} height={6} /></g>;
             })}
-            <text className="silk" x={c.x + c.w + (c.kind === "mux" && c.flow !== "right" ? 8 : 4)} y={c.y + c.h + 21} textAnchor="end">{c.code}</text>
+            {c.id !== "address" && c.id !== "memory" && <text className="silk" x={c.x + c.w + (c.kind === "mux" && c.flow !== "right" ? 8 : 4)} y={c.y + c.h + 21} textAnchor="end">{c.code}</text>}
           </g>
         );
       })}
-      <text className="silk name" x={1000} y={1025} textAnchor="middle">V16  16-BIT PROCESSOR</text>
+      <text className="silk name" x={1000} y={1016} textAnchor="middle">V16  16-BIT PROCESSOR</text>
     </g>
   );
 });
@@ -249,6 +249,7 @@ function Tags({ moment, probe }: { moment: Moment | null; probe: Probe | null })
     <g className="tags">
       {active.map((wire) => {
         const value = wire.value(probe);
+        if (value === "") return null;
         const text = typeof value === "string" ? value : wire.id === "trapVec" ? String(value) : hex(value);
         const width = text.length * 12.6 + 14;
         return (
@@ -375,6 +376,35 @@ function Face({ c, p, state, model, opened }: FaceProps) {
           </>
         );
       }
+      if (c.id === "address") {
+        const there = p && deviceOf(p), ram = p?.out("address", "RAM") === 1, lines = p ? p.out("address", "CS") : 0;
+        return (
+          <>
+            {body}
+            <text className="label small" x={x + 12} y={y + 22}>{c.name}</text>
+            {["RAM", ...CHIPS].map((name, i) => <rect key={name} className={(i ? bitOf(lines, i - 1) : ram) ? "bit violet on" : "bit"} x={x + 12 + i * 16 + (i ? 8 : 0)} y={y + 32} width={12} height={14}><title>{name}</title></rect>)}
+            <text className={there || ram ? "pickname" : "note"} x={x + 12} y={y + 68}>{there ? there.chip : ram ? "main memory" : p && usage(p).fetch ? "fetch" : "not used"}</text>
+          </>
+        );
+      }
+      if (c.id === "interrupt") {
+        const take = p?.out("interrupt", "Take") === 1, ask = p ? p.in("interrupt", "Ask") : 0, may = p ? p.in("interrupt", "Enable") : 0;
+        return (
+          <>
+            {body}
+            <text className="label small" x={x + 9} y={y + 26}>{c.name}</text>
+            <text className="state" x={x + 9} y={y + 62}>{take ? "IRQ" : "none"}</text>
+            <text className="note tiny" x={x + 44} y={y + 82}>asks may</text>
+            {["key", "time", "tone"].map((name, i) => (
+              <g key={name}>
+                <text className="note tiny" x={x + 9} y={y + 100 + i * 17}>{name}</text>
+                <rect className={ask >> i & 1 ? "bit violet on" : "bit"} x={x + 50} y={y + 89 + i * 17} width={15} height={12} />
+                <rect className={may >> i & 1 ? "bit violet on" : "bit"} x={x + 78} y={y + 89 + i * 17} width={15} height={12} />
+              </g>
+            ))}
+          </>
+        );
+      }
       const raised = p?.sig("TrapReq") === 1;
       return (
         <>
@@ -400,22 +430,18 @@ function Face({ c, p, state, model, opened }: FaceProps) {
     }
     case "memory": {
       const access = p?.cycle.access ?? 0, stage = p ? usage(p) : null;
-      const data = stage && (stage.read || stage.write);
+      const data = stage && (stage.read || stage.write) && !stage.io;
       return (
         <>
           {body}
-          <text className="label" x={x + 14} y={y + 27}>{c.name}</text>
-          <text className="note" x={x + 14} y={y + 62}>address</text>
-          <text className="value large" x={x + 14} y={y + 98}>{data ? hex(p!.cycle.address) : "----"}</text>
-          <text className="note" x={x + 14} y={y + 134}>data</text>
-          <text className="value large" x={x + 14} y={y + 170}>{data ? hex(p!.cycle.data) : "----"}</text>
-          {data && <text className="note" x={x + 112} y={y + 169}>{signed(p!.cycle.data)}</text>}
-          <g className={access === 1 ? "lamp on" : "lamp"}><rect x={x + 14} y={y + 188} width={98} height={34} rx={3} /><text x={x + 63} y={y + 211}>read</text></g>
-          <g className={access === 2 ? "lamp on" : "lamp"}><rect x={x + 122} y={y + 188} width={98} height={34} rx={3} /><text x={x + 171} y={y + 211}>write</text></g>
-          <text className="note" x={x + 14} y={y + 252}>cache (timing only)</text>
-          <text className={p?.cycle.outcome ? "note strong" : "note"} x={x + 14} y={y + 280}>
-            {!p?.cycle.outcome ? "not used" : p.cycle.outcome === 1 ? "hit, 1 cycle" : `miss${p.cycle.wait ? `, ${p.cycle.repeat} to wait` : ""}`}
-          </text>
+          <text className="label small" x={x + 12} y={y + 22}>{c.name}</text>
+          <text className="note tiny" x={x + 12} y={y + 42}>address</text>
+          <text className="note tiny" x={x + 112} y={y + 42}>data</text>
+          <text className="value" x={x + 12} y={y + 68}>{data ? hex(p!.cycle.address) : "----"}</text>
+          <text className="value" x={x + 112} y={y + 68}>{data ? hex(p!.cycle.data) : "----"}</text>
+          <g className={data && access === 1 ? "lamp on" : "lamp"}><rect x={x + 12} y={y + 82} width={58} height={28} rx={3} /><text x={x + 41} y={y + 102}>read</text></g>
+          <g className={data && access === 2 ? "lamp on" : "lamp"}><rect x={x + 76} y={y + 82} width={58} height={28} rx={3} /><text x={x + 105} y={y + 102}>write</text></g>
+          {data && <text className="note strong" x={x + 146} y={y + 102}>{p!.cycle.outcome === 1 ? "hit" : p!.cycle.outcome === 2 ? "miss" : ""}<title>Answer of the cache model. A miss takes longer.</title></text>}
         </>
       );
     }
@@ -442,6 +468,19 @@ function Face({ c, p, state, model, opened }: FaceProps) {
         </>
       );
     case "word":
+      if (c.id === "devices") {
+        const there = p && deviceOf(p);
+        return (
+          <>
+            {body}
+            <text className="label small" x={x + 12} y={y + 22}>{c.name}</text>
+            <text className="pickname" x={x + w - 12} y={y + 22} textAnchor="end">{there?.chip}</text>
+            <text className="value" x={x + 12} y={y + 64}>{there ? hex(p!.cycle.data) : "----"}</text>
+            <text className="note tiny" x={x + 88} y={y + 46}>{there ? (p!.cycle.access === 2 ? "write" : "read") : ""}</text>
+            <text className="note tiny strong" x={x + 88} y={y + 64}>{there?.register}</text>
+          </>
+        );
+      }
       return <>{body}<text className="label small" x={x + 12} y={y + 24}>{c.name}</text><text className="note" x={x + 12} y={y + 48}>word level</text>
         <text className="value small" x={x + 12} y={y + 78}>{p && p.sig("AluS") === 7 ? hex(p.cycle.external) : "----"}</text></>;
     case "alu": {

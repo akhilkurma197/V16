@@ -91,9 +91,11 @@ interface Props {
   current: number | null;
   onChange: (source: string) => void;
   onBreakpoints: (lines: number[]) => void;
+  fixed?: boolean;                     // can be read but not changed
+  marks?: number[];                    // breakpoints at the start
 }
 
-export function Editor({ source, errors, current, onChange, onBreakpoints }: Props) {
+export function Editor({ source, errors, current, onChange, onBreakpoints, fixed = false, marks = [] }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView>(null);
   const callbacks = useRef({ onChange, onBreakpoints });
@@ -120,6 +122,7 @@ export function Editor({ source, errors, current, onChange, onBreakpoints }: Pro
           EditorView.theme({}, { dark: true }),
           lineNumbers(), history(), drawSelection(), highlightActiveLine(),
           language, syntaxHighlighting(colours),
+          EditorState.readOnly.of(fixed),
           EditorState.tabSize.of(8),
           EditorView.contentAttributes.of({ "aria-label": "Assembly source" }),
           keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
@@ -132,6 +135,7 @@ export function Editor({ source, errors, current, onChange, onBreakpoints }: Pro
       }),
     });
     editor.current = view;
+    view.dispatch({ effects: marks.filter((n) => n <= view.state.doc.lines).map((n) => toggleBreakpoint.of(view.state.doc.line(n).from)) });
     return () => view.destroy();
   }, []);
 

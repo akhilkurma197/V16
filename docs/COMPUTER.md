@@ -167,6 +167,18 @@ keeps a list of them with the instruction number at which each arrived. Because 
 * The hardware model receives the same list and has its own devices, so lockstep covers device
   registers, video memory and storage.
 
+**Back 5 s** goes further back than the 8,192 instructions that Step back can undo. While the
+computer runs, the server keeps a copy of the machine for each second of its time, up to 90. Going
+back takes the last copy before that moment and executes forward to it, delivering the same keys at
+the same instructions. The result is the same state, not a recording of the screen.
+
+**Stopping at a device.** The engine can stop after the first instruction that uses a chosen device.
+Nothing about the execution changes; only the run ends there.
+
+In real time the interface asks for as many cycles as have passed on the clock on the wall: 2.4
+million each second, up to 60 times a second. At any other speed the same programs run with the same
+results, only slower or faster.
+
 ## 7. Independence of the hardware model
 
 Each machine has its own set of devices. The engine chooses a device by comparing numbers; the

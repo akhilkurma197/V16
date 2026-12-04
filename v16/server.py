@@ -4,7 +4,8 @@
 """
 
 import threading
-from collections import OrderedDict
+import time
+from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Annotated
 
@@ -12,7 +13,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import isa
+from . import disk, isa
 from .assembler import Program, assemble
 from .engine import Machine, compare
 from .hardware import Hardware, circuit, circuit_names
@@ -23,6 +24,7 @@ PORT = 8016
 MEMORY_WINDOW = 128      # words
 LOG_LENGTH = 24
 LOCKSTEP_LIMIT = 100_000   # instructions, about seven seconds
+SECOND = 2_400_000         # clock cycles
 
 app = FastAPI(title="V16")
 
@@ -36,6 +38,50 @@ class Session:
         self.machine = Machine()
         self.hardware = Hardware()
         self.lock = threading.Lock()
+        self.saved: deque[Machine] = deque(maxlen=90)        # the machine once a second, to go back in time
+        self.computer = False                                # the monitor was started, not a single program
+        self.images = dict(disk.original_images())           # programs we can recognise in memory
+        self.sources = {"MONITOR": disk.monitor_source(), **disk.app_sources()}
+
+    def boot(self, new_disk: bool = False) -> None:
+        now = time.localtime()
+        self.saved.clear()
+        disk.boot(self.machine, now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec, new_disk)
+        self.computer = True
+
+    def run(self, cycles: int, resume: bool) -> str:
+        """Run, keeping a copy of the machine for every second of its time."""
+        now = self.machine.state()["cycles"]
+        while self.saved and self.saved[-1].state()["cycles"] > now:       # stepped back or started again
+            self.saved.pop()
+        if not self.saved or now - self.saved[-1].state()["cycles"] >= SECOND:
+            self.saved.append(self.machine.copy())
+        return self.machine.run_cycles(cycles, resume)
+
+    def rewind(self, seconds: float) -> None:
+        """Go back in time: take the last copy before that moment and run it up to there with the same keys."""
+        target = max(0, self.machine.state()["cycles"] - int(seconds * SECOND))
+        while len(self.saved) > 1 and self.saved[-1].state()["cycles"] > target:
+            self.saved.pop()
+        if not self.saved:
+            return
+        past = self.saved[-1].copy(history=True)
+        past.inputs = self.machine.inputs
+        past.set_breakpoints(set())
+        past.run_cycles(max(0, target - past.state()["cycles"]))
+        past.set_breakpoints(self.machine.breakpoints)
+        self.machine = past
+
+    def program(self) -> str:
+        """Name of the program the computer is executing, found by comparing memory with the files we know."""
+        if not self.computer:
+            return ""
+        d = self.machine.devices()
+        size = (d["code_end"] - d["code_base"]) // 2
+        if size <= 0:
+            return "MONITOR"
+        code = tuple(self.machine.read(d["code_base"], size))
+        return next((name for name, words in self.images.items() if words == code), "PROGRAM")
 
 
 _sessions: OrderedDict[str, Session] = OrderedDict()
@@ -78,6 +124,31 @@ class Past(BaseModel):
     back: int = Field(1, ge=1, le=LOG_LENGTH)
 
 
+class Frame(BaseModel):
+    """Let the computer run for a while, after some keys went down or up."""
+    cycles: int = Field(0, ge=0, le=24_000_000)
+    keys: list[tuple[bool, Annotated[int, Field(ge=1, le=255)]]] = Field([], max_length=64)      # (down, code)
+    resume: bool = True
+    watch: list[str] = Field([], max_length=len(isa.UNITS))
+    trace: bool = False
+
+
+class Boot(View):
+    new_disk: bool = False
+
+
+class Rewind(View):
+    seconds: float = Field(5, gt=0, le=90)
+
+
+class Install(Source):
+    name: str = Field(max_length=32)
+
+
+class Check(Source):
+    here: bool = False       # from the present state of this session's machine, not from the start of the source
+
+
 class Run(View):
     limit: int = Field(1, ge=1, le=2_000_000)
     resume: bool = True
@@ -108,6 +179,21 @@ def describe(program: Program) -> dict:
     }
 
 
+def look(session: Session) -> dict:
+    """What somebody in front of the computer sees, and the state of each device."""
+    machine = session.machine
+    d = machine.devices()
+    cycles = machine.state()["cycles"]
+    return {
+        "program": session.program(),
+        "picture": "".join(f"{w & 15:x}" for w in machine.read(0xF000, 1024)),
+        "text": "".join(f"{w:04x}" for w in machine.read(0xFC00, 512)),
+        "playing": max(0, d["tone_end"] - cycles) // 2400 if d["sounding"] else 0,
+        "devices": d,
+        "bus": machine.bus(clear=True),       # since the last reply
+    }
+
+
 def snapshot(session: Session, view: View, **extra) -> dict:
     machine = session.machine
     state = machine.state()
@@ -122,6 +208,7 @@ def snapshot(session: Session, view: View, **extra) -> dict:
         "cache": {"shape": machine.cache, "lines": machine.cache_lines()},
         "checks": machine.check_expectations() if state["status"] == "halted" else [],
         "hardware": steps[0] if steps else None,
+        "computer": look(session),
         **extra,
     }
 
@@ -132,10 +219,14 @@ def snapshot(session: Session, view: View, **extra) -> dict:
 def programs() -> list[dict]:
     out = []
     for path in sorted((ROOT / "programs").glob("*.asm")):
-        source = path.read_text(encoding="utf-8")
-        meta = assemble(source).meta
-        out.append({"name": path.stem, "title": meta["title"] or path.stem, "about": meta["about"], "source": source})
+        out.append(sample(path.stem, path.read_text(encoding="utf-8"), "processor"))
+    out += [sample(name, source, "devices") for name, source in disk.app_sources().items() if ";! needs: monitor" not in source]
     return out
+
+
+def sample(name: str, source: str, group: str) -> dict:
+    meta = assemble(source).meta
+    return {"name": name, "title": meta["title"] or name, "about": meta["about"], "source": source, "group": group}
 
 
 @app.get("/api/isa")
@@ -155,6 +246,8 @@ def load(body: Load, session: Current) -> dict:
         raise HTTPException(422, "The program has errors")
     with session.lock:
         session.machine.load(program)
+        session.computer = False
+        session.saved.clear()
         return snapshot(session, body)
 
 
@@ -198,7 +291,8 @@ def run(body: Run, session: Current) -> dict:
 @app.post("/api/reset")
 def reset(body: View, session: Current) -> dict:
     with session.lock:
-        session.machine.reset()
+        session.boot() if session.computer else session.machine.reset()
+        session.saved.clear()
         return snapshot(session, body)
 
 
@@ -216,6 +310,8 @@ def cache(body: CacheShape, session: Current) -> dict:
     with session.lock:
         try:
             session.machine.configure_cache(body.lines, body.ways, body.line_bytes)
+            if session.computer:
+                session.boot()
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         return snapshot(session, body)
@@ -240,14 +336,95 @@ def settle(body: Settle, session: Current) -> dict:
             raise HTTPException(422, "Those are not inputs of a hardware part") from None
 
 
-@app.post("/api/lockstep")
-def lockstep(body: Source) -> dict:
-    """Run a whole program in the engine and the hardware model, comparing after each instruction."""
-    program = assemble(body.source)
+# ---------------------------------------------------------------- the computer
+
+@app.post("/api/boot")
+def boot(body: Boot, session: Current) -> dict:
+    """Switch the computer on."""
+    with session.lock:
+        session.boot(body.new_disk)
+        return snapshot(session, body)
+
+
+@app.post("/api/frame")
+def frame(body: Frame, session: Current) -> dict:
+    """The fast path while the computer runs: keys in, time passes, screen out."""
+    if not set(body.watch) <= set(isa.UNITS):
+        raise HTTPException(422, "There is no such device")
+    with session.lock:
+        machine = session.machine
+        for down, code in body.keys:
+            machine.press(code) if down else machine.release(code)
+        machine.watch(*body.watch)
+        stop = session.run(body.cycles, body.resume) if body.cycles else ""
+        machine.watch()
+        return {"state": machine.state(), "stop": stop, **look(session)}
+
+
+@app.post("/api/rewind")
+def rewind(body: Rewind, session: Current) -> dict:
+    """Go back some seconds. Keys pressed since then are pressed again, until a new one is."""
+    with session.lock:
+        session.rewind(body.seconds)
+        return snapshot(session, body)
+
+
+@app.get("/api/computer")
+def computer(session: Current) -> list[dict]:
+    """The programs on the disk and the monitor, each assembled for the address it runs at."""
+    with session.lock:
+        sources = dict(session.sources)
+    out = []
+    for name, source in sources.items():
+        program = assemble(source) if name == "MONITOR" else disk.assemble_app(source)
+        out.append({"name": name, "source": source, "assembly": describe(program)})
+    return out
+
+
+@app.get("/api/disk")
+def directory(session: Current) -> list[dict]:
+    with session.lock:
+        there = disk.files(session.machine.read_disk())
+    return [{"slot": slot, "name": f.name, "kind": "program" if f.kind == disk.PROGRAM else "text", "words": len(f.words), "code": f.code}
+            for slot, f in there.items()]
+
+
+@app.post("/api/install")
+def install(body: Install, session: Current) -> dict:
+    """Assemble a program for address 0x4000 and write it to the disk as a file."""
+    program = disk.assemble_app(body.source)
     if not program.ok:
-        raise HTTPException(422, "The program has errors")
-    machine = Machine(history=False)
-    machine.load(program)
+        raise HTTPException(422, f"Line {program.errors[0].line}: {program.errors[0].message}")
+    words, code = disk.image(program)
+    with session.lock:
+        if not any(session.machine.read_disk(0, 8)):
+            session.machine.write_disk(list(disk.original()))
+        contents = session.machine.read_disk()
+        try:
+            file = disk.File(disk.clean_name(body.name), disk.PROGRAM, tuple(words), code)
+            if file.name in ("MONITOR", *disk.COMMANDS):
+                raise ValueError(f"{file.name} is the name of a command")
+            slot = disk.put(contents, file)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        session.machine.write_disk(contents)
+        session.images[file.name] = file.words[:code]
+        session.sources[file.name] = body.source
+    return {"name": file.name, "slot": slot, "words": len(words), "code": code}
+
+
+@app.post("/api/lockstep")
+def lockstep(body: Check, session: Current) -> dict:
+    """Run a program in the engine and the hardware model, comparing after each instruction."""
+    if body.here:
+        with session.lock:
+            machine = session.machine.copy()
+    else:
+        program = assemble(body.source)
+        if not program.ok:
+            raise HTTPException(422, "The program has errors")
+        machine = Machine(history=False)
+        machine.load(program)
     agreed, difference = Hardware().lockstep(machine, LOCKSTEP_LIMIT)
     return {"agreed": agreed, "difference": difference, "finished": machine.state()["status"] != "ready"}
 
