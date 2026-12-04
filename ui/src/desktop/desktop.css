@@ -96,13 +96,14 @@
 .app-screen canvas { display: block; touch-action: none; }
 
 /* taskbar */
-.taskbar { position: absolute; z-index: 6000; inset: auto 0 0; height: 48px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 12px; padding: 0 10px; border-top: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(26px) saturate(1.4); }
+.taskbar { position: absolute; z-index: 6000; inset: auto 0 0; height: 48px; display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, auto) minmax(max-content, 1fr); align-items: center; gap: 12px; padding: 0 10px; border-top: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(26px) saturate(1.4); }
 .bar-left, .bar-right, .bar-apps { display: flex; align-items: center; gap: 3px; min-width: 0; }
 .bar-right { justify-content: flex-end; }
 .desktop .bar-apps button { position: relative; display: flex; align-items: center; gap: 8px; height: 40px; min-width: 40px; max-width: 160px; justify-content: center; padding: 0 8px; background: none; }
 .desktop .bar-apps button:hover { background: var(--hover); }
 .desktop .bar-apps button.top { background: var(--press); }
-.bar-apps button span { overflow: hidden; text-overflow: ellipsis; }
+.desktop .bar-apps button.open { flex: 0 1 auto; } .desktop .bar-apps button:not(.open) { flex: none; } .bar-apps .open > :first-child { flex: none; }
+.bar-apps button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bar-apps button.open::after { content: ""; position: absolute; left: 50%; bottom: 1px; width: 6px; height: 3px; translate: -50%; border-radius: 2px; background: var(--dim); transition: width .15s; }
 .bar-apps button.runs::after { width: 18px; background: var(--accent); }
 .desktop .start-button { color: var(--accent); }
@@ -110,7 +111,7 @@
 .desktop .to-lab { min-height: 32px; background: none; border: 1px solid var(--strong-line); }
 .taskbar time { display: grid; min-width: 118px; text-align: right; font-variant-numeric: tabular-nums; line-height: 1.25; }
 .taskbar time small { color: var(--dim); font-size: 12px; white-space: nowrap; }
-@media (max-width: 1000px) { .bar-apps button span, .bar-left { display: none; } .taskbar { grid-template-columns: minmax(0, 1fr) auto; } }
+@media (max-width: 1000px) { .bar-apps button span, .bar-left { display: none; } .taskbar { grid-template-columns: minmax(0, 1fr) max-content; } }
 
 /* start menu */
 .start { position: absolute; z-index: 5900; left: 50%; bottom: 58px; translate: -50%; width: min(640px, calc(100% - 20px)); max-height: calc(100% - 78px); display: flex; flex-direction: column; border: 1px solid var(--strong-line); border-radius: 12px; background: var(--glass); backdrop-filter: blur(34px) saturate(1.5); box-shadow: var(--shadow); animation: start .15s ease-out; }
@@ -176,7 +177,7 @@
 .swatches { display: flex; gap: 8px; margin-left: 14px; } .desktop .swatches button { width: 26px; min-height: 26px; padding: 0; border-radius: 50%; } .desktop .swatches button[aria-pressed=true] { outline: 2px solid var(--ink); outline-offset: 2px; }
 .papers { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; } .desktop .papers button { display: grid; gap: 5px; padding: 5px; } .papers span { position: relative; display: block; height: 66px; border-radius: 3px; overflow: hidden; } .desktop .papers button[aria-pressed=true] { outline: 2px solid var(--accent); }
 .settings p { margin-bottom: 8px; }
-.snapshots { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 14px; margin-top: 14px; } .snapshots li { display: grid; gap: 5px; align-content: start; } .snapshots canvas, .no-picture { width: 100%; aspect-ratio: 4 / 3; border-radius: 5px; background: #08090b; } .no-picture { display: grid; place-items: center; color: #98a0ae; } .snapshots small { color: var(--dim); } .page form + .quiet { margin-top: 10px; }
+.snapshots { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 14px; margin-top: 14px; } .snapshots li { display: grid; gap: 5px; align-content: start; } .snapshots canvas { width: 100%; aspect-ratio: 4 / 3; border-radius: 5px; background: #08090b; } .snapshots small { color: var(--dim); } .page form + .quiet { margin-top: 10px; }
 .library { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 250px; } .library > ul { overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); align-content: start; gap: 4px; padding: 14px; scrollbar-width: thin; }
 .desktop .library li button { display: flex; flex-direction: column; align-items: center; gap: 5px; width: 100%; padding: 14px 4px 10px; background: none; } .desktop .library li button:hover { background: var(--hover); } .desktop .library li button[aria-pressed=true] { background: var(--press); } .library small { color: var(--dim); } .library li b { font-weight: 600; }
 .library aside { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; padding: 18px; overflow: auto; border-left: 1px solid var(--line); } .library aside h3 { margin: 4px 0 0; font-size: 18px; } .library aside em { padding: 1px 8px; border-radius: 9px; background: #e0a84c; color: #1d1505; font-style: normal; font-size: 12px; } .library aside .facts { grid-template-columns: 1fr; width: 100%; margin: 0 0 4px; } .library aside button { width: 100%; }

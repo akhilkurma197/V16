@@ -19,7 +19,7 @@ void row(int i) {
     int y;
     y = TOP + i * 14;
     fill(0, y, 256, 13, i == chosen ? BLUE : i & 1 ? BLACK : NAVY);
-    text(4, y + 3, where[i] ? hexadecimal(where[i]) : "INT", GREY + CLEAR);
+    text(4, y + 3, where[i] ? hexadecimal(where[i]) : "INT", SILVER + CLEAR);
     text(36, y + 3, names[i], WHITE + CLEAR);
     if (result[i]) text(104, y + 3, result[i] == 1 ? "works" : "FAILS", (result[i] == 1 ? LIME : RED) + CLEAR);
     if (result[i]) { text(150, y + 3, signed_number(detail[i]), SILVER + CLEAR); }
@@ -140,7 +140,7 @@ void test(int i) {
          : i == 6 ? sound() : i == 7 ? disk() : i == 8 ? files() : person(i);
     result[i] = good ? 1 : 2;
     row(i);
-    text(192, TOP + i * 14 + 3, units[i], GREY + CLEAR);
+    text(192, TOP + i * 14 + 3, units[i], SILVER + CLEAR);
     status("Enter tests this one, A tests all");
 }
 void main() {

@@ -396,12 +396,16 @@ def look(session: Session, whole: bool = True, video: str | None = None) -> dict
         "video": video,
         "system": {**system.processes(machine), "post": d["post"], "files": session.version} if session.computer == "system" else None,
         "program": session.program(),
-        "picture": "".join(f"{w & 15:x}" for w in machine.read(0xF000, 1024)),
-        "text": "".join(f"{w:04x}" for w in machine.read(0xFC00, 512)),
+        **panel(machine, d),
         "playing": max(0, d["tone_end"] - cycles) // 2400 if d["sounding"] else 0,
-        "devices": d,
         "bus": bus,
     }
+
+
+def panel(machine: Machine, devices: dict) -> dict:
+    """The small picture and the text of the first display, which lie in memory."""
+    return {"picture": "".join(f"{w & 15:x}" for w in machine.read(0xF000, 1024)),
+            "text": "".join(f"{w:04x}" for w in machine.read(0xFC00, 512)), "devices": devices}
 
 
 def picture(machine: Machine, surface: int, row: int) -> str:
@@ -872,7 +876,8 @@ def take_snapshot(body: Name, session: Current) -> dict:
         session.snapshots[number] = {
             "number": number, "name": body.name, "time": time.strftime("%H:%M:%S"), "instructions": state["instructions"], "pc": state["pc"],
             "program": session.program(), "kind": session.computer, "machine": session.machine.copy(),
-            "video": picture(session.machine, d["surface"], d["show_row"]) if d["mode"] == 3 else None}
+            "video": picture(session.machine, d["surface"], d["show_row"]) if d["mode"] == 3 else None,
+            "frame": None if d["mode"] == 3 else {**panel(session.machine, d), "state": state}}
         return {"number": number}
 
 

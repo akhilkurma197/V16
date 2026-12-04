@@ -39,11 +39,11 @@ interface Props {
   machine: MachineControls; visible: boolean;
   source: (pc: number) => string;                 // the line of assembly at an address
   title: string;                                  // of a program from CPU Lab
-  examine: () => void; stopAt: (unit: Unit) => void; installed: (path: string) => void;
+  examine: () => void; stopAt: (unit: Unit) => void; catchStart: () => void; installed: (path: string) => void;
   full: boolean; setFull: (on: boolean) => Promise<boolean>;
 }
 
-export function Desktop({ machine, visible, source, title, examine, stopAt, installed, full, setFull }: Props) {
+export function Desktop({ machine, visible, source, title, examine, stopAt, catchStart, installed, full, setFull }: Props) {
   const seen = useSeen(), [look, change] = useLook();
   const { running, loaded, speed } = machine;
   const [off, setOff] = useState(false);
@@ -190,12 +190,10 @@ export function Desktop({ machine, visible, source, title, examine, stopAt, inst
   const openInLab = useCallback(async (path: string) => {
     const file = files.find((f) => f.path === path);
     if (!file) return;
-    const there = () => { const s = frames.get()?.system; return s?.list.some((p) => p.file === file.number && p.number === s.current); };
+    catchStart();
+    await new Promise((r) => setTimeout(r, 120));              // the breakpoint gets to the simulator first
     open(file, true);
-    for (let i = 0; i < 120 && !there(); i++) await new Promise((r) => setTimeout(r, 25));
-    await new Promise((r) => setTimeout(r, 120));
-    examine();
-  }, [examine, files, open]);
+  }, [catchStart, files, open]);
 
   // A program that was just written has no number until the directory has been read again.
   const [wanted, setWanted] = useState<{ path: string; lab: boolean } | null>(null);

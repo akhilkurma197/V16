@@ -1,8 +1,8 @@
 // The smaller tools of the laptop around the V16: settings, snapshots, the game library, help.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, hex, type OsFile, type SavedState } from "../api";
+import { api, hex, type Frame, type OsFile, type SavedState } from "../api";
 import { Keyboard } from "../computer/Keyboard";
-import { paintVideo } from "../computer/display";
+import { paint, paintVideo } from "../computer/display";
 import type { MachineControls } from "../useMachine";
 import { Glyph, Icon, iconOf } from "./icons";
 import { ACCENTS, type Look } from "./state";
@@ -38,9 +38,12 @@ export function Settings({ look, change, originalDisk }: { look: Look; change: (
 
 // ---------------------------------------------------------------- snapshots
 
-function Picture({ video }: { video: string }) {
+function Picture({ of }: { of: SavedState }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => paintVideo(canvas.current!.getContext("2d")!, video, 1), [video]);
+  useEffect(() => {
+    const g = canvas.current!.getContext("2d")!;
+    if (of.video) paintVideo(g, of.video, 1); else if (of.frame) paint(g, of.frame as Frame, 1);
+  }, [of]);
   return <canvas ref={canvas} width={256} height={192} />;
 }
 
@@ -68,7 +71,7 @@ export function Snapshots({ machine, nameOf, say }: { machine: MachineControls; 
       <ul className="snapshots">
         {list.map((s) => (
           <li key={s.number}>
-            {s.video ? <Picture video={s.video} /> : <span className="no-picture">{s.program || "Program"}</span>}
+            <Picture of={s} />
             <b>{s.name}</b><small>{s.time}, {nameOf(s.program)}, {s.instructions.toLocaleString()} instructions, PC {hex(s.pc)}</small>
             <span className="row"><button onClick={() => void restore(s)}>Restore</button><button onClick={() => void api.os.forget(s.number).then(refresh, failed)}>Delete</button></span>
           </li>

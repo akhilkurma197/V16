@@ -100,7 +100,7 @@ export function Studio({ files, run, installed, on }: Props) {
         <input value={draft.name} maxLength={8} aria-label="Name on the disk" spellCheck={false} onChange={(e) => setDraft({ ...draft, name: e.target.value.toUpperCase().replace(/[^A-Z0-9_-]/g, "") })} />
         <span className="grow">{vc ? "VC" : "Assembly"}{fine ? `, ${built!.words.toLocaleString()} words` : ""}</span>
         <button disabled={!fine || !on || busy || !draft.name} onClick={() => void put("")}>Save to V16 disk</button>
-        <button disabled={!fine || !on || busy || !draft.name} onClick={() => void put("lab")} title="Starts it and stops the clock in CPU Lab, where you can step and set breakpoints">Debug</button>
+        <button disabled={!fine || !on || busy || !draft.name} onClick={() => void put("lab")} title="Starts it and stops at its first instruction in CPU Lab, where you can step and set breakpoints">Debug</button>
         <button className="strong" disabled={!fine || !on || busy || !draft.name} onClick={() => void put("run")}>Run</button>
       </div>
       <div className="studio-edit"><Editor key={`${opened}${vc}`} vc={vc} source={draft.source} errors={errors} current={null} onChange={(source) => setDraft((d) => ({ ...d, source }))} onBreakpoints={() => {}} /></div>

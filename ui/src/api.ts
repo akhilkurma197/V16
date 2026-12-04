@@ -58,7 +58,7 @@ export interface OsFile {
   info?: { about: string; icon: string; keys: string; kind: string; status: string };
 }
 export interface OsFiles { version: number; free: number; files: OsFile[] }
-export interface SavedState { number: number; name: string; time: string; instructions: number; pc: number; program: string; video: string | null }
+export interface SavedState { number: number; name: string; time: string; instructions: number; pc: number; program: string; video: string | null; frame: object | null }
 export interface Build { errors: AsmError[]; words: number; code: number; memory: number; title: string; assembly: string }
 export type MouseEvents = [event: "move" | "press" | "release" | "wheel up" | "wheel down" | "leave", x: number, y: number, button: number];
 /** What goes to the computer with the next stretch of time. */

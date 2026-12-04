@@ -1,6 +1,6 @@
-/* In B612 Mono the two bars of = merge below 14px, which turns every equation into a subtraction. */
-@font-face { font-family: "Equals"; src: local("Consolas"), local("Menlo"), local("DejaVu Sans Mono"); unicode-range: U+3D; }
-@font-face { font-family: "Equals"; font-weight: 700; src: local("Consolas Bold"), local("Menlo Bold"), local("DejaVu Sans Mono Bold"); unicode-range: U+3D; }
+/* In B612 Mono the two bars of = merge below 14px, which turns every equation into a subtraction, and ( ) look like [ ]. */
+@font-face { font-family: "Equals"; src: local("Consolas"), local("Menlo"), local("DejaVu Sans Mono"); unicode-range: U+28-29, U+3D; }
+@font-face { font-family: "Equals"; font-weight: 700; src: local("Consolas Bold"), local("Menlo Bold"), local("DejaVu Sans Mono Bold"); unicode-range: U+28-29, U+3D; }
 
 /* docs/DESIGN.md explains the palette. Bright colours on the board always mean a signal. */
 :root {

@@ -22,6 +22,9 @@ const SPEEDS: [Speed, string, string][] = [
 ];
 const STORAGE = "v16-source";
 
+const FIRST = 0x4000;
+const short = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
 export function App() {
   const [samples, setSamples] = useState<Sample[]>([]);
   const [source, setSource] = useState(() => localStorage.getItem(STORAGE) ?? "");
@@ -48,12 +51,15 @@ export function App() {
   const [inMemory, setInMemory] = useState({ kind: "", program: "" });
   const rom = inMemory.kind === "system" ? "KERNEL" : "MONITOR", { program } = inMemory;
   const files = useMemo(() => (inMemory.kind === "system" ? Object.values(osFiles).filter((f) => f !== null) : monitorFiles), [inMemory.kind, osFiles, monitorFiles]);
+  // Debug starts a program and stops at its first instruction, which is always here.
+  const [catching, setCatching] = useState(false);
   const breakpoints = useMemo(() => {
     const at = (result: Assembly | undefined, lines: number[]) =>
       lines.flatMap((line) => result?.rows.find((r) => r.line === line && r.kind === "code")?.address ?? []);
     const all = onComputer ? files.filter((f) => f.name === rom || f.name === program).flatMap((f) => at(f.assembly, fileMarks[f.name] ?? [])) : at(assembly?.result, breakLines);
+    if (catching) all.push(FIRST);
     return all.sort((a, b) => a - b);
-  }, [assembly, breakLines, onComputer, files, fileMarks, rom, program]);
+  }, [assembly, breakLines, onComputer, files, fileMarks, rom, program, catching]);
 
   const machine = useMachine(onComputer ? COMPUTER : source, breakpoints);
   const { snap, running, speed, moment } = machine;
@@ -174,6 +180,13 @@ export function App() {
   };
   useEffect(() => { if (machine.loaded === COMPUTER) { resume.current = false; setPinned(null); setOnComputer(true); } }, [machine.loaded]);
   const examine = () => { resume.current = running; machine.pause(); setPinned(null); setSpace("lab"); };
+  const catchStart = useCallback(() => setCatching(true), []);
+  useEffect(() => {
+    if (!catching) return;
+    if (!running && snap?.state.pc === FIRST) { resume.current = true; setCatching(false); setPinned(null); setSpace("lab"); return; }
+    const timer = setTimeout(() => setCatching(false), 5000);          // it did not start
+    return () => clearTimeout(timer);
+  }, [catching, running, snap?.state.pc === FIRST]);
   const stopAt = (unit: Unit) => { resume.current = true; setPinned(null); machine.catchDevice(unit); };
   useEffect(() => { if (machine.caught) setSpace("lab"); }, [machine.caught]);
 
@@ -254,7 +267,7 @@ export function App() {
         </p>
       </header>
 
-      <Desktop machine={machine} visible={space === "computer"} source={sourceAt} examine={examine} stopAt={stopAt} installed={installed} full={full} setFull={fullScreen}
+      <Desktop machine={machine} visible={space === "computer"} source={sourceAt} examine={examine} stopAt={stopAt} catchStart={catchStart} installed={installed} full={full} setFull={fullScreen}
                title={samples.find((s) => s.source === machine.loaded)?.title ?? "Your program"} />
 
       <main className={drawer ? "with-drawer" : ""} hidden={space !== "lab"}>
@@ -274,8 +287,8 @@ export function App() {
               <option value="" disabled>Your program</option>
               {machine.loaded === COMPUTER && (
                 <optgroup label="In the V16 computer">
-                  <option value=":">Executing: {shownFile?.name ?? rom}</option>
-                  {files.map((f) => <option key={f.name} value={`:${f.name}`}>{f.name}</option>)}
+                  <option value=":">Executing: {short(shownFile?.name ?? rom)}</option>
+                  {files.map((f) => <option key={f.name} value={`:${f.name}`}>{short(f.name)}</option>)}
                 </optgroup>
               )}
               <optgroup label="The processor">

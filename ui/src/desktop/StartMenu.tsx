@@ -27,8 +27,10 @@ export function StartMenu({ files, tools, pinned, recent, power, open, tool, pin
   }, []);
 
   const words = search.trim().toLowerCase();
+  // Titles that begin with the words come first, and the programs of the first V16 computer last.
+  const rank = (f: OsFile) => (f.path.startsWith("/PROGRAMS/CLASSIC/") ? 4 : 0) + (f.title?.toLowerCase().startsWith(words) ? 0 : f.title?.toLowerCase().includes(words) ? 1 : 2);
   const found = words ? [
-    ...programs.filter((f) => `${f.title} ${f.name} ${f.info?.about}`.toLowerCase().includes(words)).map((f) => ({ key: f.path, icon: iconOf(f), title: f.title ?? f.name, about: f.info?.about || f.path, act: () => go(f) })),
+    ...[...programs].sort((a, b) => rank(a) - rank(b)).filter((f) => `${f.title} ${f.name} ${f.info?.about}`.toLowerCase().includes(words)).map((f) => ({ key: f.path, icon: iconOf(f), title: f.title ?? f.name, about: f.info?.about || f.path, act: () => go(f) })),
     ...tools.filter((t) => `${t.title} ${t.about}`.toLowerCase().includes(words)).map((t) => ({ key: t.id, icon: t.icon, title: t.title, about: t.about, act: () => { close(); tool(t.id); } })),
     ...files.filter((f) => f.kind > 2 && f.path.toLowerCase().includes(words)).map((f) => ({ key: f.path, icon: iconOf(f), title: f.name, about: f.path, act: () => go(f) })),
   ].slice(0, 9) : [];
