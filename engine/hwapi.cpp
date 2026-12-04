@@ -71,29 +71,40 @@ API const char* v16_hw_describe(Bench* b) {
 API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count) {
     count = std::min(count, cpu->history_size());
     std::vector<u8> memory = cpu->memory();
-    struct Redo { u16 address, value; };
+    std::vector<u16> storage = cpu->storage();
+    struct Redo { u16 address, value; bool storage; };
     std::vector<std::vector<Redo>> redo(count);
     for (int age = 0; age < count; age++) {
         const Record& r = cpu->record(age);
         for (int i = r.undo_count - 1; i >= 0; i--) {
             const u16 a = r.undo[i].address, high = u16(a + 1);
-            redo[age].insert(redo[age].begin(), {a, u16(memory[a] | memory[high] << 8)});
+            if (r.undo[i].storage) {
+                redo[age].insert(redo[age].begin(), {a, storage[a], true});
+                storage[a] = r.undo[i].old;
+                continue;
+            }
+            redo[age].insert(redo[age].begin(), {a, u16(memory[a] | memory[high] << 8), false});
             memory[a] = u8(r.undo[i].old);
             memory[high] = r.undo[i].old >> 8;
         }
     }
     b->reply = "[";
-    if (count) b->hw.load(cpu->record(count - 1).before, memory, cpu->executable());
+    if (count) b->hw.load(cpu->record(count - 1).before, memory, cpu->executable(), storage);
     for (int age = count - 1; age >= 0; age--) {
         std::vector<Cycle> cycles;
         const u16 pc = b->hw.regs[X_PC];
         b->hw.step(&cycles);
-        for (const Redo& w : redo[age]) { memory[w.address] = u8(w.value); memory[u16(w.address + 1)] = w.value >> 8; }
+        for (const Redo& w : redo[age]) {
+            if (w.storage) { storage[w.address] = w.value; continue; }
+            memory[w.address] = u8(w.value); memory[u16(w.address + 1)] = w.value >> 8;
+        }
+        if (age) cpu->deliver(b->hw.devices, b->hw.instructions, b->hw.cycles);     // the next state already has them
+        if (age && b->hw.status == READY) b->hw.devices.tick(b->hw.cycles);
         const State& after = age ? cpu->record(age - 1).before : cpu->state();
         std::string text;
         for (const Cycle& c : cycles) text += (text.empty() ? "" : ",") + write(c);
         b->reply += std::string(age == count - 1 ? "" : ",") + "{\"pc\":" + std::to_string(pc) + ",\"difference\":" +
-                    quote(b->hw.compare(after, memory)) + ",\"cycles\":[" + text + "]}";
+                    quote(b->hw.compare(after, memory, storage)) + ",\"cycles\":[" + text + "]}";
     }
     b->reply += "]";
     return b->reply.c_str();
@@ -103,11 +114,12 @@ API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count) {
 // comparing everything after every instruction. Returns how many instructions agreed.
 API u64 v16_hw_lockstep(Bench* b, Cpu* cpu, u64 limit) {
     b->difference.clear();
-    b->hw.load(cpu->state(), cpu->memory(), cpu->executable());
+    b->hw.load(cpu->state(), cpu->memory(), cpu->executable(), cpu->storage());
     for (u64 i = 0; i < limit; i++) {
+        if (cpu->state().status == READY) cpu->deliver(b->hw.devices, b->hw.instructions, b->hw.cycles);
         if (!cpu->step()) return i;
         b->hw.step();
-        b->difference = b->hw.compare(cpu->state(), cpu->memory());
+        b->difference = b->hw.compare(cpu->state(), cpu->memory(), cpu->storage());
         if (!b->difference.empty()) return i;
     }
     return limit;

@@ -73,6 +73,10 @@ DATA_BASE = 0x2000
 STACK_TOP = 0xF000
 MEMORY_SIZE = 0x10000
 
+DISK_WORDS = 0x10000
+APP_BASE = 0x4000         # where the monitor loads a program
+APP_WORDS = 4096
+
 FLAG_Z, FLAG_C, FLAG_N, FLAG_V = 1, 2, 4, 8
 
 VECTOR_NAMES = {
@@ -81,6 +85,7 @@ VECTOR_NAMES = {
     10: "Invalid memory access",
     11: "Stack overflow",
     12: "Stack underflow",
+    13: "Device interrupt",
 }
 DOUBLE_FAULT = 16
 

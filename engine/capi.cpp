@@ -42,6 +42,7 @@ API void v16_enable_history(Cpu* cpu, int on) { cpu->enable_history(on != 0); }
 API void v16_set_breakpoint(Cpu* cpu, u16 address, int on) { cpu->set_breakpoint(address, on != 0); }
 API int v16_step(Cpu* cpu) { return cpu->step(); }
 API int v16_run(Cpu* cpu, u64 limit, int resume) { return cpu->run(limit, resume != 0); }
+API int v16_run_cycles(Cpu* cpu, u64 cycles, int resume) { return cpu->run_cycles(cycles, resume != 0); }
 API int v16_step_back(Cpu* cpu) { return cpu->step_back(); }
 
 API void v16_state(const Cpu* cpu, StateInfo* out) {
@@ -72,6 +73,19 @@ API int v16_recent(const Cpu* cpu, int age, Trace* out) {
 API void v16_cache_lines(const Cpu* cpu, CacheLine* out) {
     std::copy(cpu->state().cache.line, cpu->state().cache.line + MAX_LINES, out);
 }
+
+// ------------------------------------------------------------ devices
+
+API void v16_input(Cpu* cpu, int kind, u32 value) { cpu->input(InputKind(kind), value); }
+API int v16_input_count(const Cpu* cpu) { return int(cpu->inputs().size()); }
+API void v16_get_inputs(const Cpu* cpu, Input* out) { std::copy(cpu->inputs().begin(), cpu->inputs().end(), out); }
+API void v16_set_inputs(Cpu* cpu, const Input* in, int count) { cpu->set_inputs({in, in + count}); }
+API void v16_devices(const Cpu* cpu, Devices* out) { *out = cpu->state().devices; }
+API void v16_storage(Cpu* cpu, int at, int count, u16* words, int write) {
+    if (write) std::copy(words, words + count, cpu->storage().begin() + at);
+    else std::copy_n(cpu->storage().begin() + at, count, words);
+}
+API int v16_is_code(const Cpu* cpu, u16 address) { return cpu->executable()[address] || cpu->state().devices.is_code(address); }
 
 // Direct access for tests
 API u16 v16_alu(u8 op, u16 a, u16 b, u16* flags) {

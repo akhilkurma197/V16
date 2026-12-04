@@ -4,6 +4,7 @@
 #include <memory>
 #include <vector>
 #include "cache.hpp"
+#include "devices.hpp"
 #include "isa.hpp"
 #include "pipeline.hpp"
 
@@ -37,7 +38,7 @@ struct Event {
 constexpr int MAX_EVENTS = 24;
 
 struct Trace {
-    u16 pc = 0, word = 0, ext = 0, words = 1;
+    u16 pc = 0, word = 0, ext = 0, words = 1;      // words is 0 for a device interrupt
     u16 count = 0, cycles = 0;
     u16 pad[2] = {};
     u64 stage[5] = {};            // pipeline (with forwarding) stage entry cycles
@@ -46,7 +47,7 @@ struct Trace {
 
 enum Status : u16 { READY, HALTED, FAULT };
 
-// The complete processor state except main memory. Copying it is a snapshot.
+// The complete state except main memory and storage. Copying it is a snapshot.
 struct State {
     u16 r[8] = {};
     u16 pc = TEXT_BASE, sp = STACK_TOP, flags = 0, ir = 0, ext = 0;
@@ -55,10 +56,12 @@ struct State {
     u64 instructions = 0, cycles = 0, mem_reads = 0, mem_writes = 0;
     Cache cache;
     Pipeline forwarded, stalled;
+    Devices devices;
 };
 
 struct MemoryUndo {
     u16 address, old;
+    bool storage;            // a word of the disk, not of memory
 };
 
 // One executed instruction: enough to show it again, and to undo it.
@@ -86,7 +89,16 @@ public:
 
     bool step();                                         // false if already stopped
     StopReason run(u64 limit, bool resume);              // resume: ignore a breakpoint on the first instruction
+    StopReason run_cycles(u64 cycles, bool resume);      // at least this many clock cycles
     bool step_back();
+
+    // ---- the world outside: these arrive before the next instruction and are remembered
+    void input(InputKind kind, u32 value);
+    void set_inputs(const std::vector<Input>& inputs) { inputs_ = inputs; }
+    const std::vector<Input>& inputs() const { return inputs_; }
+    void deliver(Devices& to, u64 instructions, u64 now) const;
+    std::vector<u16>& storage() { return storage_; }     // survives clear()
+    const std::vector<u16>& storage() const { return storage_; }
 
     const State& state() const { return s_; }
     const Trace* recent(int age) const;                  // 0 = latest
@@ -101,6 +113,8 @@ private:
     struct Trap { u16 vector, address, resume; };
 
     void execute();
+    void interrupt();
+    void save(u16 address, u16 old, bool storage);
     void enter_trap(u16 vector, u16 address, u16 resume);
     void event(Phase phase, EventKind kind, u16 a = 0, u16 b = 0, u16 c = 0, u16 d = 0);
     u16 fetch(u16 address, u16 index);
@@ -118,12 +132,15 @@ private:
 
     State s_;
     std::vector<u8> memory_;
+    std::vector<u16> storage_;
+    std::vector<Input> inputs_;
     std::bitset<0x10000> executable_, breakpoints_;
 
     // Scratch values for the instruction being executed
     Trace trace_;
     Retired retired_;
     u16 next_ = 0;          // address of the following instruction
+    u64 now_ = 0;           // cycle in which it began: the time every device sees
     MemoryUndo undo_[4];
     int undo_count_ = 0;
 

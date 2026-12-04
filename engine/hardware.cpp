@@ -10,10 +10,12 @@ const char* const REG_NAMES[REGS] = {"R0", "R1", "R2", "R3", "R4", "R5", "R6", "
 // Output port numbers, in the order the circuits declare them
 namespace control { enum { S, HasExt, ASrc, BSrc, AluS, Sub, WBSrc, FetchSrc, AddrSrc, DataSrc, MemRead, MemWrite, SPDown, FlagSrc }; }
 namespace trap { enum { VEC, TrapReq, FetchBad }; }
+namespace interrupt { enum { Take, VEC, TrapReq, FetchBad }; }
+namespace address_decoder { enum { CS, RAM, IO, Reg }; }
 namespace seq { enum { IRWrite, PendSet, EXTWrite, NPCWrite, AOWrite, FlagWrite, MDRWrite, RegWrite, SPWrite, PCWrite,
                        PCSrc, Taken, EnterTrap, StopCPU, NS }; }
 
-Hardware::Hardware() : memory(0x10000) {
+Hardware::Hardware() : memory(0x10000), storage(DISK_WORDS) {
     auto make = [](Circuit c) { return std::make_shared<const Circuit>(std::move(c)); };
     const auto read_mux = make(make_register_read());
     parts_ = {
@@ -36,6 +38,8 @@ Hardware::Hardware() : memory(0x10000) {
         {"write", "Register write decoder", make(make_register_write())},
         {"muxFetch", "Fetch address multiplexer", make(make_selector("mux_fetch", "Fetch address multiplexer", {"PC", "NPC"}))},
         {"muxFlag", "Flag source multiplexer", make(make_selector("mux_flag", "Flag source multiplexer", {"ALU", "Memory"}))},
+        {"address", "Address decoder", make(make_address_decoder())},
+        {"interrupt", "Interrupt unit", make(make_interrupt())},
     };
     int total = 0;
     for (const Instance& p : parts_) {
@@ -47,8 +51,12 @@ Hardware::Hardware() : memory(0x10000) {
     stuck_.resize(PARTS);
 }
 
-void Hardware::load(const State& s, const std::vector<u8>& mem, const std::bitset<0x10000>& executable) {
+void Hardware::load(const State& s, const std::vector<u8>& mem, const std::bitset<0x10000>& executable,
+                    const std::vector<u16>& disk) {
     memory = mem;
+    storage = disk;
+    storage_written_ = false;
+    devices = s.devices;
     executable_ = executable;
     cache = s.cache;
     regs = {};
@@ -157,13 +165,15 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     const u64 result = run(P_ALU, {a, b, ctl(control::Sub), ctl(control::AluS), ext.value, ext.flags});
 
     const u16 fetch = u16(run(P_MUX_FETCH, {r[X_PC], r[X_NPC], ctl(control::FetchSrc)}));
-    const bool fetch_odd = fetch & 1, not_executable = !executable_[fetch];
+    const bool fetch_odd = fetch & 1, not_executable = !is_code(fetch);
     const u16 pushed = r[X_SP] - 2;
     run(P_TRAP, {lines, state, b, u64(ir & 15), r[X_PENDING], fetch_odd, not_executable, result & 1,
-                 u64(executable_[u16(result)]), pushed < STACK_LIMIT || r[X_SP] > STACK_TOP,
+                 u64(is_code(u16(result))), pushed < STACK_LIMIT || r[X_SP] > STACK_TOP,
                  r[X_SP] >= STACK_TOP, r[X_SP] >= STACK_TOP - 2});
-    const u16 vector = out(P_TRAP, trap::VEC) * 2;
-    const bool trap_req = out(P_TRAP, trap::TrapReq), fetch_bad = out(P_TRAP, trap::FetchBad);
+    run(P_INTERRUPT, {devices.pending(now_), devices.enable, devices.busy, state >> ST_FETCH & 1,
+                      out(P_TRAP, trap::VEC), out(P_TRAP, trap::TrapReq), out(P_TRAP, trap::FetchBad)});
+    const u16 vector = u16(out(P_INTERRUPT, interrupt::VEC) * 2);
+    const bool trap_req = out(P_INTERRUPT, interrupt::TrapReq), fetch_bad = out(P_INTERRUPT, interrupt::FetchBad);
     const u64 next_pc = run(P_INC, {fetch, !fetch_bad});
 
     const u16 handler = read(vector);
@@ -177,7 +187,11 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     const u16 address = u16(run(P_MUX_ADDR, {fetch, r[X_AO], r[X_SP], u64(r[X_VEC] << 1), ctl(control::AddrSrc)}));
     const u16 store = u16(run(P_MUX_DATA, {rd, r[X_NPC], r[X_FLAGS], ctl(control::DataSrc)}));
     const bool reads = ctl(control::MemRead), writes = ctl(control::MemWrite);
-    const u16 data = writes ? store : reads ? read(address) : 0;
+    const bool fetching = (state >> ST_FETCH | state >> ST_FETCH2) & 1;
+    const u64 select = run(P_ADDRESS, {address, reads, writes, fetching});
+    const bool ram = out(P_ADDRESS, address_decoder::RAM), device = out(P_ADDRESS, address_decoder::IO);
+    const int reg = int(out(P_ADDRESS, address_decoder::Reg));
+    const u16 data = writes ? store : !reads ? 0 : fetching ? read(address) : bus_read(select, ram, address, reg);
 
     const u64 pc_next = [&] {
         sequence(false);
@@ -190,8 +204,10 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     // ---- how long this state lasts (timing only)
     u16 duration = 1;
     u8 outcome = 0;
-    const bool data_access = (reads || writes) && r[X_STATE] != ST_FETCH && r[X_STATE] != ST_FETCH2;
-    if (data_access) outcome = u8(cache.access(address, writes, duration));
+    if (device) {
+        duration = DEVICE_CYCLES;
+        outcome = DEVICE;
+    } else if (ram) outcome = u8(cache.access(address, writes, duration));
     if (r[X_STATE] == ST_EXECUTE && operation != NOP && !trap_req) duration = operation == MUL ? 4 : 12;
 
     const auto record = [&](bool wait, u16 repeat) {
@@ -220,10 +236,9 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     const u64 enables = run(P_WRITE, {u64(ir >> 7 & 7), sig(seq::RegWrite)});
 
     // ---- clock edge: everything below happens at once, from values settled above
-    if (writes) {
-        memory[address] = u8(data);
-        memory[u16(address + 1)] = data >> 8;
-    }
+    if (writes) bus_write(select, ram, address, reg, data);
+    else if (reads && !fetching)
+        for (int unit = U_KEYS; unit < UNITS; unit++) if (select >> unit & 1) devices.read_done(unit, reg);
     if (sig(seq::IRWrite)) { r[X_IR] = data; r[X_EXT] = 0; r[X_PENDING] = 0; }
     if (sig(seq::PendSet)) r[X_PENDING] = 1;
     if (sig(seq::EXTWrite)) r[X_EXT] = data;
@@ -234,7 +249,7 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     if (sig(seq::SPWrite)) r[X_SP] = u16(sp_next);
     for (int i = 0; i < 8; i++) if (enables >> i & 1) r[i] = u16(back);
     if (sig(seq::PCWrite)) r[X_PC] = u16(pc_next);
-    if (sig(seq::EnterTrap)) { r[X_VEC] = vector / 2; r[X_PENDING] = 0; }
+    if (sig(seq::EnterTrap)) { r[X_VEC] = vector / 2; r[X_PENDING] = 0; devices.busy |= u16(out(P_INTERRUPT, interrupt::Take)); }
     r[X_STATE] = u16(sig(seq::NS));
     if (sig(seq::StopCPU)) {                         // latch the cause for the operator
         const int v = vector / 2;
@@ -251,8 +266,30 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     cycles++;
 }
 
+// Everything selected drives the bus together; with a healthy decoder that is one thing.
+u16 Hardware::bus_read(u64 select, bool ram, u16 address, int reg) const {
+    u16 data = ram ? read(address) : 0;
+    if (select >> U_PICTURE & 1) data |= read(DEVICE_BASE | (address & 0x7FF));
+    if (select >> U_TEXT & 1) data |= read(TEXT_BASE_ADDRESS | (address & 0x3FF));
+    for (int unit = U_KEYS; unit < UNITS; unit++)
+        if (select >> unit & 1) data |= devices.read(unit, reg, now_, storage);
+    return data;
+}
+
+void Hardware::bus_write(u64 select, bool ram, u16 address, int reg, u16 value) {
+    const auto put = [&](u16 at) { memory[at] = u8(value); memory[u16(at + 1)] = value >> 8; };
+    if (ram) put(address);
+    if (select >> U_PICTURE & 1) put(DEVICE_BASE | (address & 0x7FF));
+    if (select >> U_TEXT & 1) put(TEXT_BASE_ADDRESS | (address & 0x3FF));
+    for (int unit = U_KEYS; unit < UNITS; unit++)
+        if (select >> unit & 1) devices.write(unit, reg, value, now_, storage);
+    storage_written_ |= select >> U_DISK & 1;
+}
+
 bool Hardware::step(std::vector<Cycle>* trace) {
     if (status != READY || hung) return false;
+    now_ = cycles;
+    devices.tick(now_);
     for (int i = 0; i < 32; i++) {
         clock_cycle(trace);
         const u16 state = regs[X_STATE];
@@ -270,7 +307,7 @@ bool Hardware::step(std::vector<Cycle>* trace) {
     return false;
 }
 
-std::string Hardware::compare(const State& e, const std::vector<u8>& engine_memory) const {
+std::string Hardware::compare(const State& e, const std::vector<u8>& engine_memory, const std::vector<u16>& engine_storage) const {
     char text[160];
     const auto differ = [&](const char* what, unsigned mine, unsigned theirs) {
         std::snprintf(text, sizeof text, "%s: hardware %04X, engine %04X", what, mine, theirs);
@@ -293,6 +330,19 @@ std::string Hardware::compare(const State& e, const std::vector<u8>& engine_memo
                               engine_memory[i] | engine_memory[i + 1] << 8);
                 return text;
             }
+    std::array<u64, 64> mine{};
+    int at = 0;
+    devices.each([&](const char*, u64 v) { mine[at++] = v; });
+    at = 0;
+    std::string wrong;
+    e.devices.each([&](const char* name, u64 v) {
+        if (mine[at] != v && wrong.empty()) wrong = differ(name, unsigned(mine[at]), unsigned(v));
+        at++;
+    });
+    if (!wrong.empty()) return wrong;
+    // Both disks start equal, so they can only differ if this machine or (seen above, in the
+    // position) the engine has written a word.
+    if (storage_written_ && storage != engine_storage) return "Storage: a different word was written";
     if (cycles != e.cycles) return "Cycle count: hardware " + std::to_string(cycles) + ", engine " + std::to_string(e.cycles);
     if (instructions != e.instructions) return "Instruction count";
     return "";

@@ -574,6 +574,78 @@ Circuit make_sequencer() {
     return c;
 }
 
+// ------------------------------------------------------------ devices
+
+// Chooses what answers a data access. The register blocks use the three-to-eight decoder that
+// boards use a 74138 for.
+Circuit make_address_decoder() {
+    Control k("address", "Address decoder");
+    Circuit& c = k.c;
+    std::vector<std::string> bits;
+    for (int i = 0; i < 16; i++) bits.push_back("A" + n(i));
+    const std::vector<E> a = k.bus("A", 16, bits);
+    const E read = k.in("MemRead"), write = k.in("MemWrite"), fetch = k.in("Fetching");
+
+    c.open("page", "Is it a device?");
+    const E access = named((read + write) * !fetch, "ACCESS");
+    const E page = named(a[15] * a[14] * (a[13] * a[12]), "PAGE_F");
+    const E device = named(access * page, "DEVICE");
+    const E memory = named(access * !page, "MEMORY");
+    c.close();
+
+    c.open("video", "Video memory");
+    const E picture = named(device * !a[11], "PICTURE");
+    const E text = named(device * (a[11] * a[10]), "TEXT");
+    const E registers = named(device * (a[11] * !a[10]) * !(a[9] + a[8] + a[7]), "REGISTERS");
+    c.close();
+
+    c.open("blocks", "Register blocks (3 to 8)");
+    const Bus block = c.decoder({a[4].node, a[5].node, a[6].node}, "Y");
+    c.close();
+
+    c.open("select", "Device select");
+    static const char* const NAMES[8] = {"KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM"};
+    Bus lines = {picture.node, text.node};
+    std::vector<std::string> equations = {"PICTURE", "TEXT"};
+    for (int i = 0; i < 8; i++) {
+        c.labels[block[i]] = "Y" + n(i);
+        std::string product;
+        for (int b = 2; b >= 0; b--) product += std::string(product.empty() ? "" : "·") + (i >> b & 1 ? "" : "¬") + "A" + n(4 + b);
+        c.terms.push_back({"Y" + n(i), product});
+        lines.push_back(c.And(registers.node, block[i], NAMES[i]));
+        equations.push_back("REGISTERS·Y" + n(i));
+    }
+    c.close();
+    c.output("CS", lines, equations);
+    k.signal("RAM", memory);
+    k.signal("IO", device);
+    c.output("Reg", {a[1].node, a[2].node, a[3].node}, {"A1", "A2", "A3"});
+    return c;
+}
+
+// Sits between the exception logic and the sequencer. A device interrupt in FETCH looks to the
+// sequencer like a fetch that failed and trapped at once, so nothing is fetched and PC is saved.
+Circuit make_interrupt() {
+    Control k("interrupt", "Interrupt unit");
+    Circuit& c = k.c;
+    const std::vector<E> asks = k.bus("Ask", 3, {"ASK_KEYBOARD", "ASK_TIMER", "ASK_SOUND"});
+    const std::vector<E> enable = k.bus("Enable", 3, {"EN_KEYBOARD", "EN_TIMER", "EN_SOUND"});
+    const E busy = k.in("Busy"), fetch = k.in("FETCH");
+    const std::vector<E> v = k.bus("V", 4, {"V0", "V1", "V2", "V3"});
+    const E trap = k.in("Trap"), bad = k.in("Bad");
+    c.open("request", "Request");
+    const E want = named(asks[0] * enable[0] + asks[1] * enable[1] + asks[2] * enable[2], "REQUEST");
+    k.signal("Take", want * !busy * fetch);
+    c.close();
+    const E take{&c, c.out[0].nodes[0], "Take"};
+    c.open("merge", "Vector 13 and trap request");
+    k.signal("VEC", {v[0] + take, v[1], v[2] + take, v[3] + take});
+    k.signal("TrapReq", trap + take);
+    k.signal("FetchBad", bad + take);
+    c.close();
+    return c;
+}
+
 // ------------------------------------------------------------ storage
 
 // The classic six-NAND positive-edge flip-flop. One of the NANDs has three inputs, built

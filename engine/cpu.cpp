@@ -3,7 +3,15 @@
 
 namespace v16 {
 
-Cpu::Cpu() : memory_(0x10000) { enable_history(true); }
+// Which device answers an address from 0xF000 upwards. UNITS: none.
+static int unit_at(u16 address) {
+    if (address < REGISTER_BASE) return U_PICTURE;
+    if (address >= TEXT_BASE_ADDRESS) return U_TEXT;
+    const int block = (address - REGISTER_BASE) / 16;
+    return block < 8 ? U_KEYS + block : UNITS;
+}
+
+Cpu::Cpu() : memory_(0x10000), storage_(DISK_WORDS) { enable_history(true); }
 
 void Cpu::clear() {
     const Cache old = s_.cache;
@@ -15,6 +23,7 @@ void Cpu::clear() {
     s_.cache.ways = old.ways;
     s_.cache.line_bytes = old.line_bytes;
     head_ = size_ = 0;
+    inputs_.clear();
 }
 
 void Cpu::load(u16 address, const u16* words, int count, bool executable) {
@@ -52,7 +61,7 @@ void Cpu::event(Phase phase, EventKind kind, u16 a, u16 b, u16 c, u16 d) {
 }
 
 u16 Cpu::fetch(u16 address, u16 index) {
-    if (address & 1 || !executable_[address]) throw Trap{VEC_BAD_MEMORY, address, address};
+    if (address & 1 || !(executable_[address] || s_.devices.is_code(address))) throw Trap{VEC_BAD_MEMORY, address, address};
     const u16 word = peek(address);
     event(FETCH, EV_FETCH, address, word, index);
     return word;
@@ -94,13 +103,22 @@ u16 Cpu::run_alu(u8 op, u16 a, u16 b, bool update_flags) {
 }
 
 void Cpu::check_address(u16 address, bool write) const {
-    if (address & 1 || (write && executable_[address])) throw Trap{VEC_BAD_MEMORY, address, next_};
+    if (address & 1 || (write && (executable_[address] || s_.devices.is_code(address)))) throw Trap{VEC_BAD_MEMORY, address, next_};
 }
 
 u16 Cpu::read_memory(u16 address, u16 purpose) {
-    u16 cycles;
-    const CacheOutcome outcome = s_.cache.access(address, false, cycles);
-    const u16 value = peek(address);
+    u16 cycles = DEVICE_CYCLES, value = 0;
+    CacheOutcome outcome = DEVICE;
+    if (address < DEVICE_BASE) {
+        outcome = s_.cache.access(address, false, cycles);
+        value = peek(address);
+    } else if (const int unit = unit_at(address); unit <= U_TEXT) {
+        value = peek(address);                         // video memory
+    } else if (unit < UNITS) {
+        const int reg = address / 2 % 8;
+        value = s_.devices.read(unit, reg, now_, storage_);
+        s_.devices.read_done(unit, reg);
+    }
     event(MEMORY, EV_MEM_READ, address, value, purpose, outcome);
     s_.mem_reads++;
     retired_.memory += cycles;
@@ -108,16 +126,27 @@ u16 Cpu::read_memory(u16 address, u16 purpose) {
 }
 
 void Cpu::write_memory(u16 address, u16 value, u16) {
-    u16 cycles;
-    const CacheOutcome outcome = s_.cache.access(address, true, cycles);
-    const u16 old = peek(address);
+    u16 cycles = DEVICE_CYCLES, old = 0;
+    CacheOutcome outcome = DEVICE;
+    const int unit = address < DEVICE_BASE ? UNITS : unit_at(address);
+    if (address < DEVICE_BASE) outcome = s_.cache.access(address, true, cycles);
+    if (address < DEVICE_BASE || unit <= U_TEXT) {
+        old = peek(address);
+        save(address, old, false);
+        memory_[address] = u8(value);
+        memory_[u16(address + 1)] = value >> 8;
+    } else if (unit < UNITS) {
+        const int reg = address / 2 % 8;
+        old = s_.devices.read(unit, reg, now_, storage_);
+        if (unit == U_DISK) save(s_.devices.disk, storage_[s_.devices.disk], true);
+        s_.devices.write(unit, reg, value, now_, storage_);
+    }
     event(MEMORY, EV_MEM_WRITE, address, value, old, outcome);
-    undo_[undo_count_++] = {address, old};
-    memory_[address] = u8(value);
-    memory_[u16(address + 1)] = value >> 8;
     s_.mem_writes++;
     retired_.memory += cycles;
 }
+
+void Cpu::save(u16 address, u16 old, bool storage) { undo_[undo_count_++] = {address, old, storage}; }
 
 void Cpu::push(u16 value, u16 purpose) {
     retired_.reads |= 1 << REG_SP;
@@ -262,10 +291,32 @@ void Cpu::enter_trap(u16 vector, u16 address, u16 resume) {
     jump(handler, 4);
 }
 
+// Taken instead of an instruction, after one fetch cycle whose word is thrown away.
+void Cpu::interrupt() {
+    trace_.words = 0;
+    enter_trap(VEC_DEVICE, s_.pc, s_.pc);
+    if (s_.status == READY) s_.devices.busy = 1;
+    trace_.cycles = 1 + retired_.memory;
+}
+
+// ------------------------------------------------------------ the world outside
+
+void Cpu::input(InputKind kind, u32 value) {
+    while (!inputs_.empty() && inputs_.back().at > s_.instructions) inputs_.pop_back();      // a new future
+    inputs_.push_back({s_.instructions, value, kind});
+}
+
+void Cpu::deliver(Devices& to, u64 instructions, u64 now) const {
+    while (to.inputs < inputs_.size() && inputs_[to.inputs].at <= instructions) to.input(inputs_[to.inputs], now);
+}
+
 // ------------------------------------------------------------ stepping
 
 bool Cpu::step() {
     if (s_.status != READY) return false;
+    now_ = s_.cycles;
+    deliver(s_.devices, s_.instructions, now_);
+    s_.devices.tick(now_);
     Record* record = nullptr;
     if (keep_history_) {
         record = &history_[head_];
@@ -276,14 +327,17 @@ bool Cpu::step() {
     retired_ = Retired{};
     undo_count_ = 0;
 
-    try {
-        execute();
-    } catch (const Trap& trap) {
-        retired_.writes = retired_.from_memory = 0;
-        enter_trap(trap.vector, trap.address, trap.resume);
+    if (s_.devices.pending(now_) & s_.devices.enable && !s_.devices.busy) {
+        interrupt();
+    } else {
+        try {
+            execute();
+        } catch (const Trap& trap) {
+            retired_.writes = retired_.from_memory = 0;
+            enter_trap(trap.vector, trap.address, trap.resume);
+        }
+        trace_.cycles += trace_.words + 1 + retired_.execute + retired_.memory;
     }
-
-    trace_.cycles += trace_.words + 1 + retired_.execute + retired_.memory;
     s_.cycles += trace_.cycles;
     s_.instructions++;
     s_.forwarded.retire(retired_);
@@ -311,14 +365,26 @@ StopReason Cpu::run(u64 limit, bool resume) {
     return s_.status == FAULT ? STOP_FAULT : STOP_LIMIT;
 }
 
+StopReason Cpu::run_cycles(u64 cycles, bool resume) {
+    const u64 end = s_.cycles + cycles;
+    StopReason stop = STOP_LIMIT;
+    while (s_.cycles < end && stop == STOP_LIMIT) {
+        stop = run(1, resume);
+        resume = false;
+    }
+    return stop;
+}
+
 bool Cpu::step_back() {
     if (size_ == 0) return false;
     head_ = (head_ + HISTORY - 1) % HISTORY;
     size_--;
     const Record& record = history_[head_];
     for (int i = record.undo_count - 1; i >= 0; i--) {
-        memory_[record.undo[i].address] = u8(record.undo[i].old);
-        memory_[u16(record.undo[i].address + 1)] = record.undo[i].old >> 8;
+        const MemoryUndo& u = record.undo[i];
+        if (u.storage) { storage_[u.address] = u.old; continue; }
+        memory_[u.address] = u8(u.old);
+        memory_[u16(u.address + 1)] = u.old >> 8;
     }
     s_ = record.before;
     return true;

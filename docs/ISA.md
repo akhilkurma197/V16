@@ -36,7 +36,7 @@ After reset: R0–R7 = 0, FLAGS = 0, `SP = 0xF000`, `PC` = address of the first
 | `0x2000`– | Program data (`.data`) |
 | `0xEBC0`–`0xEBFF` | Reserve used only when entering a trap on a full stack |
 | `0xEC00`–`0xEFFF` | Stack, 512 words, grows downward from `0xF000` |
-| `0xF000`–`0xFFFF` | Reserved for future memory-mapped devices; ordinary RAM today |
+| `0xF000`–`0xFFFF` | Devices: display, keyboard, timer, sound, disk and others. See [COMPUTER.md](COMPUTER.md) |
 
 ## 2. Instruction formats
 
@@ -161,10 +161,12 @@ before the `CALL`: that would remove the return address. Use `[SP+2]` to read it
 | 10 | Invalid memory access |
 | 11 | Stack overflow |
 | 12 | Stack underflow |
-| 13–15 | Free for software |
+| 13 | Device interrupt, only after a program enables one |
+| 14–15 | Free for software |
 
 * A memory access is invalid when the address is odd, when a store targets
-  `.text`, or when the CPU fetches an instruction from outside `.text`.
+  `.text`, or when the CPU fetches an instruction from outside `.text`. The program window of
+  [COMPUTER.md](COMPUTER.md) adds one more range that counts as `.text`; it is empty after reset.
 * Exceptions are **precise**: the faulting instruction changes no register, flag
   or memory word before the trap.
 * Trap entry pushes FLAGS, then PC, then jumps through the vector. The saved PC is
@@ -185,7 +187,9 @@ Timing never changes results; it is an observer of the instructions that execute
 **Data memory.** 10 cycles without a cache. With the cache, a hit costs 1 and a
 miss 10, plus 10 when a modified line must be written back. The cache is
 write-back, write-allocate with LRU replacement, 16 lines × 8 bytes, 2-way by
-default. Instruction fetch is assumed to take 1 cycle per word.
+default. Instruction fetch is assumed to take 1 cycle per word. A device access (from `0xF000`
+upwards) takes 2 cycles and never uses the cache. Entering a device interrupt takes 1 cycle and
+three memory accesses.
 
 **Five-stage pipeline (IF ID EX MEM WB).** In-order, one instruction per stage.
 

@@ -30,6 +30,7 @@ enum Mode : u8 { DIRECT, REGISTER, INDEXED, STACK };
 
 enum Vector : u16 {
     VEC_DIV_ZERO = 8, VEC_BAD_OPCODE, VEC_BAD_MEMORY, VEC_STACK_OVERFLOW, VEC_STACK_UNDERFLOW,
+    VEC_DEVICE,          // taken between instructions when an enabled device asks (devices.hpp)
     DOUBLE_FAULT = 16,
 };
 

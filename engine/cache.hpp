@@ -16,7 +16,7 @@ struct CacheLine {
     u32 last_used;
 };
 
-enum CacheOutcome : u16 { NO_CACHE, HIT, MISS };
+enum CacheOutcome : u16 { NO_CACHE, HIT, MISS, DEVICE };     // DEVICE: not memory, so never cached
 
 struct Cache {
     u16 lines = 16, ways = 2, line_bytes = 8;   // lines == 0 disables the cache

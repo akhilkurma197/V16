@@ -15,7 +15,7 @@ namespace v16 {
 enum Part : int {
     P_DECODER, P_CONTROL, P_READ_A, P_READ_B, P_READ_D, P_MUX_A, P_MUX_B, P_ALU, P_INC, P_TRAP, P_SEQUENCER,
     P_MUX_ADDR, P_MUX_DATA, P_MUX_WB, P_MUX_PC, P_SP, P_WRITE,
-    P_MUX_FETCH, P_MUX_FLAG, PARTS
+    P_MUX_FETCH, P_MUX_FLAG, P_ADDRESS, P_INTERRUPT, PARTS
 };
 
 struct Instance {
@@ -42,7 +42,7 @@ struct Cycle {
     std::vector<u64> ports;          // every part's inputs then outputs, in Part order
     u16 address = 0, data = 0;       // memory bus
     u8 access = 0;                   // 0 none, 1 read, 2 write
-    u8 outcome = 0;                  // cache: 0 none, 1 hit, 2 miss (timing model)
+    u8 outcome = 0;                  // cache: 0 none, 1 hit, 2 miss, 3 a device (timing model)
     u16 external = 0;                // output of the multiply/divide block
 };
 
@@ -50,7 +50,8 @@ class Hardware {
 public:
     Hardware();
 
-    void load(const State& start, const std::vector<u8>& memory, const std::bitset<0x10000>& executable);
+    void load(const State& start, const std::vector<u8>& memory, const std::bitset<0x10000>& executable,
+              const std::vector<u16>& storage);
     // Executes one instruction. Returns false if the CPU is stopped, or never finishes
     // (possible only with a fault injected).
     bool step(std::vector<Cycle>* cycles = nullptr);
@@ -67,9 +68,11 @@ public:
     bool hung = false;
     std::vector<u8> memory;
     Cache cache;
+    Devices devices;                 // its own set, reached through the gates of the address decoder
+    std::vector<u16> storage;
 
     // Empty if this machine's architectural state equals the engine's, else the first difference.
-    std::string compare(const State& engine, const std::vector<u8>& engine_memory) const;
+    std::string compare(const State& engine, const std::vector<u8>& engine_memory, const std::vector<u16>& engine_storage) const;
     std::string describe() const;    // JSON: parts, circuits, registers
 
 private:
@@ -77,6 +80,9 @@ private:
     u64 out(Part part, int port) const;
     void clock_cycle(std::vector<Cycle>* trace);
     u16 read(u16 address) const { return memory[address] | memory[u16(address + 1)] << 8; }
+    u16 bus_read(u64 select, bool ram, u16 address, int reg) const;
+    void bus_write(u64 select, bool ram, u16 address, int reg, u16 value);
+    bool is_code(u16 address) const { return executable_[address] || devices.is_code(address); }
     void pin_registers();
 
     std::vector<Instance> parts_;
@@ -86,6 +92,8 @@ private:
     std::vector<int> offset_;        // where each part starts in Cycle::ports
     std::vector<u64> ports_;
     std::bitset<0x10000> executable_;
+    u64 now_ = 0;                    // cycle in which the instruction began
+    bool storage_written_ = false;
 };
 
 // Word-level multiply and divide block (not gates). Returns result, carry and overflow.

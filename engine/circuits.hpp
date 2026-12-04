@@ -34,6 +34,10 @@ Circuit make_control();           // instruction lines, state -> multiplexer and
 Circuit make_trap();              // fault conditions -> trap request and vector number
 Circuit make_sequencer();         // everything -> write enables and next state
 
+// ---- devices
+Circuit make_address_decoder();   // data address -> one select line for memory or a device
+Circuit make_interrupt();         // device requests -> a trap request in FETCH
+
 // ---- storage
 Circuit make_flip_flop();         // positive-edge D flip-flop from six NAND gates
 

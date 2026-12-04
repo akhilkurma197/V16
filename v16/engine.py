@@ -14,6 +14,7 @@ MAX_LINES = 64
 
 STATUS = ("ready", "halted", "fault")
 STOP = ("limit", "halted", "fault", "breakpoint")
+INPUTS = ("down", "up", "time")
 EVENT_KINDS = ("", "fetch", "decode", "reg_read", "immediate", "alu", "flags", "mem_read",
                "mem_write", "reg_write", "pc", "sp", "trap", "branch", "halt")
 
@@ -49,6 +50,20 @@ class _CacheLine(C.Structure):
     _fields_ = [("block", u16), ("valid", C.c_uint8), ("dirty", C.c_uint8), ("last_used", u32)]
 
 
+class _Input(C.Structure):
+    _fields_ = [("at", u64), ("value", u32), ("kind", u16), ("pad", u16)]
+
+
+class _Devices(C.Structure):
+    """Same layout as Devices in engine/devices.hpp."""
+    _fields_ = [
+        ("keys", C.c_uint8 * 16), ("key_count", u16), ("held", u16), ("mode", u16), ("cursor", u16),
+        ("period", u16), ("alarm", u16), ("next_alarm", u64), ("midnight", u32),
+        ("tone", u16), ("length", u16), ("sounding", u16), ("tone_end", u64), ("disk", u16), ("random", u16),
+        ("enable", u16), ("busy", u16), ("code_base", u16), ("code_end", u16), ("inputs", u32),
+    ]
+
+
 def _open() -> C.CDLL:
     if not LIBRARY.exists():
         raise SystemExit("The CPU engine is not built yet. Run: python -m v16.build")
@@ -62,6 +77,11 @@ def _open() -> C.CDLL:
         "enable_history": (None, [cpu, C.c_int]),
         "set_breakpoint": (None, [cpu, u16, C.c_int]),
         "step": (C.c_int, [cpu]), "run": (C.c_int, [cpu, u64, C.c_int]), "step_back": (C.c_int, [cpu]),
+        "run_cycles": (C.c_int, [cpu, u64, C.c_int]),
+        "input": (None, [cpu, C.c_int, u32]), "input_count": (C.c_int, [cpu]),
+        "get_inputs": (None, [cpu, C.POINTER(_Input)]), "set_inputs": (None, [cpu, C.POINTER(_Input), C.c_int]),
+        "devices": (None, [cpu, C.POINTER(_Devices)]), "is_code": (C.c_int, [cpu, u16]),
+        "storage": (None, [cpu, C.c_int, C.c_int, C.POINTER(u16), C.c_int]),
         "state": (None, [cpu, C.POINTER(_State)]),
         "read": (None, [cpu, u16, C.c_int, C.POINTER(u16)]),
         "recent": (C.c_int, [cpu, C.c_int, C.POINTER(_Trace)]),
@@ -134,6 +154,55 @@ class Machine:
     def run(self, limit: int = 10_000_000, resume: bool = True) -> str:
         return STOP[lib.v16_run(self._cpu, limit, resume)]
 
+    def run_cycles(self, cycles: int, resume: bool = True) -> str:
+        return STOP[lib.v16_run_cycles(self._cpu, cycles, resume)]
+
+    # -- devices
+
+    def press(self, code: int) -> None:
+        """A key goes down. The program sees it from the next instruction."""
+        lib.v16_input(self._cpu, INPUTS.index("down"), code)
+
+    def release(self, code: int) -> None:
+        lib.v16_input(self._cpu, INPUTS.index("up"), code)
+
+    def set_time(self, seconds: int) -> None:
+        """Tell the clock how many seconds have passed since midnight."""
+        lib.v16_input(self._cpu, INPUTS.index("time"), seconds)
+
+    @property
+    def inputs(self) -> list[tuple[int, str, int]]:
+        """Everything that arrived from outside: (instructions executed before it, kind, value)."""
+        buffer = (_Input * lib.v16_input_count(self._cpu))()
+        lib.v16_get_inputs(self._cpu, buffer)
+        return [(i.at, INPUTS[i.kind], i.value) for i in buffer]
+
+    @inputs.setter
+    def inputs(self, items: list[tuple[int, str, int]]) -> None:
+        buffer = (_Input * len(items))(*(_Input(at, value, INPUTS.index(kind)) for at, kind, value in items))
+        lib.v16_set_inputs(self._cpu, buffer, len(items))
+
+    def devices(self) -> dict:
+        d = _Devices()
+        lib.v16_devices(self._cpu, d)
+        return {name: getattr(d, name) for name, _ in _Devices._fields_ if name != "keys"} | {"keys": list(d.keys[:d.key_count])}
+
+    def read_disk(self, at: int = 0, count: int = isa.DISK_WORDS) -> list[int]:
+        self._check_disk(at, count)
+        buffer = (u16 * count)()
+        lib.v16_storage(self._cpu, at, count, buffer, False)
+        return list(buffer)
+
+    def write_disk(self, words: list[int], at: int = 0) -> None:
+        """Change the disk from outside, as if another one were put in."""
+        self._check_disk(at, len(words))
+        lib.v16_storage(self._cpu, at, len(words), (u16 * len(words))(*words), True)
+
+    @staticmethod
+    def _check_disk(at: int, count: int) -> None:
+        if at < 0 or count < 0 or at + count > isa.DISK_WORDS:
+            raise ValueError("outside the disk")
+
     def read(self, address: int, count: int = 1) -> list[int]:
         buffer = (u16 * count)()
         lib.v16_read(self._cpu, address, count, buffer)
@@ -161,7 +230,7 @@ class Machine:
                 break
             out.append({
                 "pc": t.pc, "word": t.word, "ext": t.ext, "words": t.words, "cycles": t.cycles,
-                "text": isa.disassemble(t.word, t.ext), "stage": list(t.stage),
+                "text": isa.disassemble(t.word, t.ext) if t.words else "device interrupt", "stage": list(t.stage),
                 "events": [{"phase": e.phase, "kind": EVENT_KINDS[e.kind], "a": e.a, "b": e.b, "c": e.c, "d": e.d}
                            for e in t.events[:t.count]],
             })
