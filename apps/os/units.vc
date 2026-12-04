@@ -1,0 +1,126 @@
+//! title: Units
+//! about: Converts lengths, masses, temperatures, data and times, with three places after the point
+//! folder: /PROGRAMS/UTILITIES
+//! icon: units
+//! keys: digits, left and right choose the kind, up and down the unit, Esc ends
+
+use ui;
+use wide;
+
+// Each unit is so many of the smallest unit of its kind: a * b, both at most 16 bits
+int kinds[] = {"LENGTH", "MASS", "DEGREES", "DATA", "TIME"};
+int from_kind[] = {0, 7, 13, 16, 22, 28};
+int names[] = {"millimetre", "centimetre", "inch", "foot", "metre", "kilometre", "mile",
+               "gram", "ounce", "pound", "kilogram", "stone", "tonne",
+               "Celsius", "Fahrenheit", "Kelvin",
+               "bit", "byte", "V16 word", "disk block", "kilobyte", "megabyte",
+               "second", "minute", "hour", "day", "week", "year"};
+// In thousandths of a metre and so on: times a, then times b, divided by c
+int up_a[] = {10, 100, 254, 3048, 10000, 10000, 16093,   10, 283, 4536, 10000, 63503, 10000,   1, 1, 1,   1, 8, 16, 4096, 8192, 8192,   1, 60, 3600, 21600, 60480, 52560};
+int up_b[] = {1, 1, 1, 1, 1, 1000, 1000,   1, 1, 1, 1, 1, 1000,   1, 1, 1,   1, 1, 1, 1, 1, 1024,   1, 1, 1, 4, 10, 600};
+int kind, unit, typed, has;
+
+void bar() {
+    int i;
+    fill(0, 0, 256, 15, NAVY);
+    for (i = 0; i < 5; i++) text(3 + i * 51, 4, kinds[i], (i == kind ? YELLOW : SILVER) + CLEAR);
+}
+// A number of 64 bits in four words, the lowest first. Times and divided by a word at a time, it is never rounded on the way.
+int big[4], big_text[28];
+void big_times(int n) {
+    int i, carry;
+    carry = 0;
+    for (i = 0; i < 4; i++) {
+        wide_product(big[i], n);
+        wide_add(0, carry);
+        big[i] = w_low; carry = w_high;
+    }
+}
+int big_divide(int n) {                               // the rest comes back
+    int i, k, rest, w, top;
+    rest = 0;
+    for (i = 3; i >= 0; i--) {
+        w = big[i];
+        if (!w && !rest) continue;
+        if (!(n & 0xFF00)) {                          // byte by byte, with the divider of the processor
+            k = (rest << 8) + (w >> 8); top = k / n << 8; rest = k % n;
+            k = (rest << 8) + (w & 255); big[i] = top + k / n; rest = k % n;
+            continue;
+        }
+        for (k = 0; k < 16; k++) {
+            top = rest < 0;
+            rest = rest + rest + (w < 0);
+            w += w;
+            if (top || !below(rest, n)) { rest -= n; w++; }
+        }
+        big[i] = w;
+    }
+    return rest;
+}
+int big_show() {                                      // a number of thousandths, as 12.345
+    int at, n;
+    at = 27; n = 0;
+    big_text[27] = 0;
+    while (n < 4 || big[0] || big[1] || big[2] || big[3]) {
+        if (n == 3) { at--; big_text[at] = '.'; }
+        else if (n > 3 && n % 3 == 0) { at--; big_text[at] = ' '; }
+        at--; n++;
+        big_text[at] = '0' + big_divide(10);
+    }
+    return big_text + 2 * at;
+}
+int out[28];
+void convert(int to) {                                // typed, from `unit`
+    int t;
+    if (kind == 2) {                                  // degrees, in tenths
+        t = unit == 13 ? typed * 10 : unit == 15 ? typed * 10 - 2732 : typed < 32 ? -((32 - typed) * 50 / 9) : (typed - 32) * 50 / 9;
+        if (to == 14) t = t < 0 ? 320 - (-t * 9 / 5) : t * 9 / 5 + 320;
+        if (to == 15) t += 2732;
+        copy(out, t < 0 ? "-" : "");
+        t = absolute(t);
+        append(out, number(t / 10)); append(out, "."); append(out, number(t % 10));
+        return;
+    }
+    big[0] = typed; big[1] = 0; big[2] = 0; big[3] = 0;
+    big_times(up_a[unit]); big_times(up_b[unit]); big_times(1000);
+    big_divide(up_a[to]); big_divide(up_b[to]);
+    copy(out, big_show());
+}
+
+void all() {
+    int i, y;
+    bar();
+    fill(0, 15, 256, 177, BLACK);
+    letters(2); text(8, 24, number(typed), WHITE + CLEAR); text(80, 24, names[unit], CYAN + CLEAR); letters(1);
+    for (i = from_kind[kind]; i < from_kind[kind + 1]; i++) {
+        y = 52 + (i - from_kind[kind]) * 17;
+        fill(4, y, 248, 15, i == unit ? BLUE : NAVY);
+        convert(i);
+        text(150 - 6 * length(out), y + 4, out, WHITE + CLEAR);
+        text(164, y + 4, names[i], SILVER + CLEAR);
+    }
+    status("Type a number. Arrows choose");
+}
+void choose(int k) { kind = (k + 5) % 5; unit = from_kind[kind]; all(); }
+void main() {
+    int e, k, n;
+    typed = 1; unit = 4;
+    all();
+    while (1) {
+        e = wait_event();
+        n = from_kind[kind + 1];
+        if (e == PRESS) {
+            if (ev_y < 15) choose(smaller(4, ev_x / 51));
+            else if (ev_y >= 52) { k = from_kind[kind] + (ev_y - 52) / 17; if (k < n) { unit = k; all(); } }
+        }
+        if (e != KEY) continue;
+        k = ev_key;
+        if (k == KEY_ESC) return;
+        if (k >= '0' && k <= '9') { typed = has && typed < (kind == 2 ? 300 : 3000) ? typed * 10 + k - '0' : k - '0'; has = 1; all(); }
+        if (k == KEY_BACK) { typed = typed / 10; all(); }
+        if (k == KEY_LEFT) choose(kind - 1);
+        if (k == KEY_RIGHT || k == KEY_TAB) choose(kind + 1);
+        if (k == KEY_UP && unit > from_kind[kind]) { unit--; all(); }
+        if (k == KEY_DOWN && unit < n - 1) { unit++; all(); }
+    }
+}

@@ -1,0 +1,58 @@
+// Whole numbers of 32 bits without sign, as two words: w_high and w_low.
+int w_high, w_low;
+
+void wide(int high, int low) { w_high = high; w_low = low; }
+void wide_add(int high, int low) { w_low += low; w_high += high + below(w_low, low); }
+void wide_subtract(int high, int low) { w_high -= high + below(w_low, low); w_low -= low; }
+// The product of two words, put together from products of bytes
+void wide_product(int a, int b) {
+    int middle, low;
+    low = (a & 255) * (b & 255);
+    middle = (a >> 8) * (b & 255);
+    w_high = (a >> 8) * (b >> 8) + (middle >> 8);
+    w_low = low + (middle << 8);
+    if (below(w_low, low)) w_high++;
+    middle = (a & 255) * (b >> 8);
+    low = w_low;
+    w_low += middle << 8;
+    w_high += (middle >> 8) + below(w_low, low);
+}
+// Divides by n without signs. The rest comes back.
+int wide_divide(int n) {
+    int rest, i, bit;
+    rest = 0;
+    if (!(n & 0xFF00)) {                              // byte by byte, with the divider of the processor
+        i = w_high >> 8; bit = i / n << 8; rest = i % n;
+        i = (rest << 8) + (w_high & 255); w_high = bit + i / n; rest = i % n;
+        i = (rest << 8) + (w_low >> 8); bit = i / n << 8; rest = i % n;
+        i = (rest << 8) + (w_low & 255); w_low = bit + i / n;
+        return i % n;
+    }
+    for (i = 0; i < 32; i++) {                        // one bit after the other, as on paper
+        bit = rest < 0;
+        rest = rest + rest + (w_high < 0);
+        w_high = w_high + w_high + (w_low < 0);
+        w_low += w_low;
+        if (bit || !below(rest, n)) { rest -= n; w_low++; }
+    }
+    return rest;
+}
+int wide_digits[16];
+int wide_text() {                                     // in decimal, with a space after each three digits. The number is 0 afterwards.
+    int at, n;
+    at = 15; n = 0;
+    wide_digits[15] = 0;
+    while (!n || w_high || w_low) {
+        if (n && n % 3 == 0) { at--; wide_digits[at] = ' '; }
+        at--; n++;
+        wide_digits[at] = '0' + wide_divide(10);
+    }
+    return wide_digits + 2 * at;
+}
+// a * b / c with 32 bits in between. All three without sign; ratio() takes the sign of a and b.
+int unsigned_ratio(int a, int b, int c) { wide_product(a, b); wide_divide(c); return w_low; }
+int ratio(int a, int b, int c) {
+    int v;
+    v = unsigned_ratio(absolute(a), absolute(b), c);
+    return (a ^ b) < 0 ? -v : v;
+}

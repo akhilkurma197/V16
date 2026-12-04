@@ -1,0 +1,388 @@
+//! title: Sheet
+//! about: Tables with formulas in whole numbers: =A1*2, =SUM(B2:B9), =IF(A1>B1,1,0)
+//! folder: /PROGRAMS/EDITORS
+//! icon: sheet
+//! flags: ask
+//! keys: type into a cell, Enter, Ctrl+D copies the cell above, Ctrl+G draws the column, Ctrl+S saves, Ctrl+O opens
+
+use doc;
+
+// A cell is a text of up to 27 characters. If it begins with = it is a formula, if it is a number it is one.
+const COLS = 12, ROWS = 32, CELLS = 384, LONG = 28;
+const X0 = 16, Y0 = 22, CW = 48, CH = 10, SEEN_C = 5, SEEN_R = 16;
+const EMPTY = 0, NUMBER = 1, TEXT = 2, BY_ZERO = 3, WRONG = 4, LOOP = 5, TOO_BIG = 6, WAITING = 7;
+int cells[10752];                                      // CELLS * LONG
+int value[384], state[384];
+int col, row, left, top, edit[32], editing, at;
+int problems[] = {"", "", "", "/ZERO", "WRONG", "LOOP", "TOO BIG", "?"};
+
+int cell_text(int c) { return cells + c * 56; }       // an address: 28 words of two bytes
+
+// ---- arithmetic that notices when 16 bits are not enough
+int bad;
+int plus(int a, int b) { int r; r = a + b; if (((a ^ r) & (b ^ r)) < 0) bad = TOO_BIG; return r; }
+int minus(int a, int b) { int r; r = a - b; if (((a ^ b) & (a ^ r)) < 0) bad = TOO_BIG; return r; }
+int times(int a, int b) {
+    int x, y;
+    x = absolute(a); y = absolute(b);
+    if (x && below(32767 / x, y)) bad = TOO_BIG;
+    return a * b;
+}
+int over(int a, int b) {                              // to the nearest whole number
+    int x, y, q;
+    if (!b) { bad = BY_ZERO; return 0; }
+    x = absolute(a); y = absolute(b);
+    q = x / y;
+    if (!below(x % y, y - x % y)) q++;
+    return (a ^ b) < 0 ? -q : q;
+}
+
+// ---- formulas. Values and operations wait on two stacks until it is their turn, because ( ) and * come before +.
+int numbers[12], ops[12], nn, no;
+int s;                                                // where in the formula we are
+int rank(int o) { return o == '(' || o == 'I' ? 0 : o == '<' || o == '>' || o == '=' ? 1 : o == '+' || o == '-' ? 2 : o == 'n' ? 4 : 3; }
+void apply() {
+    int o, a, b;
+    no--;
+    o = ops[no];
+    if (!nn) { bad = WRONG; return; }
+    nn--;
+    b = numbers[nn];
+    if (o == 'n') { numbers[nn] = minus(0, b); nn++; return; }
+    if (!nn) { bad = WRONG; return; }
+    nn--;
+    a = numbers[nn];
+    numbers[nn] = o == '+' ? plus(a, b) : o == '-' ? minus(a, b) : o == '*' ? times(a, b) : o == '/' ? over(a, b) : o == '<' ? a < b : o == '>' ? a > b : a == b;
+    nn++;
+}
+void spaces() { while (*s == ' ') s += 2; }
+int reference() {                                     // a cell like B12 at s, or -1
+    int c, r;
+    if (*s == '$') s += 2;
+    c = upper(*s) - 'A';
+    if (c < 0 || c >= COLS) return -1;
+    s += 2;
+    if (*s == '$') s += 2;
+    if (*s < '0' || *s > '9') return -1;
+    r = parse(s) - 1;
+    s = digits_end;
+    if (r < 0 || r >= ROWS) return -1;
+    return r * COLS + c;
+}
+int word(int w) {                                     // is this word at s? Then go past it
+    int t;
+    t = s;
+    while (*w) { if (upper(*t) != *w) return 0; t += 2; w += 2; }
+    s = t;
+    return 1;
+}
+// SUM, AVERAGE, MIN, MAX and COUNT of a block of cells. f: 1 to 5
+int block(int f) {
+    int a, b, r, c, i, n, v, total;
+    a = reference();
+    if (*s != ':') { bad = WRONG; return 0; }
+    s += 2;
+    b = reference();
+    if (a < 0 || b < 0 || *s != ')') { bad = WRONG; return 0; }
+    s += 2;
+    n = 0; total = 0; v = 0;
+    for (r = a / COLS; r <= b / COLS; r++) for (c = a % COLS; c <= b % COLS; c++) {
+        i = r * COLS + c;
+        if (state[i] == WAITING) { bad = WAITING; return 0; }
+        if (state[i] > TEXT) { bad = state[i]; return 0; }
+        if (state[i] == NUMBER) {
+            v = value[i];
+            if (!n) total = v;
+            else if (f < 3) total = plus(total, v);
+            else if (f == 3) total = smaller(total, v);
+            else if (f == 4) total = larger(total, v);
+            n++;
+        }
+    }
+    if (f == 5) return n;
+    return f == 2 ? over(total, n) : total;
+}
+int calculate(int text) {
+    int c, o, r, want, a, b, f;                       // want: 1 if a value has to come next
+    s = text; nn = 0; no = 0; bad = 0; want = 1;
+    while (1) {
+        spaces();
+        c = *s;
+        if (!c || bad) break;
+        if (nn > 10 || no > 10) { bad = WRONG; break; }
+        if (want) {
+            if (c >= '0' && c <= '9') { numbers[nn] = parse(s); s = digits_end; nn++; want = 0; continue; }
+            if (c == '-') { ops[no] = 'n'; no++; s += 2; continue; }
+            if (c == '(') { ops[no] = '('; no++; s += 2; continue; }
+            if (word("IF(")) { ops[no] = 'I'; no++; continue; }
+            f = word("SUM(") ? 1 : word("AVERAGE(") ? 2 : word("MIN(") ? 3 : word("MAX(") ? 4 : word("COUNT(") ? 5 : 0;
+            if (f) { numbers[nn] = block(f); nn++; want = 0; continue; }
+            r = reference();
+            if (r < 0) { bad = WRONG; break; }
+            if (state[r] == WAITING || state[r] > TEXT) { bad = state[r]; break; }
+            if (state[r] == TEXT) { bad = WRONG; break; }
+            numbers[nn] = value[r]; nn++; want = 0;
+            continue;
+        }
+        s += 2;
+        if (c == ')' || c == ',') {
+            while (no && ops[no - 1] != '(' && ops[no - 1] != 'I') apply();
+            if (!no) { bad = WRONG; break; }
+            if (c == ',') { if (ops[no - 1] != 'I') bad = WRONG; want = 1; continue; }
+            no--;
+            if (ops[no] == 'I') {                     // condition, then, else
+                if (nn < 3) { bad = WRONG; break; }
+                nn -= 2;
+                numbers[nn - 1] = numbers[nn - 1] ? numbers[nn] : numbers[nn + 1];
+            }
+            continue;
+        }
+        if (c != '+' && c != '-' && c != '*' && c != '/' && c != '<' && c != '>' && c != '=') { bad = WRONG; break; }
+        while (no && rank(ops[no - 1]) >= rank(c)) apply();
+        ops[no] = c; no++; want = 1;
+    }
+    while (no && !bad) { if (ops[no - 1] == '(' || ops[no - 1] == 'I') bad = WRONG; else apply(); }
+    if (!bad && (nn != 1 || want)) bad = WRONG;
+    return numbers[0];
+}
+
+// Every formula whose cells are known can be worked out. Those that are left at the end need each other.
+void recalculate() {
+    int c, t, more, v;
+    for (c = 0; c < CELLS; c++) {
+        t = cell_text(c);
+        if (!*t) { state[c] = EMPTY; value[c] = 0; }
+        else if (*t == '=') state[c] = WAITING;
+        else {
+            v = parse(t);
+            state[c] = *digits_end || digits_end == t || *t == '-' && digits_end == t + 2 ? TEXT : NUMBER;
+            value[c] = state[c] == NUMBER ? v : 0;
+        }
+    }
+    more = 1;
+    while (more) {
+        more = 0;
+        for (c = 0; c < CELLS; c++) if (state[c] == WAITING) {
+            v = calculate(cell_text(c) + 2);
+            if (bad != WAITING) { state[c] = bad ? bad : NUMBER; value[c] = v; more = 1; }
+        }
+    }
+    for (c = 0; c < CELLS; c++) if (state[c] == WAITING) state[c] = LOOP;
+}
+
+// ---- the window
+void show(int c, int r) {
+    int x, y, i, t, v, n;
+    if (c < left || r < top || c >= left + SEEN_C || r >= top + SEEN_R) return;
+    x = X0 + (c - left) * CW; y = Y0 + (r - top) * CH;
+    i = r * COLS + c; v = state[i];
+    fill(x, y, CW - 1, CH - 1, c == col && r == row ? CYAN : WHITE);
+    if (!v) return;
+    t = v == TEXT ? cell_text(i) : v == NUMBER ? signed_number(value[i]) : problems[v];
+    if (v == TEXT) {
+        x += 2;
+        for (n = 0; *t && n < 7; n++) { letter(x, y + 1, *t, BLACK + CLEAR); x += 6; t += 2; }
+    } else text(x + CW - 3 - 6 * length(t), y + 1, t, (v > TEXT ? RED : *(cell_text(i)) == '=' ? BLUE : BLACK) + CLEAR);
+}
+void heads() {
+    int i, c;
+    fill(0, 12, 256, 10, SILVER); fill(0, Y0, X0, 160, SILVER);
+    for (i = 0; i < SEEN_C; i++) { c = left + i == col ? RED + CLEAR : BLACK + CLEAR; letter(X0 + i * CW + 20, 13, 'A' + left + i, c); }
+    for (i = 0; i < SEEN_R; i++) { c = top + i == row ? RED + CLEAR : BLACK + CLEAR; number_at(2, Y0 + 1 + i * CH, top + i + 1, 2, c); }
+}
+void content() {                                      // the line at the top
+    fill(0, 0, 256, 12, NAVY);
+    letter(3, 2, 'A' + col, YELLOW + CLEAR); text(9, 2, number(row + 1), YELLOW + CLEAR);
+    text(30, 2, editing ? edit : cell_text(row * COLS + col), WHITE + CLEAR);
+    if (editing) fill(30 + 6 * at, 10, 6, 1, YELLOW);
+    else { text(195, 2, "OPEN", SILVER + CLEAR); text(228, 2, "SAVE", (doc_changed ? YELLOW : SILVER) + CLEAR); }
+}
+void all() {
+    int r, c;
+    fill(0, Y0, 256, 170, SILVER);
+    heads();
+    for (r = top; r < top + SEEN_R; r++) for (c = left; c < left + SEEN_C; c++) show(c, r);
+    status(doc_title());
+    content();
+}
+void go(int c, int r) {
+    int old_c, old_r, moved;
+    old_c = col; old_r = row;
+    col = larger(0, smaller(COLS - 1, c)); row = larger(0, smaller(ROWS - 1, r));
+    moved = left + top * 64;
+    if (col < left) left = col;
+    if (col >= left + SEEN_C) left = col - SEEN_C + 1;
+    if (row < top) top = row;
+    if (row >= top + SEEN_R) top = row - SEEN_R + 1;
+    if (moved != left + top * 64) { all(); return; }
+    show(old_c, old_r); show(col, row); heads(); content();
+}
+void put(int text) {                                  // into the chosen cell
+    copy(cell_text(row * COLS + col), text);
+    doc_changed = 1;
+    recalculate();
+    all();
+}
+void begin(int k) {
+    editing = 1;
+    if (k) { edit[0] = k; edit[1] = 0; } else copy(edit, cell_text(row * COLS + col));
+    at = length(edit);
+    content();
+}
+void edit_key(int k) {
+    int i;
+    if (k == KEY_ESC) { editing = 0; content(); return; }
+    if (k == KEY_ENTER || k == KEY_UP || k == KEY_DOWN || k == KEY_TAB) {
+        editing = 0;
+        put(edit);
+        go(col + (k == KEY_TAB), row + (k == KEY_UP ? -1 : k != KEY_TAB));
+        return;
+    }
+    if (k == KEY_LEFT && at) at--;
+    if (k == KEY_RIGHT && edit[at]) at++;
+    if (k == KEY_HOME) at = 0;
+    if (k == KEY_END) at = length(edit);
+    if (k == KEY_BACK && at) { at--; move_words(edit + 2 * at, edit + 2 * at + 2, length(edit + 2 * at)); }
+    if (k == KEY_DELETE && edit[at]) move_words(edit + 2 * at, edit + 2 * at + 2, length(edit + 2 * at));
+    if (k >= ' ' && k < 127 && length(edit) < LONG - 1) {
+        i = length(edit) + 1 - at;
+        move_words(edit + 2 * at + 2, edit + 2 * at, i);
+        edit[at] = k; at++;
+    }
+    content();
+}
+// The formula of one cell for another: its references move by as many columns and rows, except after a $
+int moved_text[40];
+void moved_copy(int from, int dc, int dr) {
+    int t, out, c, r, fixed;
+    t = cell_text(from); out = moved_text;
+    if (*t != '=') { copy(out, t); return; }
+    while (*t) {
+        c = upper(*t) - 'A';
+        fixed = t != cell_text(from) && *(t - 2) == '$';
+        if (c < 0 || c >= COLS || t[1] != '$' && (t[1] < '0' || t[1] > '9')) { *out = *t; out += 2; t += 2; continue; }
+        if (!fixed) c = larger(0, smaller(COLS - 1, c + dc));
+        *out = 'A' + c; out += 2; t += 2;
+        fixed = *t == '$';
+        if (fixed) { *out = '$'; out += 2; t += 2; }
+        r = parse(t); t = digits_end;
+        if (!fixed) r = larger(1, smaller(ROWS, r + dr));
+        copy(out, number(r));
+        out += 2 * length(out);
+    }
+    *out = 0;
+    moved_text[LONG - 1] = 0;
+}
+void copy_above() { if (row) { moved_copy((row - 1) * COLS + col, 0, 1); put(moved_text); go(col, row + 1); } }
+int kept_from, has_kept;
+void chart() {                                        // the numbers around this one, as bars
+    int a, b, i, most, w, h, v;
+    a = row; b = row;
+    if (state[row * COLS + col] != NUMBER) { status("Choose a cell with a number"); return; }
+    while (a && state[(a - 1) * COLS + col] == NUMBER) a--;
+    while (b < ROWS - 1 && state[(b + 1) * COLS + col] == NUMBER) b++;
+    most = 1;
+    for (i = a; i <= b; i++) most = larger(most, absolute(value[i * COLS + col]));
+    fill(0, 12, 256, 180, NAVY);
+    w = smaller(40, 236 / (b - a + 1));
+    fill(8, 168, 240, 1, SILVER);
+    for (i = a; i <= b; i++) {
+        v = value[i * COLS + col];
+        h = most > 400 ? absolute(v) / (most / 100 + 1) : absolute(v) * 100 / most;
+        h = h * 13 / 10;
+        fill(10 + (i - a) * w, 168 - h, larger(1, w - 3), h, v < 0 ? RED : CYAN);
+        if (w > 12) { text(10 + (i - a) * w, 158 - h, signed_number(v), WHITE + CLEAR); text(10 + (i - a) * w, 171, number(i + 1), SILVER + CLEAR); }
+    }
+    status("Any key goes back");
+    while (wait_event() != KEY) ;
+    all();
+}
+
+// ---- files: 0x5441, then for each cell its number, its length and its characters
+int head[2];
+void store() {
+    int c, f, well, n;
+    if (!doc_where()) { all(); return; }
+    f = open(doc_answer, 1);
+    well = f != FAILED;
+    if (well) {
+        head[0] = 0x5441;
+        well = write(f, head, 1) == 1;
+        for (c = 0; c < CELLS && well; c++) if (cells[c * LONG]) {
+            n = length(cell_text(c));
+            head[0] = c; head[1] = n;
+            well = write(f, head, 2) == 2 && write(f, cell_text(c), n) == n;
+        }
+        close(f);
+    }
+    doc_written(well);
+    all();
+}
+int read_table(int path) {                            // 1 if it is one
+    int f, c, n;
+    f = open(path, 0);
+    if (f == FAILED) return 0;
+    if (read(f, head, 1) != 1 || head[0] != 0x5441) { close(f); return 0; }
+    clear(cells, CELLS * LONG);
+    while (read(f, head, 2) == 2) {
+        c = head[0]; n = head[1];
+        if (!below(c, CELLS) || !below(n, LONG)) break;
+        if (read(f, cell_text(c), n) != n) break;
+    }
+    close(f);
+    return 1;
+}
+int may_go() {
+    int q;
+    q = doc_question();
+    if (q == 2) store();
+    if (!q) all();
+    return q == 1 || q == 2 && !doc_changed;
+}
+void load() {
+    if (!may_go()) return;
+    copy(doc_answer, doc_folder);
+    if (ask("Open", doc_answer, 34)) {
+        ending(doc_answer, doc_ending);
+        if (read_table(doc_answer)) { copy(doc_name, doc_answer); doc_changed = 0; recalculate(); col = 0; row = 0; left = 0; top = 0; }
+        else { status("This is not a table"); wait_key(); }
+    }
+    all();
+}
+void main() {
+    int e, k;
+    doc_folder = "/DOCUMENTS/"; doc_ending = ".TAB";
+    if (argument(doc_answer)) { copy(doc_name, doc_answer); read_table(doc_answer); }
+    recalculate();
+    all();
+    while (1) {
+        e = wait_event();
+        k = ev_key;
+        if (e == WHEEL_UP) go(col, row - 3);
+        if (e == WHEEL_DOWN) go(col, row + 3);
+        if (e == PRESS) {
+            if (editing) edit_key(KEY_ENTER);
+            if (ev_y < 12) { if (ev_x >= 226) store(); else if (ev_x >= 192) load(); else begin(0); }
+            else if (ev_y >= Y0 && ev_x >= X0) go(left + smaller(SEEN_C - 1, (ev_x - X0) / CW), top + smaller(SEEN_R - 1, (ev_y - Y0) / CH));
+        }
+        if (e != KEY) continue;
+        if (k == KEY_CLOSE) { if (may_go()) return; continue; }
+        if (editing) { edit_key(k); continue; }
+        if (k == KEY_LEFT) go(col - 1, row);
+        else if (k == KEY_RIGHT || k == KEY_TAB) go(col + 1, row);
+        else if (k == KEY_UP) go(col, row - 1);
+        else if (k == KEY_DOWN) go(col, row + 1);
+        else if (k == KEY_PAGE_UP) go(col, row - SEEN_R);
+        else if (k == KEY_PAGE_DOWN) go(col, row + SEEN_R);
+        else if (k == KEY_HOME) go(0, row);
+        else if (k == KEY_ENTER) begin(0);
+        else if (k == KEY_DELETE || k == KEY_BACK) put("");
+        else if (k == KEY_CTRL + 4) copy_above();
+        else if (k == KEY_CTRL + 3) { kept_from = row * COLS + col; has_kept = 1; status("Copied. Ctrl+V puts it into another cell"); }
+        else if (k == KEY_CTRL + 22 && has_kept) { moved_copy(kept_from, col - kept_from % COLS, row - kept_from / COLS); put(moved_text); }
+        else if (k == KEY_CTRL + 7) chart();
+        else if (k == KEY_CTRL + 19) store();
+        else if (k == KEY_CTRL + 15) load();
+        else if (k >= ' ' && k < 127) begin(k);
+    }
+}

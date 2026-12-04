@@ -254,6 +254,32 @@ def programs() -> dict[str, App]:
     return out
 
 
+# The examples on the disk are written as plain text in apps/files. The formats are those of the programs that open them.
+
+def _song(text: str) -> list[int]:
+    first, *lines = text.splitlines()
+    _, tempo, _, shape = first.split()
+    notes = []
+    for note in " ".join(lines).split():
+        name, length = note.split("/")
+        pitch = 63 if name == "-" else ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"].index(name[:-1]) + 12 * (int(name[-1]) - 3)
+        notes.append(pitch << 8 | int(length))
+    return [0x534E, int(tempo), int(shape), len(notes), *notes]
+
+
+def _table(text: str) -> list[int]:
+    out = [0x5441]
+    for line in text.splitlines():
+        cell, content = line.split(" ", 1)
+        out += [(int(cell[1:]) - 1) * 12 + ord(cell[0]) - 65, len(content), *map(ord, content)]
+    return out
+
+
+def _records(text: str) -> list[int]:
+    rows = [line.split("|") for line in text.splitlines()]
+    return [0x5245, len(rows) - 1, *(ord(c) for row in rows for value in row for c in value.ljust(24, "\0"))]
+
+
 @lru_cache
 def original() -> tuple[int, ...]:
     """The file system the computer is delivered with."""
@@ -268,7 +294,7 @@ def original() -> tuple[int, ...]:
     for path in sorted(files.rglob("*.*")) if files.exists() else []:
         text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
         name = "/" + path.relative_to(files).as_posix().upper()
-        fs.put(name, [int(w, 16) for w in text.split()] if path.suffix == ".sng" else [ord(c) for c in text])
+        fs.put(name, {".sng": _song, ".tab": _table, ".rec": _records}.get(path.suffix, lambda t: [ord(c) for c in t])(text))
     return tuple(fs.words)
 
 
@@ -320,6 +346,22 @@ def processes(machine: Machine) -> dict:
 
 # ---------------------------------------------------------------- what stays when everything is switched off
 
+def renewed(words: list[int]) -> list[int]:
+    """A kept disk with the programs of this version. Files of the user and their other programs stay as they are."""
+    fs = FileSystem(words)
+    if not fs.valid:
+        return words
+    for path, app in programs().items():
+        e = fs.find(path)
+        if e and (not e.protected or fs.content(e) == app.words):
+            continue
+        try:
+            fs.put(path, app.words, protected=True)
+        except ValueError:                                     # no room: the old one stays
+            break
+    return fs.words
+
+
 class Drive:
     """The disk of the computer as a file of this project. Only the file system is kept, not the swap area."""
 
@@ -336,7 +378,7 @@ class Drive:
         if len(data) != 2 * FileSystem.WORDS:
             return list(original())
         self.saved = data
-        return list(array("H", data))
+        return renewed(list(array("H", data)))
 
     def save(self, machine: Machine) -> bool:
         """Keep the file system if it has changed. The old file is replaced only when the new one is complete."""

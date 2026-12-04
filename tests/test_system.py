@@ -308,3 +308,16 @@ def test_closing_the_only_program_leaves_the_kernel_waiting(wait):
     c.open(TERMINAL)
     c.command("ver")
     assert "V16/OS" in c.text()
+
+
+def test_a_kept_disk_gets_the_programs_of_this_version_and_keeps_everything_else():
+    fs = system.FileSystem(list(system.original()))
+    path = "/PROGRAMS/UTILITIES/CLOCK.APP"
+    fs.put(path, [1, 2, 3], protected=True)                       # an older version
+    fs.remove("/PROGRAMS/GAMES/FROG.APP")
+    fs.put("/PROGRAMS/GAMES/PONG.APP", [7] * 20)                  # the user wrote their own over it
+    fs.put("/DOCUMENTS/MINE.TXT", [65, 66])
+    new = system.FileSystem(system.renewed(fs.words))
+    assert new.content(new.find(path)) == system.programs()[path].words and new.find("/PROGRAMS/GAMES/FROG.APP")
+    assert new.content(new.find("/PROGRAMS/GAMES/PONG.APP")) == [7] * 20
+    assert new.content(new.find("/DOCUMENTS/MINE.TXT")) == [65, 66] and new.check() == []

@@ -1,0 +1,201 @@
+//! title: Music
+//! about: A piano, and a roll of notes that the sound controller plays
+//! folder: /PROGRAMS/EDITORS
+//! icon: music
+//! flags: ask
+//! keys: Z S X D C V G B H N J M , and Q 2 W 3 E R 5 T 6 Y 7 U are the piano, Space plays, Enter is a rest, [ ] length, Tab sound, arrows change, Ctrl+S saves
+
+use doc;
+
+// A song is a row of notes: pitch * 256 + length. The pitch counts half tones from C3, 63 is a rest. The length is in sixteenths.
+const MOST = 2000, REST = 63, ROLL = 14, ROWS = 37, KEYS_Y = 134, STEP = 5;
+int song[2004];                                       // 0x534E, tempo, shape of the sound, how many notes, then the notes
+int count, tempo, shape, at, first, long, playing, left_ms, then;
+int hertz[] = {131, 139, 147, 156, 165, 175, 185, 196, 208, 220, 233, 247, 262, 277, 294, 311, 330, 349, 370, 392, 415, 440, 466, 494,
+               523, 554, 587, 622, 659, 698, 740, 784, 831, 880, 932, 988, 1047};
+int black[] = {0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0};
+int white_of[] = {0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6};                // the white key of, or to the left of, each half tone
+int tone_of_white[] = {0, 2, 4, 5, 7, 9, 11};
+int piano[] = "zsxdcvgbhnjm,l.;/";
+int piano_high[] = "q2w3er5t6y7ui9o0p";
+int shapes[] = {"SQUARE", "SAW", "TRIANGLE", "NOISE"};
+int names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+int colours[] = {CYAN, LIME, YELLOW, PINK};
+
+int pitch(int i) { return song[4 + i] >> 8; }
+int size(int i) { return song[4 + i] & 255; }
+
+void bar() {
+    fill(0, 0, 256, 13, NAVY);
+    fill(2, 1, 32, 11, playing ? RED : GREEN); text(6, 3, playing ? "STOP" : "PLAY", WHITE + CLEAR);
+    text(42, 3, shapes[shape], colours[shape] + CLEAR);
+    text(100, 3, "SPEED", SILVER + CLEAR); number_at(133, 3, tempo, 3, WHITE + 16 * NAVY);
+    text(160, 3, "1/", SILVER + CLEAR); text(172, 3, number(16 / long), WHITE + CLEAR);
+    text(202, 3, "OPEN", SILVER + CLEAR); text(231, 3, "SAVE", (doc_changed ? YELLOW : SILVER) + CLEAR);
+}
+void column(int i, int x) {                           // note i on the roll, x: where it begins
+    int w, p;
+    if (i >= count) return;
+    w = size(i) * STEP; p = pitch(i);
+    if (p == REST) fill(x, ROLL + 56, w - 1, 1, GREY);
+    else fill(x, ROLL + (ROWS - 1 - p) * 3 + 1, w - 1, 4, i == at ? WHITE : colours[shape]);
+}
+void roll() {                                         // from note `first`, as many as there is room for
+    int i, x, r;
+    fill(0, ROLL, 256, KEYS_Y - ROLL, BLACK);
+    for (r = 0; r < ROWS; r++) if (black[r % 12]) fill(0, ROLL + (ROWS - 1 - r) * 3 + 1, 256, 3, NAVY);
+    x = 2;
+    for (i = first; i <= count && x < 256; i++) {
+        if (i == at) fill(x - 1, ROLL, 1, KEYS_Y - ROLL, RED);
+        column(i, x);
+        if (i < count) x += size(i) * STEP;
+    }
+}
+int key_x(int p) { return (p / 12 * 7 + white_of[p % 12]) * 12 + 2; }
+void black_key(int p, int down) { if (p >= 0 && p < 37) if (black[p % 12]) fill(key_x(p) + 7, KEYS_Y, 7, 28, down ? colours[shape] : BLACK); }
+void one_key(int p, int down) {                       // a key of the piano: three octaves
+    if (black[p % 12]) { black_key(p, down); return; }
+    fill(key_x(p), KEYS_Y, 11, 46, down ? colours[shape] : WHITE);
+    black_key(p - 1, 0); black_key(p + 1, 0);
+}
+void keyboard() {
+    int p;
+    fill(0, KEYS_Y, 256, 48, GREY);
+    for (p = 0; p < 37; p++) if (!black[p % 12]) fill(key_x(p), KEYS_Y, 11, 46, WHITE);
+    for (p = 0; p < 37; p++) black_key(p, 0);
+}
+int lit;
+void press(int p) { if (lit < 37) one_key(lit, 0); lit = p; if (p < 37) one_key(p, 1); }
+int length_ms(int sixteenths) { return sixteenths * (15000 / tempo) + sixteenths * (15000 % tempo) / tempo; }     // tempo: quarter notes a minute
+void sound(int p, int sixteenths) { if (p < 37) tone(hertz[p], length_ms(sixteenths) - 12); press(p); }
+
+void show_from_at() {                                 // the cursor stays on the roll
+    int i, x;
+    if (at < first) first = larger(0, at - 4);
+    x = 0;
+    for (i = first; i < at; i++) x += size(i) * STEP;
+    if (x > 230) first = at - (playing ? 0 : 10);
+    if (first < 0) first = 0;
+    roll();
+}
+void insert(int p) {
+    if (count == MOST) { status("The song is full"); return; }
+    move_words(song + 8 + 2 * at + 2, song + 8 + 2 * at, count - at);
+    song[4 + at] = p * 256 + long;
+    count++; at++; doc_changed = 1;
+    sound(p, long);
+    show_from_at(); bar();
+}
+void change(int v) { if (at < count) { song[4 + at] = v; doc_changed = 1; sound(v >> 8, v & 255); roll(); } }
+void info() {
+    int p;
+    if (at == count) { status(doc_title()); return; }
+    p = pitch(at);
+    status(p == REST ? "Rest" : names[p % 12]);
+    if (p != REST) { letter(22, 183, '3' + p / 12, WHITE + CLEAR); text(40, 183, number(hertz[p]), SILVER + CLEAR); text(70, 183, "hertz", SILVER + CLEAR); }
+    text(130, 183, number(size(at)), WHITE + CLEAR); text(146, 183, "sixteenths", SILVER + CLEAR);
+}
+void stop() { playing = 0; tone(0, 0); press(99); bar(); roll(); info(); }
+void play() {
+    if (at >= count) { at = 0; first = 0; }
+    if (!count) return;
+    playing = 1; left_ms = 0; then = ticks();
+    bar();
+}
+void go_on() {                                        // called 60 times a second while the song plays
+    int now;
+    now = ticks();
+    left_ms -= now - then;
+    then = now;
+    if (left_ms > 0) return;
+    if (at >= count) { stop(); return; }
+    sound(pitch(at), size(at));
+    left_ms += length_ms(size(at));
+    show_from_at();
+    at++;
+}
+void settings() { song[0] = 0x534E; song[1] = tempo; song[2] = shape; song[3] = count; }
+void taken(int n) {                                   // a file was read
+    if (n == FAILED || n < 4 || song[0] != 0x534E) { count = 0; tempo = 120; shape = 0; }
+    else { tempo = larger(40, smaller(240, song[1])); shape = song[2] & 3; count = smaller(song[3], n - 4); }
+    at = 0; first = 0;
+    *0xF838 = shape;
+}
+void all() { bar(); keyboard(); show_from_at(); info(); }
+void store() { settings(); doc_save(song, count + 4); all(); }
+int may_go() {
+    int q;
+    q = doc_question();
+    if (q == 2) store();
+    if (!q) all();
+    return q == 1 || q == 2 && !doc_changed;
+}
+void load() { int n; if (may_go()) { n = doc_open(song, 2004); if (n != FAILED) taken(n); all(); } }
+void next_shape() { shape = (shape + 1) & 3; *0xF838 = shape; doc_changed = 1; all(); }
+void faster(int by) { tempo = larger(40, smaller(240, tempo + by)); doc_changed = 1; bar(); }
+
+int find(int s, int c) { int i; for (i = 0; s[i]; i++) if (s[i] == c) return i; return -1; }
+int key_at(int x, int y) {                            // the half tone under the mouse
+    int p;
+    if (y < KEYS_Y + 28) for (p = 0; p < 37; p++) if (black[p % 12]) if (x >= key_x(p) + 7 && x < key_x(p) + 14) return p;
+    x = larger(0, x - 1) / 12;
+    return smaller(36, x / 7 * 12 + tone_of_white[x % 7]);
+}
+int note_at(int px) {
+    int i, x;
+    x = 2;
+    for (i = first; i < count; i++) { x += size(i) * STEP; if (px < x) return i; }
+    return count;
+}
+void command(int k) {
+    int p, v;
+    if (k == ' ') { if (playing) stop(); else play(); return; }
+    if (playing) stop();
+    p = find(piano, k);
+    if (p >= 0) { insert(p); return; }
+    p = find(piano_high, k);
+    if (p >= 0) { insert(p + 12); return; }
+    v = at < count ? song[4 + at] : 0;
+    if (k == KEY_LEFT && at) at--;
+    if (k == KEY_RIGHT && at < count) at++;
+    if (k == KEY_HOME) { at = 0; first = 0; }
+    if (k == KEY_END) at = count;
+    if (k == KEY_UP && v && (v >> 8) < 36) change(v + 256);
+    if (k == KEY_DOWN && v && v >= 256 && (v >> 8) != REST) change(v - 256);
+    if (k == KEY_BACK && at) { at--; k = KEY_DELETE; }
+    if (k == KEY_DELETE && at < count) { move_words(song + 8 + 2 * at, song + 10 + 2 * at, count - at - 1); count--; doc_changed = 1; }
+    if (k == KEY_ENTER) insert(REST);
+    if (k == KEY_TAB) next_shape();
+    if (k == '+' || k == '=') faster(5);
+    if (k == '-') faster(-5);
+    if (k == '[' && long > 1) { long = long / 2; bar(); }
+    if (k == ']' && long < 16) { long = long * 2; bar(); }
+    if (k == KEY_CTRL + 19) { store(); return; }
+    if (k == KEY_CTRL + 15) { load(); return; }
+    show_from_at(); bar(); info();
+}
+void main() {
+    int e, i;
+    doc_folder = "/DOCUMENTS/"; doc_ending = ".SNG";
+    long = 4; lit = 99;
+    taken(doc_given(song, 2004));
+    all();
+    while (1) {
+        e = event();
+        if (playing) go_on();
+        if (!e) { frame(); continue; }
+        if (e == KEY) { if (ev_key != KEY_CLOSE) command(ev_key); else { if (playing) stop(); if (may_go()) return; } }
+        if (e == PRESS) {
+            if (ev_y < 13) {
+                if (ev_x < 36) command(' ');
+                else if (ev_x < 98) next_shape();
+                else if (ev_x < 156) faster(ev_button == 2 ? -5 : 5);
+                else if (ev_x < 198) { long = long == 1 ? 16 : long / 2; bar(); }
+                else if (ev_x < 228) command(KEY_CTRL + 15);
+                else command(KEY_CTRL + 19);
+            } else if (ev_y < KEYS_Y) { i = note_at(ev_x); if (playing) stop(); at = i; show_from_at(); info(); if (at < count) sound(pitch(at), size(at)); }
+            else if (ev_y < 182) { i = key_at(ev_x, ev_y); if (playing) stop(); insert(i); }
+        }
+        if (e == RELEASE && !playing) press(99);
+    }
+}

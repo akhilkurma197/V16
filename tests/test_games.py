@@ -2,29 +2,19 @@
 
 import pytest
 
-from computer import KEYS, Computer
+from computer import KEYS, Open
 from v16 import system
 
 GAMES = {p.rpartition("/")[2][:-4]: p for p in system.programs() if p.startswith("/PROGRAMS/GAMES/")}
 
 
-class Player(Computer):
-    """Somebody who plays one game. `self["name"]` is a variable of the game, `self.array(name, n)` several words."""
+class Player(Open):
+    """Somebody who plays one game."""
 
     def __init__(self, game: str, level: int = 2, **more):
-        super().__init__(**more)
-        self.path = GAMES[game]
-        self.symbols = system.programs()[self.path].program.symbols
-        self.open(self.path)
+        super().__init__(GAMES[game], wait=500, **more)
         self.type(f"{level}<enter>", 60)
         self.down = set()
-
-    def __getitem__(self, name: str) -> int:
-        v = self.machine.read(self.symbols[f"G_{name.upper()}"])[0]
-        return v - 65536 if v & 0x8000 else v
-
-    def array(self, name: str, n: int) -> list[int]:
-        return [v - 65536 if v & 0x8000 else v for v in self.machine.read(self.symbols[f"G_{name.upper()}"], n)]
 
     def hold(self, *keys: str) -> None:
         """Exactly these keys are down."""
@@ -41,10 +31,6 @@ class Player(Computer):
         name = self.path.rpartition("/")[2][:-4]
         content = self.content(f"/DATA/{name}.HI")
         return content[0] if content else None
-
-    def dots(self):
-        d = self.machine.devices()
-        return self.machine.dots(d["surface"], d["show_row"], 192)
 
 
 def test_there_are_thirteen_games_with_a_description_for_the_arcade():

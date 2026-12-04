@@ -1,0 +1,153 @@
+//! title: Clock
+//! about: The time, an alarm, a stopwatch and a countdown
+//! folder: /PROGRAMS/UTILITIES
+//! icon: clock
+//! keys: Tab or 1 to 3 choose, Space starts and stops, L lap, R zero, arrows set the alarm and the countdown
+
+use ui;
+use trig;
+
+int mode, old_second, hand_h, hand_m, hand_s;
+int alarm_h, alarm_m, alarm_on, ringing;
+int since, passed, seconds_gone, running, laps[6], lap_s[6], lap_count;               // stopwatch: whole seconds and milliseconds
+int left_s, set_s, down_ms, counting;
+int tabs[] = {"CLOCK", "STOPWATCH", "COUNTDOWN"};
+int weekdays[] = {"Saturday", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"};
+
+void two(int x, int y, int n, int colour) { number_at(x, y, n, 2, colour); }
+void hand(int a, int long, int colour) {
+    line(76, 100, 76 + scaled(sine(a), long), 100 - scaled(cosine(a), long), colour);
+}
+void hands(int on) {
+    hand(hand_h, 34, on ? WHITE : NAVY); hand(hand_h + 1, 34, on ? WHITE : NAVY);
+    hand(hand_m, 52, on ? SILVER : NAVY);
+    hand(hand_s, 54, on ? RED : NAVY);
+}
+void face() {
+    int i, x, y;
+    fill(8, 32, 136, 136, NAVY);
+    for (i = 0; i < 60; i++) {
+        x = 76 + scaled(sine(i * 64 / 15), 64); y = 100 - scaled(cosine(i * 64 / 15), 64);
+        if (i % 5) dot(x, y, GREY); else fill(x - 1, y - 1, 3, 3, i % 15 ? SILVER : WHITE);
+    }
+}
+void clock_now() {
+    int s;
+    s = seconds();
+    if (s == old_second) return;
+    old_second = s;
+    hands(0);
+    hand_s = s * 64 / 15; hand_m = minutes() * 64 / 15 + s / 15; hand_h = (hours() % 12) * 64 / 3 + minutes() / 3;
+    hands(1);
+    letters(2);
+    two(156, 50, hours(), WHITE); text(180, 50, ":", WHITE); two(192, 50, minutes(), WHITE);
+    letters(1);
+    two(222, 56, s, RED);
+    if (alarm_on && hours() == alarm_h && minutes() == alarm_m && !s) ringing = 30;
+    if (ringing) { ringing--; tone(s & 1 ? 880 : 1175, 500); }
+}
+void alarm_shown() {
+    fill(150, 100, 100, 60, BLACK);
+    text(156, 104, "Alarm", SILVER + CLEAR);
+    letters(2);
+    two(156, 118, alarm_h, alarm_on ? YELLOW : GREY); text(180, 118, ":", alarm_on ? YELLOW : GREY); two(192, 118, alarm_m, alarm_on ? YELLOW : GREY);
+    letters(1);
+    text(156, 140, alarm_on ? "on" : "off", (alarm_on ? YELLOW : GREY) + CLEAR);
+    text(156, 152, "Space, arrows", GREY + CLEAR);
+}
+void big(int a, int b, int colour) { letters(4); two(44, 60, a, colour); text(92, 60, ":", colour); two(116, 60, b, colour); letters(1); }
+
+void watch_update() {
+    int now;
+    if (running) {
+        now = ticks();
+        passed += now - since; since = now;
+        while (passed >= 1000) { passed -= 1000; seconds_gone++; }
+    }
+    big(seconds_gone / 60 % 100, seconds_gone % 60, WHITE);
+    letters(2); two(172, 76, passed / 10, CYAN); letters(1);
+}
+void lap_list() {
+    int i;
+    fill(40, 108, 180, 66, BLACK);
+    for (i = 0; i < smaller(lap_count, 6); i++) {
+        text(44, 108 + i * 11, "Lap", SILVER + CLEAR); two(68, 108 + i * 11, lap_count - i, SILVER);
+        two(110, 108 + i * 11, lap_s[i] / 60, WHITE); text(122, 108 + i * 11, ":", WHITE); two(128, 108 + i * 11, lap_s[i] % 60, WHITE);
+        text(140, 108 + i * 11, ".", WHITE); two(146, 108 + i * 11, laps[i] / 10, WHITE);
+    }
+}
+void countdown_update() {
+    int now;
+    if (counting) {
+        now = ticks();
+        down_ms += now - since; since = now;
+        while (down_ms >= 1000 && counting) {
+            down_ms -= 1000; left_s--;
+            if (!left_s) { counting = 0; ringing = 8; }
+        }
+    }
+    big(left_s / 60, left_s % 60, left_s ? WHITE : RED);
+    fill(44, 104, 168, 6, NAVY);
+    if (set_s) fill(44, 104, left_s / 10 * 168 / larger(1, set_s / 10), 6, CYAN);
+    if (ringing && !counting) { if (ticks() - since & 512) { ringing--; since = ticks(); tone(ringing & 1 ? 988 : 1319, 300); } }
+}
+void all() {
+    int i;
+    fill(0, 0, 256, 192, BLACK);
+    for (i = 0; i < 3; i++) { fill(i * 85 + 1, 2, 84, 15, i == mode ? BLUE : NAVY); text(i * 85 + 43 - 3 * length(tabs[i]), 6, tabs[i], WHITE + CLEAR); }
+    ringing = 0;
+    if (mode == 0) {
+        face(); old_second = 99;
+        text(156, 36, weekdays[*0xF82C % 7], SILVER + CLEAR);
+        alarm_shown();
+    } else status(mode == 1 ? "Space start and stop   L lap   R zero" : "Up, down: minutes  Left, right: 10 s");
+    if (mode == 1) lap_list();
+}
+void command(int k) {
+    int i;
+    if (k == KEY_TAB) { mode = (mode + 1) % 3; all(); return; }
+    if (k >= '1' && k <= '3') { mode = k - '1'; all(); return; }
+    if (mode == 0) {
+        if (ringing) { ringing = 0; return; }
+        if (k == ' ') alarm_on = !alarm_on;
+        if (k == KEY_UP) alarm_h = (alarm_h + 1) % 24;
+        if (k == KEY_DOWN) alarm_h = (alarm_h + 23) % 24;
+        if (k == KEY_RIGHT) alarm_m = (alarm_m + 1) % 60;
+        if (k == KEY_LEFT) alarm_m = (alarm_m + 59) % 60;
+        alarm_shown();
+    }
+    if (mode == 1) {
+        if (k == ' ') { watch_update(); running = !running; since = ticks(); }
+        if (k == 'r' || k == 'R') { running = 0; passed = 0; seconds_gone = 0; lap_count = 0; lap_list(); }
+        if (k == 'l' || k == 'L' || k == KEY_ENTER) {
+            watch_update();
+            for (i = 5; i; i--) { laps[i] = laps[i - 1]; lap_s[i] = lap_s[i - 1]; }
+            laps[0] = passed; lap_s[0] = seconds_gone; lap_count++;
+            lap_list();
+        }
+    }
+    if (mode == 2) {
+        ringing = 0;
+        if (k == ' ') { if (!left_s) left_s = set_s; counting = !counting && left_s; since = ticks(); down_ms = 0; }
+        if (!counting) {
+            if (k == KEY_UP) set_s = smaller(5940, set_s + 60);
+            if (k == KEY_DOWN) set_s = larger(0, set_s - 60);
+            if (k == KEY_RIGHT) set_s = smaller(5940, set_s + 10);
+            if (k == KEY_LEFT) set_s = larger(0, set_s - 10);
+            if (k != ' ') left_s = set_s;
+        }
+    }
+}
+void main() {
+    int e;
+    alarm_h = 8; set_s = 180; left_s = 180;
+    all();
+    while (1) {
+        e = event();
+        if (e == KEY) { if (ev_key == KEY_ESC) return; command(ev_key); }
+        if (e == PRESS) { if (ev_y < 18) { mode = smaller(2, ev_x / 85); all(); } else command(mode == 1 && ev_button == 2 ? 'l' : ' '); }
+        if (e) continue;
+        if (mode == 0) clock_now(); else if (mode == 1) watch_update(); else countdown_update();
+        frame();
+    }
+}

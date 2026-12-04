@@ -1,0 +1,251 @@
+//! title: Cards
+//! about: A small database: insert, find, change, sort and delete records
+//! folder: /PROGRAMS/EDITORS
+//! icon: cards
+//! flags: ask
+//! keys: N new card, Enter changes it, F finds, S sorts by the chosen field, Del deletes, T names the fields, Ctrl+S saves
+
+use doc;
+
+// A card has 5 fields of up to 23 characters. The card before the first one holds the names of the fields.
+const FIELDS = 5, WIDE = 24, CARD = 120, MOST = 100, TOP = 26, SEEN = 15;
+int cards[12120];                                     // (MOST + 1) * CARD
+int count, order[100], shown, chosen, top, field;     // order: which cards are shown, one after the other
+int filter[24], words[2], probe[24];
+int at_x[] = {2, 80, 152, 206};                       // three columns fit into a window
+
+int part(int card, int f) { return cards + (card * CARD + f * WIDE) * 2; }          // card 0 holds the names
+int now_card() { return shown ? order[chosen] : -1; }
+
+int lower_of(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+int all_digits(int s) { if (!*s) return 0; while (*s) { if (*s < '0' || *s > '9') return 0; s += 2; } return 1; }
+int compare(int a, int b) {                           // below 0 if a comes first; numbers before words, and by their value
+    int x, y;
+    x = all_digits(a); y = all_digits(b);
+    if (x != y) return y - x;
+    if (x) {                                          // the longer number is the larger one, however long they are
+        while (*a == '0') a += 2;
+        while (*b == '0') b += 2;
+        x = length(a) - length(b);
+        if (x) return x;
+    }
+    while (1) {
+        x = lower_of(*a); y = lower_of(*b);
+        if (x != y) return x - y;
+        if (!x) return 0;
+        a += 2; b += 2;
+    }
+}
+int holds(int text, int what) {                       // what is somewhere in text
+    int a, b;
+    while (1) {
+        a = text; b = what;
+        while (*b && lower_of(*a) == lower_of(*b)) { a += 2; b += 2; }
+        if (!*b) return 1;
+        if (!*text) return 0;
+        text += 2;
+    }
+}
+void choose_cards() {                                 // those that match the search
+    int i, f, ok;
+    shown = 0;
+    for (i = 0; i < count; i++) {
+        ok = !filter[0];
+        for (f = 0; f < FIELDS && !ok; f++) ok = holds(part(i + 1, f), filter);
+        if (ok) { order[shown] = i; shown++; }
+    }
+    chosen = larger(0, smaller(chosen, shown - 1));
+}
+void short_text(int x, int y, int s, int most, int colour) { while (*s && most) { letter(x, y, *s, colour); x += 6; s += 2; most--; } }
+
+void bar() {
+    fill(0, 0, 256, 12, NAVY);
+    text(3, 2, number(shown), WHITE + CLEAR);
+    text(27, 2, filter[0] ? "found:" : shown == 1 ? "card" : "cards", SILVER + CLEAR);
+    if (filter[0]) short_text(69, 2, filter, 12, YELLOW + CLEAR);
+    text(146, 2, "NEW", SILVER + CLEAR); text(172, 2, "FIND", SILVER + CLEAR); text(204, 2, "OPEN", SILVER + CLEAR); text(232, 2, "SAVE", (doc_changed ? YELLOW : SILVER) + CLEAR);
+}
+void line_of(int i) {                                 // line i of the list
+    int y, c, f, paper;
+    y = TOP + (i - top) * 10;
+    if (i < top || i >= top + SEEN) return;
+    paper = i == chosen && i < shown ? BLUE : i & 1 ? BLACK : NAVY;
+    fill(0, y, 256, 10, paper);
+    if (i >= shown) return;
+    c = order[i] + 1;
+    for (f = 0; f < 3; f++) short_text(at_x[f], y + 1, part(c, f), f == 2 ? 17 : 12, WHITE + CLEAR);
+}
+void list() {
+    int i;
+    bar();
+    fill(0, 12, 256, 14, GREY);
+    for (i = 0; i < 3; i++) short_text(at_x[i], 15, part(0, i), 12, (i == field ? YELLOW : WHITE) + CLEAR);
+    for (i = top; i < top + SEEN; i++) line_of(i);
+    fill(0, TOP + SEEN * 10, 256, 6, BLACK);
+    status(doc_title());
+}
+void go(int i) {
+    int old;
+    i = larger(0, smaller(shown - 1, i));
+    old = chosen; chosen = i;
+    if (i < top) { top = i; list(); return; }
+    if (i >= top + SEEN) { top = i - SEEN + 1; list(); return; }
+    line_of(old); line_of(i);
+}
+void sort() {                                         // a Shell sort of the cards themselves
+    int gap, i, j, k, a, b, v;
+    status("Sorting");
+    gap = 40;
+    while (gap) {
+        for (i = gap; i < count; i++) {
+            j = i;
+            while (j >= gap) {
+                a = part(j - gap + 1, field); b = part(j + 1, field);
+                if (compare(a, b) <= 0) break;
+                a = part(j - gap + 1, 0); b = part(j + 1, 0);
+                for (k = 0; k < CARD; k++) { v = a[k]; a[k] = b[k]; b[k] = v; }
+                j -= gap;
+            }
+        }
+        gap = gap / 3;
+    }
+    doc_changed = 1;
+    choose_cards(); list();
+}
+void one(int f, int card, int on) {                   // a field of the open card
+    int y;
+    y = 44 + f * 24;
+    text(24, y, part(0, f), SILVER + 16 * NAVY);
+    fill(84, y - 3, 150, 13, on ? WHITE : SILVER);
+    text(87, y, part(card, f), BLACK + CLEAR);
+}
+// Change a card, or the names of the fields if it is card 0. 1 if something is in it.
+int change(int card) {
+    int f, k, n, s, e, filled, i;
+    fill(12, 22, 232, 150, NAVY); box(12, 22, 232, 150, SILVER);
+    text(24, 28, card ? "Card" : "Names of the fields", YELLOW + CLEAR);
+    for (f = 0; f < FIELDS; f++) one(f, card, 0);
+    status("Enter: next field   Esc: finished");
+    f = 0;
+    while (f < FIELDS) {
+        s = part(card, f);
+        n = length(s);
+        one(f, card, 1);
+        fill(87 + 6 * n, 44 + f * 24, 5, 8, BLUE);
+        e = wait_event();
+        if (e == PRESS) { one(f, card, 0); for (i = 0; i < FIELDS; i++) if (ev_y >= 38 + i * 24 && ev_y < 60 + i * 24) f = i; if (!inside(12, 22, 232, 150)) f = FIELDS; }
+        if (e != KEY) continue;
+        k = ev_key;
+        if (k == KEY_BACK && n) { s[n - 1] = 0; doc_changed = 1; }
+        if (k >= ' ' && k < 127 && n < WIDE - 1) { s[n] = k; s[n + 1] = 0; doc_changed = 1; }
+        if (k == KEY_ENTER || k == KEY_DOWN || k == KEY_TAB) { one(f, card, 0); f++; }
+        if (k == KEY_UP && f) { one(f, card, 0); f--; }
+        if (k == KEY_ESC || k == KEY_CLOSE) f = FIELDS;
+    }
+    filled = 0;
+    for (f = 0; f < FIELDS; f++) if (*(part(card, f))) filled = 1;
+    return filled;
+}
+void remove(int i) {                                  // the cards after it move up
+    move_words(part(i + 1, 0), part(i + 2, 0), (count - i - 1) * CARD);
+    count--; doc_changed = 1;
+}
+void insert() {
+    if (count == MOST) { status("There is no room for more cards"); return; }
+    clear(part(count + 1, 0), CARD);
+    count++;
+    filter[0] = 0;
+    if (!change(count)) count--;
+    choose_cards();
+    chosen = larger(0, shown - 1); top = larger(0, shown - SEEN);
+    list();
+}
+void find() { if (ask("Find", filter, 22)) { choose_cards(); top = 0; chosen = 0; } list(); }
+
+void start() {
+    clear(cards, CARD);
+    copy(part(0, 0), "Name"); copy(part(0, 1), "Group"); copy(part(0, 2), "Note"); copy(part(0, 3), "Phone"); copy(part(0, 4), "More");
+    count = 0;
+}
+
+// ---- files: 0x5245, how many cards, then the names of the fields and the cards, 120 words each
+int read_cards(int path) {
+    int f, n;
+    f = open(path, 0);
+    if (f == FAILED) return 0;
+    n = read(f, words, 2);
+    if (n == 2 && words[0] == 0x5245 && !below(MOST, words[1])) { count = words[1]; read(f, cards, (count + 1) * CARD); } else n = 0;
+    close(f);
+    filter[0] = 0; chosen = 0; top = 0;
+    return n;
+}
+void store() {
+    int f, n, well;
+    if (doc_where()) {
+        f = open(doc_answer, 1);
+        well = f != FAILED;
+        if (well) {
+            words[0] = 0x5245; words[1] = count;
+            n = (count + 1) * CARD;
+            well = write(f, words, 2) == 2 && write(f, cards, n) == n;
+            close(f);
+        }
+        doc_written(well);
+    }
+    list();
+}
+int may_go() {
+    int q;
+    q = doc_question();
+    if (q == 2) store();
+    if (!q) list();
+    return q == 1 || q == 2 && !doc_changed;
+}
+void load() {
+    if (!may_go()) return;
+    copy(doc_answer, doc_folder);
+    if (ask("Open", doc_answer, 34)) {
+        ending(doc_answer, doc_ending);
+        if (read_cards(doc_answer)) { copy(doc_name, doc_answer); doc_changed = 0; } else { status("These are not cards"); wait_key(); }
+    }
+    choose_cards(); list();
+}
+void main() {
+    int e, k, i, last, when;
+    doc_folder = "/DOCUMENTS/"; doc_ending = ".REC";
+    start();
+    if (argument(doc_answer)) { copy(doc_name, doc_answer); read_cards(doc_answer); }
+    choose_cards(); list();
+    last = -1;
+    while (1) {
+        e = wait_event();
+        k = e == KEY ? ev_key : 0;
+        if (e == WHEEL_UP) go(chosen - 3);
+        if (e == WHEEL_DOWN) go(chosen + 3);
+        if (e == PRESS) {
+            if (ev_y < 12) k = ev_x >= 230 ? KEY_CTRL + 19 : ev_x >= 202 ? KEY_CTRL + 15 : ev_x >= 170 ? 'f' : ev_x >= 144 ? 'n' : 0;
+            else if (ev_y < TOP) { field = ev_x >= at_x[2] ? 2 : ev_x >= at_x[1] ? 1 : 0; sort(); }
+            else {
+                i = top + (ev_y - TOP) / 10;
+                if (i < shown) { go(i); if (i == last && below(ticks() - when, 400)) k = KEY_ENTER; last = i; when = ticks(); }
+            }
+        }
+        if (!k) continue;
+        if (k == KEY_CLOSE) { if (may_go()) return; continue; }
+        if (k == KEY_UP) go(chosen - 1);
+        else if (k == KEY_DOWN) go(chosen + 1);
+        else if (k == KEY_PAGE_UP) go(chosen - SEEN);
+        else if (k == KEY_PAGE_DOWN) go(chosen + SEEN);
+        else if (k == KEY_LEFT) { field = larger(0, field - 1); list(); }
+        else if (k == KEY_RIGHT) { field = smaller(2, field + 1); list(); }
+        else if (k == KEY_ENTER) { if (shown) { if (!change(now_card() + 1)) remove(now_card()); choose_cards(); list(); } }
+        else if (k == 'n' || k == 'N') insert();
+        else if (k == 'f' || k == 'F' || k == '/') find();
+        else if (k == KEY_ESC && filter[0]) { filter[0] = 0; choose_cards(); list(); }
+        else if (k == 's' || k == 'S') sort();
+        else if (k == 't' || k == 'T') { change(0); list(); }
+        else if (k == KEY_DELETE) { if (shown) { remove(now_card()); choose_cards(); list(); } }
+        else if (k == KEY_CTRL + 19) store();
+        else if (k == KEY_CTRL + 15) load();
+    }
+}

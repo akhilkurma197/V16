@@ -1,0 +1,59 @@
+// A document in a window: its name, its file, and the question before changes are lost.
+use ui;
+
+int doc_name[44], doc_answer[44], doc_changed, doc_folder, doc_ending;
+
+// Asks for a name if there is none yet, and leaves it in doc_answer. 0 if there is none after all.
+int doc_where() {
+    copy(doc_answer, doc_name);
+    if (!doc_name[0]) {
+        copy(doc_answer, doc_folder);
+        if (!ask("Save as", doc_answer, 34)) return 0;
+        ending(doc_answer, doc_ending);
+    }
+    return 1;
+}
+// After writing: 1 if it went well.
+int doc_written(int well) {
+    if (!well) { status("This file cannot be written"); wait_key(); return 0; }
+    copy(doc_name, doc_answer);
+    doc_changed = 0;
+    return 1;
+}
+int doc_save(int from, int words) { return doc_where() ? doc_written(save_file(doc_answer, from, words) != FAILED) : 0; }
+// Asks for a name and reads the file. Words read, or FAILED.
+int doc_open(int to, int most) {
+    int n;
+    copy(doc_answer, doc_folder);
+    if (!ask("Open", doc_answer, 34)) return FAILED;
+    ending(doc_answer, doc_ending);
+    n = load_file(doc_answer, to, most);
+    if (n == FAILED) { status("There is no such file"); wait_key(); return FAILED; }
+    copy(doc_name, doc_answer);
+    doc_changed = 0;
+    return n;
+}
+// The file this program was opened with. Words read, or FAILED.
+int doc_given(int to, int most) {
+    if (!argument(doc_answer)) return FAILED;
+    copy(doc_name, doc_answer);
+    return load_file(doc_answer, to, most);
+}
+// Before changes are lost: 0 stay, 1 go, 2 save first
+int doc_question() {
+    int k;
+    if (!doc_changed) return 1;
+    status("Save the changes?  Y, N or Esc");
+    while (1) {
+        k = wait_key();
+        if (k == 'y' || k == 'Y') return 2;
+        if (k == 'n' || k == 'N' || k == KEY_CLOSE) return 1;
+        if (k == KEY_ESC) return 0;
+    }
+}
+int doc_title() {                                     // the name without its folders
+    int s, last;
+    last = doc_name;
+    for (s = doc_name; *s; s += 2) if (*s == '/') last = s + 2;
+    return *last ? last : "not saved";
+}

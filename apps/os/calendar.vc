@@ -1,0 +1,117 @@
+//! title: Calendar
+//! about: Any month from 2000 to 2089, with notes for its days
+//! folder: /PROGRAMS/UTILITIES
+//! icon: calendar
+//! keys: arrows choose a day, Page Up and Down the month, Home today, Enter writes a note, Del removes it, Esc ends
+
+use ui;
+
+const NOTES = 60, LONG = 34, X0 = 2, Y0 = 36, CW = 36, CH = 21;
+int months[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+int days[] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
+int long_months[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+int notes[2100], count;                               // NOTES * (1 + LONG): the day, then a text
+int day, year, month, first, shown, answer[40];       // day, first: days since 1 January 2000. shown: the month on the screen
+
+int leap(int y) { return !(y & 3); }                  // from 2000 to 2099
+int month_days(int y, int m) { return long_months[m] + (m == 1 && leap(y)); }
+void split(int d) {                                   // year, month, and the first day of the month
+    year = 2000;
+    first = 0;
+    while (d - first >= 365 + leap(year)) { first += 365 + leap(year); year++; }
+    month = 0;
+    while (d - first >= month_days(year, month)) { first += month_days(year, month); month++; }
+}
+int note_of(int d) { int i; for (i = 0; i < count; i++) if (notes[i * 35] == d) return i; return -1; }
+void day_cell(int d) {
+    int at, x, y, paper;
+    at = (first + 5) % 7 + d - first;                 // 1 January 2000 was a Saturday
+    x = X0 + at % 7 * CW; y = Y0 + at / 7 * CH;
+    paper = d == day ? BLUE : at % 7 > 4 ? GREY : NAVY;
+    fill(x, y, CW - 2, CH - 2, paper);
+    if (d == *0xF82C) box(x, y, CW - 2, CH - 2, YELLOW);
+    text(x + 4, y + 4, number(d - first + 1), WHITE + CLEAR);
+    if (note_of(d) >= 0) fill(x + CW - 11, y + 5, 5, 5, YELLOW);
+}
+void foot() {
+    int n;
+    n = note_of(day);
+    fill(0, 164, 256, 28, BLACK);
+    text(4, 167, number(day - first + 1), WHITE + CLEAR); text(22, 167, months[month], WHITE + CLEAR);
+    text(4, 180, n < 0 ? "Enter writes a note for this day" : notes + n * 70 + 2, (n < 0 ? GREY : YELLOW) + CLEAR);
+}
+void all() {
+    int i, d;
+    split(day);
+    fill(0, 0, 256, 192, BLACK);
+    letters(2); text(4, 4, months[month], WHITE + CLEAR); text(196, 4, number(year), SILVER + CLEAR); letters(1);
+    for (i = 0; i < 7; i++) text(X0 + i * CW + 4, 25, days[i], (i > 4 ? RED : SILVER) + CLEAR);
+    for (d = first; d < first + month_days(year, month); d++) day_cell(d);
+    foot();
+}
+void go(int d) {
+    int old;
+    if (d < 0 || d > 32700) return;
+    old = day; day = d;
+    if (d < first || d >= first + month_days(year, month)) { all(); return; }
+    day_cell(old); day_cell(d); foot();
+}
+void other_month(int by) {
+    int d;
+    d = day - first;
+    if (by < 0) { if (!first) return; split(first - 1); } else split(first + month_days(year, month));
+    day = first + smaller(d, month_days(year, month) - 1);
+    all();
+}
+void store() { save_file("/DATA/CALENDAR.DAT", notes, count * 35); }
+void remove() {
+    int n;
+    n = note_of(day);
+    if (n < 0) return;
+    count--;
+    move_words(notes + n * 70, notes + n * 70 + 70, (count - n) * 35);
+    store();
+    day_cell(day); foot();
+}
+void write_note() {
+    int n;
+    n = note_of(day);
+    answer[0] = 0;
+    if (n >= 0) copy(answer, notes + n * 70 + 2);
+    if (ask("Note", answer, 33)) {
+        if (!answer[0]) { if (n >= 0) remove(); foot(); return; }
+        if (n < 0) { if (count == NOTES) { status("There is no room for more notes"); wait_key(); foot(); return; } n = count; count++; }
+        notes[n * 35] = day;
+        copy(notes + n * 70 + 2, answer);
+        store();
+    }
+    day_cell(day); foot();
+}
+void main() {
+    int e, k, d, at;
+    d = load_file("/DATA/CALENDAR.DAT", notes, 2100);
+    count = d == FAILED ? 0 : d / 35;
+    day = *0xF82C;
+    all();
+    while (1) {
+        e = wait_event();
+        k = e == KEY ? ev_key : 0;
+        if (e == WHEEL_UP) k = KEY_PAGE_UP;
+        if (e == WHEEL_DOWN) k = KEY_PAGE_DOWN;
+        if (e == PRESS && ev_y >= Y0 && ev_y < 162) {
+            at = (ev_y - Y0) / CH * 7 + smaller(6, larger(0, ev_x - X0) / CW);
+            d = first + at - (first + 5) % 7;
+            if (d >= first && d < first + month_days(year, month)) { if (d == day) write_note(); else go(d); }
+        }
+        if (k == KEY_ESC) return;
+        if (k == KEY_LEFT) go(day - 1);
+        if (k == KEY_RIGHT) go(day + 1);
+        if (k == KEY_UP) go(day - 7);
+        if (k == KEY_DOWN) go(day + 7);
+        if (k == KEY_PAGE_UP) other_month(-1);
+        if (k == KEY_PAGE_DOWN) other_month(1);
+        if (k == KEY_HOME) { day = *0xF82C; all(); }
+        if (k == KEY_ENTER) write_note();
+        if (k == KEY_DELETE) remove();
+    }
+}

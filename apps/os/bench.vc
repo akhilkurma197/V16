@@ -1,0 +1,91 @@
+//! title: Benchmark
+//! about: Seven small programs, measured with the cycle counter of the processor
+//! folder: /PROGRAMS/UTILITIES
+//! icon: bench
+//! keys: Enter measures all, 1 to 7 one of them, Esc ends
+
+use ui;
+use wide;
+
+const N = 7, COUNT = 300, TOP = 30;
+int names[] = {"Loop and add", "Multiply", "Divide", "Copy memory", "Sort 300 words", "Primes to 4000", "Draw 200 boxes"};
+int times_of[] = {10000, 2000, 2000, 2000, 1, 1, 200};                // how often the thing in question is done
+int high[7], low[7], done[7], chosen;
+int v[2000], sink;
+
+void work(int which) {
+    int i, j, k, n, a;
+    a = 3;
+    if (which == 0) for (i = 0; i < 10000; i++) a += i;
+    if (which == 1) for (i = 0; i < 2000; i++) a = a * 25 + 1;
+    if (which == 2) for (i = 1; i < 2001; i++) a = 60000 / i + a;
+    if (which == 3) move_words(v, v + 2000, 1000);
+    if (which == 3) move_words(v, v + 2000, 1000);
+    if (which == 4) {                                 // always the same 300 numbers, mixed
+        n = 7;
+        for (i = 0; i < COUNT; i++) { n = n * 109 + 89; v[i] = n & 1023; }
+        for (i = 1; i < COUNT; i++) {
+            k = v[i]; j = i;
+            while (j && v[j - 1] > k) { v[j] = v[j - 1]; j--; }
+            v[j] = k;
+        }
+        for (i = 1; i < COUNT; i++) if (v[i - 1] > v[i]) a = 0;
+    }
+    if (which == 5) {                                 // the sieve of Eratosthenes for odd numbers
+        clear(v, 2000); n = 1;
+        for (i = 1; i < 2000; i++) if (!v[i]) { n++; k = i + i + 1; for (j = i + k; j < 2000; j += k) v[j] = 1; }
+        a = n;
+    }
+    if (which == 6) { *0xF894 = 192; for (i = 0; i < 200; i++) fill(i, i & 63, 32, 24, i & 15); *0xF894 = 0; }
+    sink = a;
+}
+void row(int i) {
+    int y;
+    y = TOP + i * 20;
+    fill(0, y, 256, 19, i == chosen ? BLUE : NAVY);
+    letter(4, y + 2, '1' + i, GREY + CLEAR); text(14, y + 2, names[i], WHITE + CLEAR);
+    if (!done[i]) return;
+    wide(high[i], low[i]);
+    text(122, y + 2, wide_text(), WHITE + CLEAR); text(190, y + 2, "cycles", SILVER + CLEAR);
+    wide(high[i], low[i]);
+    wide_divide(240);                                 // hundredths of a millisecond
+    sink = wide_divide(100);
+    text(122, y + 10, wide_text(), SILVER + CLEAR); letter(*0xF8A0, y + 10, '.', SILVER + CLEAR); number_at(*0xF8A0, y + 10, sink, 2, SILVER + CLEAR);
+    text(190, y + 10, "ms", SILVER + CLEAR);
+    if (times_of[i] > 1) {
+        wide(high[i], low[i]);
+        wide_divide(times_of[i]);
+        text(14, y + 10, "each", GREY + CLEAR); text(44, y + 10, wide_text(), SILVER + CLEAR); 
+    }
+}
+void measure(int i) {
+    int old, l, h, empty;
+    old = chosen; chosen = i; done[i] = 0; row(old); row(i);
+    frame();
+    l = *0xF878; h = *0xF87A;
+    work(99);                                         // what the call and the questions in it cost
+    empty = *0xF878 - l;
+    l = *0xF878; h = *0xF87A;
+    work(i);
+    low[i] = *0xF878; high[i] = *0xF87A;
+    wide(high[i], low[i]);
+    wide_subtract(h, l); wide_subtract(0, empty);
+    high[i] = w_high; low[i] = w_low; done[i] = 1;
+    row(i);
+}
+void main() {
+    int e, i;
+    fill(0, 0, 256, 192, BLACK);
+    text(4, 4, "2,400,000 clock cycles are one second", WHITE + CLEAR);
+    text(4, 15, "Enter measures all of them", SILVER + CLEAR);
+    for (i = 0; i < N; i++) row(i);
+    status("Change the cache in CPU Lab, then again");
+    while (1) {
+        e = wait_event();
+        if (e == PRESS && ev_y >= TOP && ev_y < TOP + N * 20) measure((ev_y - TOP) / 20);
+        if (e != KEY) continue;
+        if (ev_key == KEY_ESC) return;
+        if (ev_key == KEY_ENTER) for (i = 0; i < N; i++) measure(i);
+        if (ev_key >= '1' && ev_key < '1' + N) measure(ev_key - '1');
+    }
+}

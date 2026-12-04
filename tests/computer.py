@@ -87,3 +87,27 @@ class Computer:
     def content(self, path: str) -> list[int] | None:
         e = self.disk.find(path)
         return e and self.disk.content(e)
+
+
+class Open(Computer):
+    """A computer on which one program is open. `self["name"]` is a variable of that program, `self.array(name, n)` several words."""
+
+    def __init__(self, path: str, document: str = "", wait: float = 600, **more):
+        super().__init__(**more)
+        self.path = path
+        self.symbols = system.programs()[path].program.symbols
+        self.open(document or path, wait)
+
+    def __getitem__(self, name: str) -> int:
+        return self.array(name, 1)[0]
+
+    def array(self, name: str, n: int) -> list[int]:
+        return [v - 65536 if v & 0x8000 else v for v in self.machine.read(self.symbols[f"G_{name.upper()}"], n)]
+
+    def string(self, name: str, at: int = 0) -> str:
+        words = self.machine.read(self.symbols[f"G_{name.upper()}"] + 2 * at, 64)
+        return "".join(map(chr, words[:words.index(0)]))
+
+    def dots(self):
+        d = self.machine.devices()
+        return self.machine.dots(d["surface"], d["show_row"], 192)

@@ -1,0 +1,18 @@
+WELCOME TO V16
+
+Everything in this window is done by the
+V16 processor: each letter, each line.
+
+Open the start menu and choose a program,
+or open the Terminal and type HELP.
+
+Some things to try:
+- Paint: draw with the mouse, then save.
+- Sheet: open BUDGET.TAB and change a price.
+- Cards: open PARTS.REC, sort it, find TTL.
+- Music: open ODE.SNG and press Space.
+- Any game: press CPU Lab while it runs. The
+  very instruction it is at is shown there.
+
+To write a program yourself, open V16 Studio
+from the start menu.

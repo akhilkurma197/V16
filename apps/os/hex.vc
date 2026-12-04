@@ -1,0 +1,131 @@
+//! title: Hex
+//! about: Looks at memory, at the blocks of the disk and at files, word by word, and changes them if you want
+//! folder: /PROGRAMS/UTILITIES
+//! icon: hex
+//! keys: M memory, B blocks, O a file, G goes to a place, arrows move, hex digits change after E, Esc ends
+
+use ui;
+
+const ROWS = 18, TOP = 14;
+int what, at, start, may, block, dirty, answer[44], digits;           // what: 0 memory, 1 a block of the disk, 2 a file
+int words[256], file_path[44], file_at, file_size;
+int tops[] = {"MEMORY", "BLOCK", "FILE"};
+
+int limit() { return what ? 256 : 0x8000; }           // words
+// Reading a register of a device can change it, so those 256 bytes are left out
+int device(int i) { return !what && i >= 0x7C00 && i < 0x7C80; }
+int word_at(int i) { return what ? words[i] : device(i) ? 0 : *(i + i); }
+void read_block(int n) {
+    int i;
+    block = n;
+    *0xF840 = n;
+    for (i = 0; i < 256; i++) { *0xF842 = i; words[i] = *0xF844; }
+    dirty = 0;
+}
+int read_part(int n) {                                // part n of the file, 256 words each
+    int f, i, got;
+    f = open(file_path, 0);
+    if (f == FAILED) return 0;
+    clear(words, 256);
+    for (i = 0; i <= n; i++) { got = read(f, words, 256); if (!got) break; }
+    close(f);
+    if (i <= n) return 0;
+    file_at = n; file_size = got;
+    return 1;
+}
+int visible(int c) { c = c & 127; return c < 32 || c == 127 ? '.' : c; }
+void row(int r) {
+    int i, k, y, v;
+    y = TOP + r * 9; i = start + r * 8;
+    fill(0, y, 256, 9, r & 1 ? BLACK : NAVY);
+    if (!below(i, limit())) return;
+    text(2, y + 1, hexadecimal(what ? i : i + i), SILVER + CLEAR);
+    for (k = 0; k < 8; k++) {
+        v = word_at(i + k);
+        if (i + k == at) fill(30 + k * 28, y, 25, 9, may ? RED : BLUE);
+        text(31 + k * 28, y + 1, device(i + k) ? "dev." : hexadecimal(v), (device(i + k) ? GREY : k & 1 ? SILVER : WHITE) + CLEAR);
+    }
+}
+void bar() {
+    int v;
+    fill(0, 0, 256, 13, NAVY);
+    text(3, 3, tops[what], YELLOW + CLEAR);
+    if (what) text(45, 3, number(what == 1 ? block : file_at), WHITE + CLEAR);
+    if (what == 2) text(70, 3, file_path, SILVER + CLEAR);
+    v = word_at(at);
+    fill(0, 178, 256, 14, NAVY);
+    text(3, 182, hexadecimal(what ? at : at + at), YELLOW + CLEAR);
+    text(36, 182, number(v), WHITE + CLEAR); text(78, 182, signed_number(v), SILVER + CLEAR);
+    for (v = 0; v < 8; v++) letter(124 + v * 6, 182, visible(word_at((at & 0xFFF8) + v)), CYAN + CLEAR);
+    text(180, 182, may ? "changing" : "E changes", (may ? RED : GREY) + CLEAR);
+}
+void all() { int r; for (r = 0; r < ROWS; r++) row(r); bar(); }
+void go(int i) {
+    int old;
+    digits = 0;
+    if (!below(i, limit())) return;
+    old = at; at = i;
+    if (below(at, start) || !below(at, start + ROWS * 8)) { start = at & 0xFFF8; if (below(limit() - ROWS * 8, start)) start = limit() - ROWS * 8; all(); return; }
+    row(old - start >> 3); row(at - start >> 3); bar();
+}
+int value_of(int c) { c = upper(c); return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 55 : -1; }
+int hex_of(int s) { int v, d; v = 0; while (*s) { d = value_of(*s); if (d < 0) return FAILED; v = v * 16 + d; s += 2; } return v; }
+void other(int by) {                                  // the next or the last block or part
+    if (what == 1) { if (below(block + by, 2048)) { read_block(block + by); all(); } }
+    if (what == 2 && file_at + by >= 0) { if (!read_part(file_at + by)) read_part(file_at); all(); }
+}
+void allow() {
+    int k;
+    if (may) { may = 0; all(); return; }
+    if (what) { status("Blocks and files are only shown"); wait_key(); all(); return; }
+    status("Wrong words can stop the system. Y?");
+    k = wait_key();
+    if (k == 'y' || k == 'Y') may = 1;
+    all();
+}
+void main() {
+    int e, k, v;
+    if (argument(answer)) { copy(file_path, answer); if (read_part(0)) what = 2; }
+    if (!what) { start = 0x2000; at = start; }
+    all();
+    while (1) {
+        e = event();
+        if (!e) { if (!what && !(*0xF804 & 31)) all(); frame(); continue; }
+        if (e == WHEEL_UP) go(at - 32);
+        if (e == WHEEL_DOWN) go(at + 32);
+        if (e == PRESS && ev_y >= TOP && ev_x >= 30 && ev_x < 254) go(start + (ev_y - TOP) / 9 * 8 + (ev_x - 30) / 28);
+        if (e != KEY) continue;
+        k = ev_key;
+        v = value_of(k);
+        if (may && v >= 0 && !device(at)) {           // four digits make a word
+            *(at + at) = word_at(at) * 16 + v;
+            digits++;
+            if (digits == 4) go(at + 1); else { row(at - start >> 3); bar(); }
+            continue;
+        }
+        if (k == KEY_ESC) { if (may) { may = 0; all(); } else return; }
+        if (k == KEY_LEFT) go(at - 1);
+        if (k == KEY_RIGHT) go(at + 1);
+        if (k == KEY_UP) go(at - 8);
+        if (k == KEY_DOWN) go(at + 8);
+        if (k == KEY_PAGE_UP) { if (what) other(-1); else go(below(at, 144) ? 0 : at - 144); }
+        if (k == KEY_PAGE_DOWN) { if (what) other(1); else go(below(0x7FFF - 144, at) ? 0x7FFF : at + 144); }
+        if (k == 'e' || k == 'E') allow();
+        if (k == 'm' || k == 'M') { what = 0; start = 0x2000; at = start; all(); }
+        if (k == 'b' || k == 'B') {
+            answer[0] = 0;
+            if (ask("Block (0 to 2047)", answer, 4)) { v = parse(answer); if (below(v, 2048)) { what = 1; may = 0; read_block(v); at = 0; start = 0; } }
+            all();
+        }
+        if (k == 'o' || k == 'O') {
+            copy(answer, "/");
+            if (ask("File", answer, 38)) { copy(file_path, answer); if (read_part(0)) { what = 2; may = 0; at = 0; start = 0; } else { status("There is no such file"); wait_key(); } }
+            all();
+        }
+        if (k == 'g' || k == 'G') {
+            answer[0] = 0;
+            if (ask("Address (hexadecimal)", answer, 4)) { v = hex_of(answer); all(); go(what ? v : v >> 1); }
+            all();
+        }
+    }
+}

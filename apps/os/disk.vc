@@ -1,0 +1,74 @@
+//! title: Disk
+//! about: A map of the disk, and a check that every block belongs to one file
+//! folder: /PROGRAMS/UTILITIES
+//! icon: disk
+//! keys: C checks, R gives lost blocks back, Esc ends
+
+use ui;
+
+// The table of blocks has one word for each: 0 free, 0xFFFF the last of a file, else the next block
+const BLOCKS = 1088, FIRST = 32, COLS = 64;
+int table[1088], owner[1088], e[32], kinds[9], lost, wrong, files;
+int colours[] = {NAVY, SILVER, CYAN, WHITE, PINK, SILVER, LIME, BROWN, PURPLE};
+int labels[] = {"free", "system", "programs", "texts", "pictures", "data", "tables", "cards", "songs"};
+
+void read_table() { int i; *0xF840 = 961; for (i = 0; i < BLOCKS; i++) { if (!(i & 255)) *0xF840 = 961 + (i >> 8); *0xF842 = i & 255; table[i] = *0xF844; } }
+void square(int b, int colour) { fill((b & 63) * 4, 14 + (b >> 6) * 6, 3, 5, colour); }
+void says(int y, int s, int n, int colour) { text(4, y, s, SILVER + CLEAR); text(196, y, number(n), colour + CLEAR); }
+
+void check() {
+    int i, b, n, k, need, name;
+    read_table();
+    clear(owner, BLOCKS); clear(kinds, 9);
+    lost = 0; wrong = 0; files = 0;
+    for (i = 0; i < FIRST; i++) { owner[i] = 1; square(i, SILVER); }
+    kinds[1] = FIRST;
+    for (i = FIRST; i < BLOCKS; i++) square(i, table[i] ? GREY : NAVY);
+    status("Following every file");
+    for (i = 1; i < 192; i++) {
+        k = entry(i, e);
+        if (!k) continue;
+        files++;
+        if (k == 1) continue;
+        need = e[15] + 255 >> 8;
+        if (below(e[15], 65281) == 0) need = 256;
+        b = e[14]; n = 0;
+        while (b != FAILED && b && n < need) {
+            if (!below(b, BLOCKS) || below(b, FIRST) || owner[b]) { wrong++; break; }     // outside, or of two files
+            owner[b] = k; kinds[k] = kinds[k] + 1; n++;
+            square(b, colours[k]);
+            b = table[b];
+        }
+        if (n != need || need && b != FAILED) wrong++;
+        if (!(i & 3)) frame();
+    }
+    for (i = FIRST; i < BLOCKS; i++) if (!owner[i]) { if (table[i]) { lost++; square(i, RED); } else kinds[0] = kinds[0] + 1; }
+    fill(0, 118, 256, 62, BLACK);
+    for (i = 0; i < 9; i++) {
+        fill(4 + i % 3 * 84, 120 + i / 3 * 10, 5, 6, colours[i]);
+        text(13 + i % 3 * 84, 120 + i / 3 * 10, labels[i], SILVER + CLEAR);
+        text(64 + i % 3 * 84, 120 + i / 3 * 10, number(kinds[i]), WHITE + CLEAR);
+    }
+    says(152, "Files and folders, of 191", files, WHITE);
+    says(161, "Files with wrong chains", wrong, wrong ? RED : LIME);
+    says(170, "Blocks that belong to no file", lost, lost ? RED : LIME);
+    status(lost ? "R gives the lost blocks back" : wrong ? "Copy those files, then delete them" : "The disk is in order. C checks again");
+}
+void repair() {
+    int i;
+    if (!lost) return;
+    for (i = FIRST; i < BLOCKS; i++) if (!owner[i] && table[i]) { *0xF840 = 961 + (i >> 8); *0xF842 = i & 255; *0xF844 = 0; }
+    check();
+}
+void main() {
+    fill(0, 0, 256, 192, BLACK);
+    fill(0, 0, 256, 12, NAVY);
+    text(4, 2, "1,088 blocks of 512 bytes: 544 KB", WHITE + CLEAR);
+    check();
+    while (1) {
+        if (wait_event() != KEY) continue;
+        if (ev_key == KEY_ESC) return;
+        if (ev_key == 'c' || ev_key == 'C') check();
+        if (ev_key == 'r' || ev_key == 'R') repair();
+    }
+}

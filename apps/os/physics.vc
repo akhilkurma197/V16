@@ -1,0 +1,163 @@
+//! title: Physics Lab
+//! about: A throw, a pendulum and the graph of a function, worked out with whole numbers only
+//! folder: /PROGRAMS/DEMOS
+//! icon: physics
+//! keys: Tab changes the page, arrows change the numbers, Space starts, C clears, Esc ends
+
+use ui;
+use trig;
+use wide;
+
+const FLOOR = 172;
+int tab, tabs[] = {"THROW", "PENDULUM", "GRAPH"}, chosen;
+int angle, speed, colour;                             // throw: degrees, and metres a second
+int swing, rod, air, theta, omega, rest, at_x, last_cross, period;
+int c[4];                                             // graph: a to d in tenths
+
+void bar() { int i; fill(0, 0, 256, 13, NAVY); for (i = 0; i < 3; i++) text(6 + i * 60, 3, tabs[i], (i == tab ? YELLOW : SILVER) + CLEAR); }
+void value(int i, int x, int s, int n) {              // number i at the bottom
+    text(x, 183, s, (i == chosen ? YELLOW : SILVER) + CLEAR);
+    text(*0xF8A0 + 5, 183, signed_number(n), WHITE + CLEAR);
+}
+void foot() {
+    fill(0, 182, 256, 10, NAVY);
+    if (tab == 0) { value(0, 4, "Degrees", angle); value(1, 90, "Metres a second", speed); }
+    if (tab == 1) { value(0, 4, "Length cm", rod); value(1, 100, "Degrees", swing); value(2, 190, "Air", air); }
+    if (tab == 2) { value(0, 4, "a", c[0]); value(1, 48, "b", c[1]); value(2, 92, "c", c[2]); value(3, 136, "d", c[3]); text(190, 183, "tenths", GREY + CLEAR); }
+}
+void hundredths(int x, int y, int n, int ink_) {      // 1234 as 12.34
+    text(x, y, number(n / 100), ink_); letter(*0xF8A0, y, '.', ink_); number_at(*0xF8A0, y, n % 100, 2, ink_);
+}
+
+// ---- a throw without air. Two dots are a metre. After t pictures of 1/60 s:
+//      x = v cos(a) t / 60,  y = v sin(a) t / 60 - 9.81 / 2 (t / 60)^2
+void throw_page() {
+    int i;
+    fill(0, 13, 256, 168, BLACK);
+    fill(0, FLOOR, 256, 1, SILVER);
+    for (i = 0; i < 6; i++) { fill(4 + i * 40, FLOOR, 1, 3, SILVER); text(6 + i * 40, FLOOR + 2, number(i * 20), GREY + CLEAR); }
+}
+void throw_it() {
+    int x, y, t, a, top, ex, ey;
+    a = unsigned_ratio(angle, 64, 90);
+    ex = speed * cosine(a); ey = speed * sine(a);
+    colour = colour % 7 + 9;
+    t = 0; y = 0; top = 0; x = 0;
+    while (y >= 0) {
+        if (x < 252 && y < 158) { dot(4 + x, FLOOR - 1 - y, colour); if (t % 15 == 0) fill(3 + x, FLOOR - 2 - y, 3, 3, colour); }
+        top = larger(top, y);
+        t++;
+        x = unsigned_ratio(ex, t, 7680);
+        y = unsigned_ratio(ey, t, 7680) - unsigned_ratio(unsigned_ratio(t, t, 60), 981, 6000);
+        frame();
+    }
+    fill(150, 13, 106, 34, BLACK);
+    text(154, 16, "Range", SILVER + CLEAR); text(202, 16, number(x / 2), colour + CLEAR); text(232, 16, "m", SILVER + CLEAR);
+    text(154, 26, "Height", SILVER + CLEAR); text(202, 26, number(top / 2), colour + CLEAR); text(232, 26, "m", SILVER + CLEAR);
+    text(154, 36, "Time", SILVER + CLEAR); hundredths(202, 36, t * 5 / 3, colour + CLEAR); text(232, 36, "s", SILVER + CLEAR);
+    tone(200, 60);
+}
+
+// ---- a pendulum, step by step. theta: 65536 is a full turn. omega: 16ths of that in a step of 1/60 s.
+//      In a step omega falls by 16 * 65536 / 2 pi * 981 / length / 3600 * sin(theta) = 45477 / length * sin(theta)
+int fine_sine(int t) {                                // between the values of the table
+    int a, s;
+    a = sine(t >> 8); s = sine((t >> 8) + 1);
+    return a + scaled(s - a, t & 255);
+}
+void rod_at(int on) {
+    int px, py, r;
+    r = 24 + rod / 2;
+    px = 70 + scaled(sine(theta >> 8), r); py = 18 + scaled(cosine(theta >> 8), r);
+    line(70, 18, px, py, on ? SILVER : BLACK);
+    fill(px - 4, py - 4, 9, 9, on ? RED : BLACK);
+}
+void pendulum_page() {
+    fill(0, 13, 256, 168, BLACK);
+    fill(40, 15, 60, 3, SILVER);
+    fill(150, 100, 106, 1, GREY);
+    text(150, 20, "Period", SILVER + CLEAR);
+    theta = unsigned_ratio(swing, 32768, 180); omega = 0; rest = 0; at_x = 150; last_cross = 0; period = 0;
+}
+void pendulum_step() {
+    int before, n, p;
+    rod_at(0);
+    before = theta;
+    omega -= ratio(fine_sine(theta), 45477 / rod, 256);
+    if (air) omega -= ratio(omega, air, 1000);
+    n = omega + rest;
+    rest = n & 15;
+    theta += (n - rest) / 16 | (n < 0 ? 0xF000 : 0);
+    if (before < 0 && theta >= 0) {                   // through the middle from the left: one period
+        n = *0xF804;
+        if (last_cross) { period = n - last_cross; fill(194, 20, 60, 8, BLACK); hundredths(194, 20, period * 5 / 3, YELLOW + CLEAR); text(224, 20, "s", SILVER + CLEAR); }
+        last_cross = n;
+    }
+    rod_at(1);
+    fill(at_x, 40, 3, 121, BLACK); dot(at_x, 100, GREY);
+    p = 100 - ratio(theta, 1, 550);
+    dot(at_x, larger(40, smaller(160, p)), CYAN);
+    at_x++;
+    if (at_x > 254) at_x = 150;
+}
+
+// ---- y = a x^3 + b x^2 + c x + d. A unit is 16 dots, so x is worked out in sixteenths.
+int y_of(int x) {                                     // in sixteenths
+    int x2, x3;
+    x2 = ratio(x, x, 16); x3 = ratio(x2, x, 16);
+    return ratio(x3, c[0], 10) + ratio(x2, c[1], 10) + ratio(x, c[2], 10) + ratio(16, c[3], 10);
+}
+void graph_page() {
+    int i, y, last, found;
+    fill(0, 13, 256, 168, BLACK);
+    for (i = 0; i < 256; i += 16) { fill(i, 13, 1, 168, NAVY); if (i > 13 && i < 180) fill(0, i + 1, 256, 1, NAVY); }
+    fill(0, 97, 256, 1, GREY); fill(128, 13, 1, 168, GREY);
+    last = y_of(-128); found = 0;
+    for (i = -127; i < 128; i++) {
+        y = y_of(i);
+        if (absolute(last) < 600 || absolute(y) < 600) {
+            if (last > y) fill(128 + i, 97 - last, 1, last - y + 1, CYAN); else fill(128 + i, 97 - y, 1, y - last + 1, CYAN);
+        }
+        if ((last < 0 && y >= 0 || last > 0 && y <= 0) && found < 3) {                  // it goes through zero here
+            fill(126 + i, 95, 5, 5, YELLOW);
+            text(4, 16 + found * 10, "zero at", SILVER + CLEAR);
+            text(50, 16 + found * 10, i < 0 ? "-" : "", YELLOW + CLEAR);
+            hundredths(56, 16 + found * 10, absolute(i) * 25 / 4, YELLOW + CLEAR);
+            found++;
+        }
+        last = y;
+    }
+    fill(0, 0, 256, 13, NAVY); bar();
+}
+void page_of(int t) { tab = t; chosen = 0; bar(); if (!t) throw_page(); else if (t == 1) pendulum_page(); else graph_page(); foot(); }
+int within(int v, int low, int high) { return v < low ? low : v > high ? high : v; }
+void change(int by) {
+    if (tab == 0) { if (chosen) speed = within(speed + by, 5, 50); else angle = within(angle + by, 1, 90); }
+    if (tab == 1) {
+        if (!chosen) rod = within(rod + 5 * by, 40, 200); else if (chosen == 1) swing = within(swing + 5 * by, 5, 170); else air = within(air + by, 0, 20);
+        pendulum_page();
+    }
+    if (tab == 2) { c[chosen] = within(c[chosen] + by, -30, 30); graph_page(); }
+    foot();
+}
+void main() {
+    int e, k;
+    angle = 45; speed = 34; swing = 30; rod = 100;
+    c[0] = 1; c[1] = 0; c[2] = -16; c[3] = 5;
+    page_of(0);
+    while (1) {
+        e = event();
+        if (!e) { if (tab == 1) pendulum_step(); frame(); continue; }
+        if (e == PRESS) { if (ev_y < 13) { if (ev_x < 180) page_of(ev_x / 60); } else if (tab == 0) throw_it(); }
+        if (e != KEY) continue;
+        k = ev_key;
+        if (k == KEY_ESC) return;
+        if (k == KEY_TAB) page_of((tab + 1) % 3);
+        if (k == KEY_LEFT && chosen) { chosen--; foot(); }
+        if (k == KEY_RIGHT && chosen < tab + 1) { chosen++; foot(); }
+        if (k == KEY_UP) change(1);
+        if (k == KEY_DOWN) change(-1);
+        if (k == ' ' || k == KEY_ENTER) { if (!tab) throw_it(); else if (tab == 1) pendulum_page(); }
+        if (k == 'c' || k == 'C') page_of(tab);
+    }
+}

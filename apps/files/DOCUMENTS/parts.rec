@@ -1,0 +1,14 @@
+Part|Group|What it does|Pins|Package
+74181|TTL|4-bit ALU|24|DIP
+74182|TTL|Lookahead carry|16|DIP
+74157|TTL|4 x 2:1 multiplexer|16|DIP
+74138|TTL|3 to 8 decoder|16|DIP
+74273|TTL|8 D flip-flops|20|DIP
+74283|TTL|4-bit adder|16|DIP
+7400|TTL|4 NAND gates|14|DIP
+7486|TTL|4 XOR gates|14|DIP
+62256|Memory|32 KB static RAM|28|DIP
+28C256|Memory|32 KB EEPROM|28|DIP
+74245|TTL|8 bus transceivers|20|DIP
+NE555|Analog|Timer, clock|8|DIP
+DS1813|Analog|Reset after power|3|TO-92

@@ -1,0 +1,42 @@
+//! title: Tasks
+//! about: The programs that are open, as the kernel keeps them in its table
+//! folder: /PROGRAMS/UTILITIES
+//! icon: memory
+//! keys: arrows choose, Del ends a program, Esc leaves
+
+use ui;
+
+int e[32], chosen, states[] = {"", "runs", "sleeps", "waits", "starts"};
+int table() { return sys(27); }                       // 8 processes of 16 words
+void row(int i) {
+    int p, y, s;
+    p = table() + i * 32; y = 28 + i * 16;
+    fill(0, y, 256, 15, i == chosen ? BLUE : i & 1 ? BLACK : NAVY);
+    number_at(4, y + 4, i, 1, GREY + CLEAR);
+    if (!*p) { text(16, y + 4, "free", GREY + CLEAR); return; }
+    entry(p[1], e);
+    e[14] = 0;
+    text(16, y + 4, e + 4, WHITE + CLEAR);
+    s = p[2];
+    text(94, y + 4, states[*p], (*p == 1 ? LIME : SILVER) + CLEAR);
+    text(134, y + 4, number(p[4]), SILVER + CLEAR); text(176, y + 4, number(p[6]), SILVER + CLEAR); text(218, y + 4, number(s), SILVER + CLEAR);
+}
+void all() { int i; for (i = 0; i < 8; i++) row(i); }
+void main() {
+    int k;
+    fill(0, 0, 256, 192, BLACK);
+    text(4, 4, "One runs. The others sleep on the disk", SILVER + CLEAR);
+    text(94, 17, "now", GREY + CLEAR); text(134, 17, "words", GREY + CLEAR); text(176, 17, "stack", GREY + CLEAR); text(218, 17, "screen", GREY + CLEAR);
+    status("Del ends a program at once");
+    all();
+    while (1) {
+        k = wait_event();
+        if (k == PRESS && ev_y >= 28 && ev_y < 156) { chosen = (ev_y - 28) / 16; all(); }
+        if (k != KEY) continue;
+        if (ev_key == KEY_ESC) return;
+        if (ev_key == KEY_UP && chosen) chosen--;
+        if (ev_key == KEY_DOWN && chosen < 7) chosen++;
+        if (ev_key == KEY_DELETE) status(kill(chosen) == FAILED ? "This one cannot be ended here" : "Ended");
+        all();
+    }
+}
