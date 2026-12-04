@@ -1,0 +1,131 @@
+// The V16 processor: registers, memory, control unit and execution history.
+#pragma once
+#include <bitset>
+#include <memory>
+#include <vector>
+#include "cache.hpp"
+#include "isa.hpp"
+#include "pipeline.hpp"
+
+namespace v16 {
+
+enum Phase : u16 { FETCH, DECODE, EXECUTE, MEMORY, WRITEBACK };
+
+// Everything that moves inside the CPU during one instruction, in order. The
+// interface replays these events to animate the datapath.
+enum EventKind : u16 {
+    EV_FETCH = 1,    // a=address b=word c=0 opcode word, 1 extension word
+    EV_DECODE,       // a=opcode
+    EV_REG_READ,     // a=register (8 = SP) b=value c=port (0 = A, 1 = B, 2 = store data)
+    EV_IMMEDIATE,    // b=value c=destination (1 = ALU B, 2 = register, 3 = address)
+    EV_ALU,          // a=opcode b=A c=B d=result
+    EV_FLAGS,        // a=old b=new
+    EV_MEM_READ,     // a=address b=value c=purpose d=cache outcome
+    EV_MEM_WRITE,    // a=address b=new c=old d=cache outcome
+    EV_REG_WRITE,    // a=register b=new c=old d=source (0 = ALU, 1 = memory, 2 = register, 3 = immediate)
+    EV_PC,           // a=old b=new c=cause (0 next, 1 jump, 2 call, 3 return, 4 trap)
+    EV_SP,           // a=old b=new
+    EV_TRAP,         // a=vector b=related address
+    EV_BRANCH,       // a=1 taken, 0 not taken b=target
+    EV_HALT,
+};
+
+struct Event {
+    u16 phase, kind, a, b, c, d;
+};
+
+constexpr int MAX_EVENTS = 24;
+
+struct Trace {
+    u16 pc = 0, word = 0, ext = 0, words = 1;
+    u16 count = 0, cycles = 0;
+    u16 pad[2] = {};
+    u64 stage[5] = {};            // pipeline (with forwarding) stage entry cycles
+    Event events[MAX_EVENTS] = {};
+};
+
+enum Status : u16 { READY, HALTED, FAULT };
+
+// The complete processor state except main memory. Copying it is a snapshot.
+struct State {
+    u16 r[8] = {};
+    u16 pc = TEXT_BASE, sp = STACK_TOP, flags = 0, ir = 0, ext = 0;
+    Status status = READY;
+    u16 fault = 0, fault_address = 0;
+    u64 instructions = 0, cycles = 0, mem_reads = 0, mem_writes = 0;
+    Cache cache;
+    Pipeline forwarded, stalled;
+};
+
+struct MemoryUndo {
+    u16 address, old;
+};
+
+// One executed instruction: enough to show it again, and to undo it.
+struct Record {
+    State before;
+    Trace trace;
+    MemoryUndo undo[4];
+    int undo_count = 0;
+};
+
+enum StopReason : int { STOP_LIMIT, STOP_HALTED, STOP_FAULT, STOP_BREAKPOINT };
+
+class Cpu {
+public:
+    static constexpr int HISTORY = 8192;
+
+    Cpu();
+
+    void clear();                                        // blank memory and reset
+    void load(u16 address, const u16* words, int count, bool executable);
+    void set_entry(u16 pc);
+    void configure_cache(u16 lines, u16 ways, u16 line_bytes);
+    void enable_history(bool on);
+    void set_breakpoint(u16 address, bool on) { breakpoints_[address] = on; }
+
+    bool step();                                         // false if already stopped
+    StopReason run(u64 limit, bool resume);              // resume: ignore a breakpoint on the first instruction
+    bool step_back();
+
+    const State& state() const { return s_; }
+    const Trace* recent(int age) const;                  // 0 = latest
+    int history_size() const { return size_; }
+    u16 peek(u16 address) const;
+
+private:
+    struct Trap { u16 vector, address, resume; };
+
+    void execute();
+    void enter_trap(u16 vector, u16 address, u16 resume);
+    void event(Phase phase, EventKind kind, u16 a = 0, u16 b = 0, u16 c = 0, u16 d = 0);
+    u16 fetch(u16 address, u16 index);
+    u16 read_reg(int index, u16 port);
+    void write_reg(int index, u16 value, u16 source);
+    u16 run_alu(u8 op, u16 a, u16 b, bool update_flags = true);
+    u16 read_memory(u16 address, u16 purpose);
+    void write_memory(u16 address, u16 value, u16 purpose);
+    void check_address(u16 address, bool write) const;
+    void push(u16 value, u16 purpose);
+    u16 pop(u16 purpose);
+    void set_sp(u16 value);
+    void set_flags(u16 value);
+    void jump(u16 target, u16 cause);
+
+    State s_;
+    std::vector<u8> memory_;
+    std::bitset<0x10000> executable_, breakpoints_;
+
+    // Scratch values for the instruction being executed
+    Trace trace_;
+    Retired retired_;
+    u16 next_ = 0;          // address of the following instruction
+    MemoryUndo undo_[4];
+    int undo_count_ = 0;
+
+    std::vector<Record> history_;
+    int head_ = 0, size_ = 0;
+    bool keep_history_ = true;
+};
+
+}  // namespace v16

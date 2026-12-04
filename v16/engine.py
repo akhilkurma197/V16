@@ -1,0 +1,204 @@
+"""Python binding for the C++ engine (engine/capi.cpp)."""
+
+import ctypes as C
+import sys
+from pathlib import Path
+
+from . import isa
+from .assembler import Program
+from .build import LIBRARY
+
+u16, u32, u64 = C.c_uint16, C.c_uint32, C.c_uint64
+MAX_EVENTS = 24
+MAX_LINES = 64
+
+STATUS = ("ready", "halted", "fault")
+STOP = ("limit", "halted", "fault", "breakpoint")
+EVENT_KINDS = ("", "fetch", "decode", "reg_read", "immediate", "alu", "flags", "mem_read",
+               "mem_write", "reg_write", "pc", "sp", "trap", "branch", "halt")
+
+
+class _Pipeline(C.Structure):
+    _fields_ = [(n, u64) for n in
+                ("cycles", "data_stalls", "control_stalls", "memory_stalls", "execute_stalls")]
+
+    def as_dict(self) -> dict:
+        return {name: getattr(self, name) for name, _ in self._fields_}
+
+
+class _State(C.Structure):
+    _fields_ = [
+        ("r", u16 * 8), ("pc", u16), ("sp", u16), ("flags", u16), ("ir", u16), ("ext", u16),
+        ("status", u16), ("fault", u16), ("fault_address", u16),
+        ("instructions", u64), ("cycles", u64), ("mem_reads", u64), ("mem_writes", u64),
+        ("cache_hits", u64), ("cache_misses", u64), ("cache_write_backs", u64),
+        ("history", u32), ("pad", u32), ("forwarded", _Pipeline), ("stalled", _Pipeline),
+    ]
+
+
+class _Event(C.Structure):
+    _fields_ = [(n, u16) for n in ("phase", "kind", "a", "b", "c", "d")]
+
+
+class _Trace(C.Structure):
+    _fields_ = [("pc", u16), ("word", u16), ("ext", u16), ("words", u16), ("count", u16), ("cycles", u16),
+                ("pad", u16 * 2), ("stage", u64 * 5), ("events", _Event * MAX_EVENTS)]
+
+
+class _CacheLine(C.Structure):
+    _fields_ = [("block", u16), ("valid", C.c_uint8), ("dirty", C.c_uint8), ("last_used", u32)]
+
+
+def _open() -> C.CDLL:
+    if not LIBRARY.exists():
+        raise SystemExit("The CPU engine is not built yet. Run: python -m v16.build")
+    lib = C.CDLL(str(LIBRARY))
+    cpu = C.c_void_p
+    signatures = {
+        "create": (cpu, []), "destroy": (None, [cpu]), "clear": (None, [cpu]),
+        "load": (None, [cpu, u16, C.POINTER(u16), C.c_int, C.c_int]),
+        "set_entry": (None, [cpu, u16]),
+        "configure_cache": (None, [cpu, u16, u16, u16]),
+        "enable_history": (None, [cpu, C.c_int]),
+        "set_breakpoint": (None, [cpu, u16, C.c_int]),
+        "step": (C.c_int, [cpu]), "run": (C.c_int, [cpu, u64, C.c_int]), "step_back": (C.c_int, [cpu]),
+        "state": (None, [cpu, C.POINTER(_State)]),
+        "read": (None, [cpu, u16, C.c_int, C.POINTER(u16)]),
+        "recent": (C.c_int, [cpu, C.c_int, C.POINTER(_Trace)]),
+        "cache_lines": (None, [cpu, C.POINTER(_CacheLine)]),
+        "alu": (u16, [C.c_uint8, u16, u16, C.POINTER(u16)]),
+        "is_valid": (C.c_int, [C.c_uint8]),
+    }
+    for name, (result, arguments) in signatures.items():
+        function = getattr(lib, f"v16_{name}")
+        function.restype, function.argtypes = result, arguments
+    return lib
+
+
+lib = _open()
+
+
+class Machine:
+    """One V16 computer: CPU, memory, loaded program and breakpoints."""
+
+    def __init__(self, history: bool = True, cache: tuple[int, int, int] = (16, 2, 8)):
+        self._cpu = lib.v16_create()
+        lib.v16_enable_history(self._cpu, history)
+        self.cache = cache
+        self.breakpoints: set[int] = set()
+        self.program: Program | None = None
+        self.reset()
+
+    def __del__(self):
+        if getattr(self, "_cpu", None):
+            lib.v16_destroy(self._cpu)
+            self._cpu = None
+
+    def load(self, program: Program) -> None:
+        if not program.ok:
+            raise ValueError("cannot load a program that has errors")
+        self.program = program
+        self.reset()
+
+    def reset(self) -> None:
+        """Clear everything and place the loaded program in memory again."""
+        lib.v16_clear(self._cpu)
+        lib.v16_configure_cache(self._cpu, *self.cache)
+        if self.program:
+            for row in self.program.rows:
+                self._write(row.address, row.words, row.kind == "code")
+            for vector, target in self.program.vectors.items():
+                self._write(vector * 2, [target], False)
+            lib.v16_set_entry(self._cpu, self.program.entry)
+
+    def _write(self, address: int, words: list[int], executable: bool) -> None:
+        lib.v16_load(self._cpu, address, (u16 * len(words))(*words), len(words), executable)
+
+    def configure_cache(self, lines: int, ways: int, line_bytes: int) -> None:
+        if lines and not (lines in (4, 8, 16, 32, 64) and ways in (1, 2, 4) and line_bytes in (2, 4, 8, 16, 32)):
+            raise ValueError("unsupported cache shape")
+        self.cache = (lines, ways, line_bytes)
+        self.reset()
+
+    def set_breakpoints(self, addresses: set[int]) -> None:
+        for address in self.breakpoints ^ addresses:
+            lib.v16_set_breakpoint(self._cpu, address, address in addresses)
+        self.breakpoints = set(addresses)
+
+    def step(self) -> bool:
+        return bool(lib.v16_step(self._cpu))
+
+    def step_back(self) -> bool:
+        return bool(lib.v16_step_back(self._cpu))
+
+    def run(self, limit: int = 10_000_000, resume: bool = True) -> str:
+        return STOP[lib.v16_run(self._cpu, limit, resume)]
+
+    def read(self, address: int, count: int = 1) -> list[int]:
+        buffer = (u16 * count)()
+        lib.v16_read(self._cpu, address, count, buffer)
+        return list(buffer)
+
+    def state(self) -> dict:
+        s = _State()
+        lib.v16_state(self._cpu, s)
+        out = {name: getattr(s, name) for name, _ in _State._fields_ if name not in ("r", "pad", "forwarded", "stalled")}
+        out["r"] = list(s.r)
+        out["status"] = STATUS[s.status]
+        out["fault_name"] = ""
+        if out["status"] == "fault":
+            out["fault_name"] = ("Double fault: the stack is full and no trap can be entered"
+                                 if s.fault == isa.DOUBLE_FAULT
+                                 else isa.VECTOR_NAMES.get(s.fault, f"Interrupt {s.fault}"))
+        out["forwarded"], out["stalled"] = s.forwarded.as_dict(), s.stalled.as_dict()
+        return out
+
+    def recent(self, count: int = 1) -> list[dict]:
+        """The latest executed instructions, newest first."""
+        out, t = [], _Trace()
+        for age in range(count):
+            if not lib.v16_recent(self._cpu, age, t):
+                break
+            out.append({
+                "pc": t.pc, "word": t.word, "ext": t.ext, "words": t.words, "cycles": t.cycles,
+                "text": isa.disassemble(t.word, t.ext), "stage": list(t.stage),
+                "events": [{"phase": e.phase, "kind": EVENT_KINDS[e.kind], "a": e.a, "b": e.b, "c": e.c, "d": e.d}
+                           for e in t.events[:t.count]],
+            })
+        return out
+
+    def cache_lines(self) -> list[dict]:
+        buffer = (_CacheLine * MAX_LINES)()
+        lib.v16_cache_lines(self._cpu, buffer)
+        return [{"address": line.block * self.cache[2], "valid": bool(line.valid), "dirty": bool(line.dirty)}
+                for line in buffer[:self.cache[0]]]
+
+    def check_expectations(self) -> list[dict]:
+        """Compare the machine with the program's ';! expect' lines."""
+        results = []
+        for item in self.program.meta["expect"] if self.program else []:
+            target = item["target"]
+            actual = self.read(target)[0] if isinstance(target, int) else self.state()["r"][int(target[1])]
+            name = f"[0x{target:04X}]" if isinstance(target, int) else target
+            results.append({"name": name, "expected": item["value"], "actual": actual,
+                            "ok": actual == item["value"]})
+        return results
+
+
+def compare(program: Program, cache: tuple[int, int, int], limit: int = 20_000_000) -> dict:
+    """Run one program under four processor organisations and collect the costs."""
+    shape = cache if cache[0] else (16, 2, 8)
+    designs, stop = [], ""
+    for label, config in (("no cache", (0, 2, 8)), ("cache", shape)):
+        machine = Machine(history=False, cache=config)
+        machine.load(program)
+        stop = machine.run(limit)
+        s = machine.state()
+        runs = [(f"Multi-cycle, {label}", s["cycles"])]
+        if label == "cache":
+            runs += [("Pipeline, cache, stalls only", s["stalled"]["cycles"]),
+                     ("Pipeline, cache, forwarding", s["forwarded"]["cycles"])]
+        designs += [{"name": name, "cycles": cycles, "cpi": cycles / max(1, s["instructions"])}
+                    for name, cycles in runs]
+    return {"instructions": s["instructions"], "stop": stop, "designs": designs,
+            "hits": s["cache_hits"], "misses": s["cache_misses"]}

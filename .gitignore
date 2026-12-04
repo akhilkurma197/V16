@@ -1,0 +1,6 @@
+__pycache__/
+node_modules/
+engine/build/
+ui/dist/
+*.tsbuildinfo
+.claude/

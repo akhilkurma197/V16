@@ -1,0 +1,82 @@
+// Plain C interface to the engine, called from Python through ctypes
+// (see v16/engine.py, which declares the same structures).
+#include "alu.hpp"
+#include "cpu.hpp"
+
+#if defined(_WIN32)
+#define API extern "C" __declspec(dllexport)
+#else
+#define API extern "C" __attribute__((visibility("default")))
+#endif
+
+using namespace v16;
+
+struct PipelineInfo {
+    u64 cycles, data_stalls, control_stalls, memory_stalls, execute_stalls;
+};
+
+struct StateInfo {
+    u16 r[8];
+    u16 pc, sp, flags, ir, ext, status, fault, fault_address;
+    u64 instructions, cycles, mem_reads, mem_writes;
+    u64 cache_hits, cache_misses, cache_write_backs;
+    u32 history, pad;
+    PipelineInfo forwarded, stalled;
+};
+
+static PipelineInfo info(const Pipeline& p) {
+    return {p.cycles, p.data_stalls, p.control_stalls, p.memory_stalls, p.execute_stalls};
+}
+
+API Cpu* v16_create() { return new Cpu; }
+API void v16_destroy(Cpu* cpu) { delete cpu; }
+API void v16_clear(Cpu* cpu) { cpu->clear(); }
+API void v16_load(Cpu* cpu, u16 address, const u16* words, int count, int executable) {
+    cpu->load(address, words, count, executable != 0);
+}
+API void v16_set_entry(Cpu* cpu, u16 pc) { cpu->set_entry(pc); }
+API void v16_configure_cache(Cpu* cpu, u16 lines, u16 ways, u16 line_bytes) {
+    cpu->configure_cache(lines, ways, line_bytes);
+}
+API void v16_enable_history(Cpu* cpu, int on) { cpu->enable_history(on != 0); }
+API void v16_set_breakpoint(Cpu* cpu, u16 address, int on) { cpu->set_breakpoint(address, on != 0); }
+API int v16_step(Cpu* cpu) { return cpu->step(); }
+API int v16_run(Cpu* cpu, u64 limit, int resume) { return cpu->run(limit, resume != 0); }
+API int v16_step_back(Cpu* cpu) { return cpu->step_back(); }
+
+API void v16_state(const Cpu* cpu, StateInfo* out) {
+    const State& s = cpu->state();
+    *out = {};
+    std::copy(s.r, s.r + 8, out->r);
+    out->pc = s.pc; out->sp = s.sp; out->flags = s.flags; out->ir = s.ir; out->ext = s.ext;
+    out->status = s.status; out->fault = s.fault; out->fault_address = s.fault_address;
+    out->instructions = s.instructions; out->cycles = s.cycles;
+    out->mem_reads = s.mem_reads; out->mem_writes = s.mem_writes;
+    out->cache_hits = s.cache.hits; out->cache_misses = s.cache.misses;
+    out->cache_write_backs = s.cache.write_backs;
+    out->history = cpu->history_size();
+    out->forwarded = info(s.forwarded);
+    out->stalled = info(s.stalled);
+}
+
+API void v16_read(const Cpu* cpu, u16 address, int count, u16* out) {
+    for (int i = 0; i < count; i++, address += 2) out[i] = cpu->peek(address);
+}
+
+API int v16_recent(const Cpu* cpu, int age, Trace* out) {
+    const Trace* trace = cpu->recent(age);
+    if (trace) *out = *trace;
+    return trace != nullptr;
+}
+
+API void v16_cache_lines(const Cpu* cpu, CacheLine* out) {
+    std::copy(cpu->state().cache.line, cpu->state().cache.line + MAX_LINES, out);
+}
+
+// Direct access for tests
+API u16 v16_alu(u8 op, u16 a, u16 b, u16* flags) {
+    const AluResult out = alu(op, a, b);
+    *flags = out.flags;
+    return out.value;
+}
+API int v16_is_valid(u8 op) { return is_valid(op); }
