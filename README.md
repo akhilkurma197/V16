@@ -148,8 +148,9 @@ transfer, or a timing model.
 6. **Matrix by rows**, then **by columns**, Turbo: same instructions, different cache hit
    rate. Use *Performance → Run on all four designs*.
 7. **V16 Computer**: switch on and watch the self-test. Open Snake from *Arcade* and play. Open *Devices*, choose
-   BLITTER and *Stop at the next use*: one `STORE` draws one square. Follow it from the register through the
-   address decoder, then go back and keep playing.
+   BLITTER and *Stop at the next use*: the snake is about to draw a square, and the clock stops at the first
+   `STORE` of it. Follow the value from the register through the address decoder, press *Step* until the `STORE` to
+   `F8AE`, which draws, then go back and keep playing. (The snake must be moving: when it has crashed nothing is drawn.)
 8. In *V16 Studio*, change a word of the first program, press *Debug*, and step through its first instructions.
 9. On that same `STORE`, open *Logic analyser*: the address bus, the data bus and `MemWrite` in one
    clock cycle. Drag back to see where the program calculated the address.

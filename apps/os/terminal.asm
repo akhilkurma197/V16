@@ -52,6 +52,7 @@
 
         .equ MOST,       120            ; characters in a command
         .equ HSIZE,      4000           ; words for the history
+        .equ DMOST,      1000           ; words for aliases and variables
         .equ PLAIN,      0x07
         .equ BRIGHT,     0x0F
         .equ ACCENT,     0x0B
@@ -68,6 +69,7 @@
         LOADI R0, CLS
         INT   15
         CALL  HLOAD
+        CALL  DLOAD
         LOADI R1, LINE
         LOADI R0, ARG
         INT   15
@@ -1130,7 +1132,52 @@ SST3:   LOADI R0, 0xFFFF
 ; ============================================================ carrying out a command
 
 ; EXECUTE: the command in LINE.
-EXECUTE: LOADI R1, LINE
+EXECUTE: LOADI R4, 1                    ; R4: an alias may still be replaced, once
+EXEA:   CALL  FIRSTWORD
+        JZ    INS3
+        CMP   R4, 0
+        JZ    EXEB
+        LOADI R4, 0
+        LOADI R1, WORD
+        LOADI R3, 'A'
+        CALL  FINDDEF
+        CMP   R0, 0
+        JZ    EXEB
+        MOV   R1, R0                    ; its text, then what followed the name
+        LOADI R2, WORK
+        CALL  COPYDEF
+        LOADI R0, ' '
+        STORE R0, [R2]
+        ADD   R2, R2, 2
+        MOV   R1, R5
+        CALL  COPYTO
+        CALL  TOLINE
+        JMP   EXEA
+EXEB:   LOADI R1, WORD                  ; variables, but ALIAS keeps them for later
+        LOADI R2, N_ALIAS
+        CALL  SAME
+        JZ    EXEC
+        CALL  VARIABLES
+        CALL  FIRSTWORD
+        JZ    INS3
+EXEC:   LOADI R6, COMMANDS
+EXE3:   LOAD  R2, [R6]
+        CMP   R2, 0
+        JZ    PROGRAM
+        LOADI R1, WORD
+        CALL  SAME
+        JZ    EXE4
+        ADD   R6, R6, 6
+        JMP   EXE3
+EXE4:   MOV   R1, R5
+        LOAD  R0, [R6+2]
+        PUSH  R0                        ; the command gets R1 = its arguments
+        LOAD  R0, [R1]
+        CMP   R0, 0                     ; and Z if there are none
+        RET
+
+; FIRSTWORD: WORD = first word of LINE in capitals, R5 = what follows it. Z if the line is empty.
+FIRSTWORD: LOADI R1, LINE
         CALL  SKIP
         LOAD  R0, [R1]
         CMP   R0, 0
@@ -1149,20 +1196,298 @@ EXE2:   LOADI R0, 0
         STORE R0, [R2]
         CALL  SKIP
         MOV   R5, R1                    ; R5: what follows it
-        LOADI R6, COMMANDS
-EXE3:   LOAD  R2, [R6]
-        CMP   R2, 0
-        JZ    PROGRAM
-        LOADI R1, WORD
-        CALL  SAME
-        JZ    EXE4
-        ADD   R6, R6, 6
-        JMP   EXE3
-EXE4:   MOV   R1, R5
-        LOAD  R0, [R6+2]
-        PUSH  R0                        ; the command gets R1 = its arguments
+        CMP   R5, 0                     ; not Z
+        RET
+
+; ------------------------------------------------------------ aliases and variables
+;
+; DEFS holds lines like "A NAME=text" for an alias and "S NAME=text" for a variable, each with 10 at its
+; end. The file has the same words, so it can be read and changed with Notes.
+
+; FINDDEF: name R1, kind R3. R0 = address of its text, or 0. DEFAT = its line.
+FINDDEF: PUSH R2
+        PUSH  R4
+        PUSH  R5
+        LOADI R2, DEFS
+FND1:   LOAD  R4, [DEFEND]
+        CMP   R2, R4
+        JNC   FND8
+        STORE R2, [DEFAT]
+        LOAD  R0, [R2]
+        CMP   R0, R3
+        JNZ   FND4
+        ADD   R2, R2, 4
+        MOV   R5, R1
+FND2:   LOAD  R0, [R5]
+        LOAD  R4, [R2]
+        ADD   R2, R2, 2
+        CMP   R0, 0
+        JZ    FND3
+        ADD   R5, R5, 2
+        CMP   R0, R4
+        JZ    FND2
+        JMP   FND4
+FND3:   CMP   R4, '='
+        JNZ   FND4
+        MOV   R0, R2
+        JMP   FND9
+FND4:   LOAD  R2, [DEFAT]               ; the next line
+FND5:   LOAD  R0, [R2]
+        ADD   R2, R2, 2
+        CMP   R0, 10
+        JNZ   FND5
+        JMP   FND1
+FND8:   LOADI R0, 0
+FND9:   POP   R5
+        POP   R4
+        POP   R2
+        RET
+; COPYDEF: the text at R1 goes to R2, which ends at its final 0.
+COPYDEF: LOAD R0, [R1]
+        CMP   R0, 10
+        JZ    CDF1
+        STORE R0, [R2]
+        ADD   R1, R1, 2
+        ADD   R2, R2, 2
+        JMP   COPYDEF
+CDF1:   LOADI R0, 0
+        STORE R0, [R2]
+        RET
+; TOLINE: WORK becomes the line, or nothing if it is too long.
+TOLINE: LOADI R1, WORK
+        CALL  LENGTHOF
+        LOADI R2, LINE
+        CMP   R0, MOST+1
+        JC    COPYTO
+        LOADI R0, 0
+        STORE R0, [LINE]
+        LOADI R1, T_TOOLONG
+        JMP   WRONG
+; NAMED: Z if R0 is a letter, a digit or _, for names. R0 becomes a capital.
+NAMED:  CALL  UPPER
+        CMP   R0, '_'
+        JZ    NMD9
+        CMP   R0, '0'
+        JC    NMD8
+        CMP   R0, '9'+1
+        JC    NMD7
+        CMP   R0, 'A'
+        JC    NMD8
+        CMP   R0, 'Z'+1
+        JNC   NMD8
+NMD7:   CMP   R0, R0
+        RET
+NMD8:   PUSH  R0
+        LOADI R0, 1
+        CMP   R0, 0
+        POP   R0
+NMD9:   RET
+; VARIABLES: $NAME in LINE becomes its text, or nothing if there is none. $$ is one $.
+VARIABLES: LOADI R1, LINE
+        LOADI R2, WORK
+VAR1:   CMP   R2, WORK+250              ; so that a text of 120 still fits behind it
+        JNC   VAR9
         LOAD  R0, [R1]
-        CMP   R0, 0                     ; and Z if there are none
+        STORE R0, [R2]
+        CMP   R0, 0
+        JZ    VAR9
+        ADD   R1, R1, 2
+        CMP   R0, '$'
+        JZ    VAR3
+VAR2:   ADD   R2, R2, 2
+        JMP   VAR1
+VAR3:   LOAD  R0, [R1]
+        CMP   R0, '$'
+        JNZ   VAR4
+        ADD   R1, R1, 2
+        JMP   VAR2
+VAR4:   CALL  NAMED
+        JNZ   VAR2                      ; a $ alone
+        LOADI R3, DNAME
+        LOADI R4, 12
+VAR5:   LOAD  R0, [R1]
+        CALL  NAMED
+        JNZ   VAR6
+        ADD   R1, R1, 2
+        CMP   R4, 0
+        JZ    VAR5
+        DEC   R4
+        STORE R0, [R3]
+        ADD   R3, R3, 2
+        JMP   VAR5
+VAR6:   LOADI R0, 0
+        STORE R0, [R3]
+        PUSH  R1
+        LOADI R1, DNAME
+        LOADI R3, 'S'
+        CALL  FINDDEF
+        CMP   R0, 0
+        JZ    VAR7
+        MOV   R1, R0
+        CALL  COPYDEF
+VAR7:   POP   R1
+        JMP   VAR1
+VAR9:   LOADI R0, 0
+        STORE R0, [R2]
+        JMP   TOLINE
+
+C_ALIAS: LOADI R3, 'A'
+        JMP   DEFINE
+C_SET:  LOADI R3, 'S'
+; DEFINE: kind R3, R1 = NAME=text, NAME, or nothing.
+DEFINE: LOAD  R0, [R1]
+        CMP   R0, 0
+        JZ    DLIST
+        LOADI R2, DNAME
+        LOADI R4, 12
+DEF1:   LOAD  R0, [R1]
+        ADD   R1, R1, 2
+        CMP   R0, '='
+        JZ    DEF2
+        CMP   R0, 0
+        JZ    DEF2
+        CALL  NAMED
+        JNZ   DEF8
+        CMP   R4, 0
+        JZ    DEF8
+        DEC   R4
+        STORE R0, [R2]
+        ADD   R2, R2, 2
+        JMP   DEF1
+DEF2:   PUSH  R0
+        LOADI R0, 0
+        STORE R0, [R2]
+        POP   R0
+        CMP   R4, 12
+        JZ    DEF8                      ; no name
+        CMP   R0, 0
+        JZ    DSHOW
+        MOV   R5, R1                    ; R5: the text
+        CALL  DLOAD                     ; another terminal may have changed the file
+        LOADI R1, DNAME
+        CALL  FINDDEF
+        CMP   R0, 0
+        JZ    DEF4
+        LOAD  R1, [DEFAT]               ; take the old line out
+        MOV   R2, R0
+        LOAD  R4, [DEFEND]
+DEF3:   LOAD  R0, [R2]
+        ADD   R2, R2, 2
+        CMP   R0, 10
+        JNZ   DEF3
+DEF3A:  CMP   R2, R4
+        JZ    DEF3B
+        LOAD  R0, [R2]
+        STORE R0, [R1]
+        ADD   R1, R1, 2
+        ADD   R2, R2, 2
+        JMP   DEF3A
+DEF3B:  STORE R1, [DEFEND]
+DEF4:   LOAD  R0, [R5]
+        CMP   R0, 0
+        JZ    DSAVE                     ; NAME= only takes it away
+        MOV   R1, R5
+        CALL  LENGTHOF
+        SHL   R0, 1
+        LOAD  R2, [DEFEND]
+        ADD   R0, R0, R2
+        CMP   R0, DEFS+1968
+        JNC   DEF9
+        STORE R3, [R2]                  ; the new line goes to the end
+        LOADI R0, ' '
+        STORE R0, [R2+2]
+        ADD   R2, R2, 4
+        LOADI R1, DNAME
+        CALL  COPYTO
+        LOADI R0, '='
+        STORE R0, [R2]
+        ADD   R2, R2, 2
+        MOV   R1, R5
+        CALL  COPYTO
+        LOADI R0, 10
+        STORE R0, [R2]
+        ADD   R2, R2, 2
+        STORE R2, [DEFEND]
+        JMP   DSAVE
+DEF8:   LOADI R1, T_DEFINE
+        JMP   WRONG
+DEF9:   LOADI R1, T_DEFFULL
+        JMP   WRONG
+
+DSHOW:  LOADI R1, DNAME
+        CALL  FINDDEF
+        CMP   R0, 0
+        JNZ   DSH1
+        LOADI R1, T_NODEF
+        JMP   WRONG
+DSH1:   MOV   R4, R0
+DSH2:   LOAD  R1, [R4]
+        CALL  CHAR
+        ADD   R4, R4, 2
+        CMP   R1, 10
+        JNZ   DSH2
+        RET
+DLIST:  LOADI R4, DEFS                  ; all of kind R3
+DLI1:   LOAD  R0, [DEFEND]
+        CMP   R4, R0
+        JNC   NMD9
+        LOAD  R5, [R4]                  ; R5: kind of this line
+        CMP   R5, 10
+        JZ    DLI3
+        ADD   R4, R4, 4
+DLI2:   LOAD  R1, [R4]
+        CMP   R5, R3
+        JNZ   DLI4
+        CALL  CHAR
+DLI4:   CMP   R1, 10
+        JZ    DLI3
+        ADD   R4, R4, 2
+        JMP   DLI2
+DLI3:   ADD   R4, R4, 2
+        JMP   DLI1
+
+DSAVE:  LOADI R1, T_DEFS
+        LOADI R2, 1
+        LOADI R0, OPEN
+        INT   15
+        CMP   R0, 0xFFFF
+        JZ    DSV9
+        MOV   R1, R0
+        LOADI R2, DEFS
+        LOAD  R3, [DEFEND]
+        SUB   R3, R3, R2
+        SHR   R3, 1
+        LOADI R0, WRITE
+        INT   15
+DSV8:   LOADI R0, CLOSE
+        INT   15
+DSV9:   RET
+DLOAD:  PUSH  R3
+        LOADI R2, DEFS
+        STORE R2, [DEFEND]
+        LOADI R1, T_DEFS
+        LOADI R2, 0
+        LOADI R0, OPEN
+        INT   15
+        CMP   R0, 0xFFFF
+        JZ    DLD9
+        MOV   R1, R0
+        LOADI R2, DEFS
+        LOADI R3, DMOST
+        LOADI R0, READ
+        INT   15
+        SHL   R0, 1
+        ADD   R2, R2, R0
+        CALL  DSV8
+DLD1:   CMP   R2, DEFS                  ; it ends with the last whole line
+        JZ    DLD2
+        LOAD  R0, [R2-2]
+        CMP   R0, 10
+        JZ    DLD2
+        SUB   R2, R2, 2
+        JMP   DLD1
+DLD2:   STORE R2, [DEFEND]
+DLD9:   POP   R3
         RET
 
 SKIP:   LOAD  R0, [R1]                  ; R1 goes to the next word
@@ -2046,6 +2371,7 @@ C_EXIT: LOADI R1, 0
 KEYS:   .word 1, K_UP, 2, K_DOWN, 3, K_LEFT, 4, K_RIGHT, 6, K_HOME, 7, K_END, 8, K_BACK, 9, K_TAB, 10, K_ENTER, 127, K_DEL
         .word 129, K_HOME, 131, K_CTRLC, 133, K_END, 139, K_KILLR, 140, K_CTRLL, 146, K_SEARCH, 149, K_ERASE, 0
 
+DEFEND: .word DEFS
 HMAX:   .word 100                       ; commands to remember
 HCOUNT: .word 0
 HEND:   .word HBUF
@@ -2060,7 +2386,7 @@ COMMANDS: .word N_HELP, C_HELP, H_HELP, N_DIR, C_DIR, H_DIR, N_LS, C_DIR, H_LS, 
         .word N_PS, C_PS, H_PS, N_KILL, C_KILL, H_KILL, N_HISTORY, C_HISTORY, H_HISTORY, N_MEM, C_MEM, H_MEM
         .word N_CPU, C_CPU, H_CPU, N_FREE, C_FREE, H_FREE, N_SYSINFO, C_SYSINFO, H_SYSINFO, N_DUMP, C_DUMP, H_DUMP
         .word N_DATE, C_DATE, H_DATE, N_ECHO, C_ECHO, H_ECHO, N_CLS, C_CLS, H_CLS, N_VER, C_VER, H_VER
-        .word N_EXIT, C_EXIT, H_EXIT, 0
+        .word N_ALIAS, C_ALIAS, H_ALIAS, N_SET, C_SET, H_SET, N_EXIT, C_EXIT, H_EXIT, 0
 N_HELP: .string "HELP"
 N_DIR:  .string "DIR"
 N_LS:   .string "LS"
@@ -2089,6 +2415,8 @@ N_DATE: .string "DATE"
 N_ECHO: .string "ECHO"
 N_CLS:  .string "CLS"
 N_VER:  .string "VER"
+N_ALIAS: .string "ALIAS"
+N_SET:  .string "SET"
 N_EXIT: .string "EXIT"
 
 H_HELP: .string "these lines\nHELP command says more about it"
@@ -2119,6 +2447,8 @@ H_DATE: .string "time and date"
 H_ECHO: .string "print its arguments"
 H_CLS:  .string "clear the screen\nCtrl+L does it too"
 H_VER:  .string "version of the system"
+H_ALIAS: .string "own names for commands\nALIAS G=RUN SNAKE makes G a command,\nALIAS G= takes it away. ALIAS alone\nlists them"
+H_SET:  .string "variables\nSET WORK=/DOCUMENTS, then DIR $WORK.\nSET WORK= takes it away, SET alone\nlists them. $$ is a single $"
 H_EXIT: .string "close the terminal"
 
 PLACES: .word T_P1, T_P2, T_P3, T_P4, T_P5, T_P6, 0
@@ -2173,6 +2503,11 @@ T_APP:  .string ".APP"
 T_EMPTY: .string ""
 T_CTRLC: .string "^C\n"
 T_NOEVENT: .string "No such command in the history"
+T_DEFS: .string "/SYSTEM/CONFIG/TERMINAL.TXT"
+T_TOOLONG: .string "The line gets too long"
+T_DEFINE: .string "It is NAME=text, with letters and digits\nin the name, 12 at most, and no space\nbefore the ="
+T_DEFFULL: .string "There is no more room. Take one away"
+T_NODEF: .string "There is none with this name"
 T_UNKNOWN: .string ": no such command or program"
 T_CANNOT: .string "This is not a program, or 8 are open"
 T_CRASH: .string "The program "
@@ -2232,4 +2567,7 @@ WORD:   .space 124
 WORK:   .space 260
 EBUF:   .space 32
 BLOCK:  .space 256
+DEFAT:  .space 1
+DNAME:  .space 14
+DEFS:   .space DMOST
 HBUF:   .space HSIZE

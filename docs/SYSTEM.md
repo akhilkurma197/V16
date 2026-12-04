@@ -292,8 +292,11 @@ a long listing, Page Up shows what has scrolled away.
 
 ```
 HELP  DIR LS  CD  LIST TYPE  EDIT  SAVE  COPY  MOVE REN  DEL  MKDIR  LOAD  RUN  GAMES  PS  KILL
-HISTORY  MEM  CPU  FREE  SYSINFO  DUMP  DATE  ECHO  CLS  VER  EXIT  !!  !number
+HISTORY  MEM  CPU  FREE  SYSINFO  DUMP  DATE  ECHO  CLS  VER  ALIAS  SET  EXIT  !!  !number
 ```
+
+`ALIAS G=RUN SNAKE` makes a command `G`; what follows it is added. `SET WORK=/DOCUMENTS` makes a variable, and
+`$WORK` is replaced by its text in every later command. Both are lines of `/SYSTEM/CONFIG/TERMINAL.TXT`.
 
 `HELP command` says more about one. A name that is no command is looked for as a program, here and in the folders
 of programs.
