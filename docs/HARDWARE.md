@@ -230,6 +230,26 @@ For the ALU, the first demonstration program notices 598 of 1,834 faults (33%). 
 uses chosen patterns and notices 1,789 (97.5%). It also checks itself: it combines all its results
 into one number and compares that with the known answer, as a power-on self-test does.
 
+## Logic analyser
+
+The engine keeps the state before each of its last 8,192 instructions and every word they
+changed. The waveforms are made from this when they are needed: the hardware model executes those
+instructions again and reports its registers, buses and the ports of every part in each clock
+cycle. Nothing is recorded while the computer runs at full speed, so it costs no time there.
+
+* **Cycle accurate.** A trace has one value for each clock cycle, the one the gates settled to. The
+  settling itself, gate delay by gate delay, is in the gate drawings. Waiting cycles, in which
+  nothing changes, are folded into one column marked with their number.
+* **Moving the cursor** takes the engine back through its history, or forward by executing again.
+  Keys are stored with the instruction before which they arrived, so they are pressed again at the
+  same moment. Pressing a new key, or starting a program again, ends the recording.
+* **Searching** a register finds the cycle whose edge changes it. Any other signal is found in the
+  first cycle with its new value, and a memory word in each cycle that stores it.
+* **VCD files** follow IEEE 1364 section 18, with the real time of a 2.4 MHz clock in picoseconds.
+  The rising edge begins a cycle. The address and data buses are `z` when nothing uses them.
+* On a broken board each instruction starts from the correct state, as on the board drawing, and
+  differences from a healthy board are red.
+
 ## Verification
 
 | Check | Coverage |
@@ -248,6 +268,9 @@ into one number and compares that with the known answer, as a power-on self-test
 | Netlist shown on screen | Re-evaluated in Python from the published wiring |
 | Lockstep | All programs with both adders and four cache shapes, every exception, and 400 random machine-code programs that must cover all 34 instructions, invalid opcodes and all vectors |
 | Fault coverage | Every fault of six parts in four programs, against running each one from the start without shortcuts |
+| Waveforms | VCD files of four programs read back by a separate reader and compared with the trace, for every signal in every cycle |
+| Seeking | State, memory, cache, stack, log and picture equal at the same instruction, whatever the way there, also in the running computer with keys |
+| Search | Every change in both directions against a separate step-by-step run |
 | Trace | A register changes only in a cycle where its write signal is 1 |
 
 Random tests alone would not be evidence that a circuit is correct. That is why everything

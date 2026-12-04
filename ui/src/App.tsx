@@ -260,13 +260,13 @@ export function App() {
           ? <CpuWorkspace model={model} snap={snap} machine={machine} source={onComputer ? COMPUTER : source} valid={!broken} line={shown} idle={idle} visible={space === "lab"} />
           : <section className="bench"><p className="empty">{machine.message?.text ?? "Connecting to the hardware model…"}</p></section>}
 
-        <section className={drawer ? "panel drawer open" : "panel drawer"}>
+        <section className={`panel drawer ${drawer ? "open" : ""} ${drawer === "Logic analyser" ? "tall" : ""}`}>
           <header role="tablist">
             {TABS.map((name) => (
               <button key={name} role="tab" aria-selected={drawer === name} onClick={() => setDrawer(drawer === name ? null : name)}>{name}</button>
             ))}
           </header>
-          {drawer && snap && <Analysis tab={drawer} snap={snap} assembly={current} source={onComputer ? COMPUTER : source} machine={machine} />}
+          {drawer && snap && <Analysis tab={drawer} model={model} snap={snap} assembly={current} source={onComputer ? COMPUTER : source} machine={machine} />}
         </section>
       </main>
     </div>

@@ -29,9 +29,9 @@ static PipelineInfo info(const Pipeline& p) {
 }
 
 API Cpu* v16_create() { return new Cpu; }
-API Cpu* v16_clone(const Cpu* cpu) {                // a copy that can run on without touching this one
+API Cpu* v16_clone(const Cpu* cpu, int history) {                // a copy that can run on without touching this one
     Cpu* copy = new Cpu(*cpu);
-    copy->enable_history(false);
+    if (!history) copy->enable_history(false);
     copy->watch(0);
     return copy;
 }

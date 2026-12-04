@@ -64,6 +64,7 @@ export interface Snapshot {
   checks: Check[];
   hardware: HardwareStep | null;
   faults: Fault[];
+  recorded: [first: number, last: number, take: number];      // instructions that can be looked at again
   computer: Look;
   moved?: boolean;
   stop?: Stop;
@@ -88,6 +89,9 @@ export interface Comparison {
   designs: { name: string; cycles: number; cpi: number }[];
 }
 
+/** One instruction in the logic analyser. */
+export interface WaveStep extends HardwareStep { text: string }
+
 /** How a broken board first goes wrong, and how it ends when nobody corrects it. */
 export interface Diagnosis {
   agreed: number; difference: string;
@@ -97,7 +101,7 @@ export interface Diagnosis {
 
 const session = crypto.randomUUID();
 
-async function call<T>(path: string, body?: unknown): Promise<T> {
+async function call<T>(path: string, body?: unknown, text = false): Promise<T> {
   let reply: Response;
   try {
     reply = await fetch(`/api/${path}`, {
@@ -112,7 +116,7 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
     const detail = await reply.json().then((r) => r.detail, () => null);
     throw new Error(typeof detail === "string" ? `${detail}.` : `The server could not do that (${path}, error ${reply.status}).`);
   }
-  return reply.json();
+  return text ? reply.text() as T : reply.json();
 }
 
 export const api = {
@@ -131,6 +135,11 @@ export const api = {
   compare: (source: string) => call<Comparison>("compare", { source }),
   hardware: () => call<Structure>("hardware"),
   past: (back: number) => call<HardwareStep>("past", { back }),
+  seek: (memory: number, instructions: number) => call<Snapshot>("seek", { memory, instructions, trace: true }),
+  waves: (first: number, count: number) => call<{ first: number; steps: WaveStep[] }>("waves", { first, count }),
+  find: (kind: string, index: number, from: { instruction: number; cycle: number }, forward: boolean) =>
+    call<{ instruction: number; cycle: number } | null>("find", { kind, index, ...from, forward }),
+  vcd: () => call<string>("vcd", undefined, true),
   settle: (target: { part: number } | { circuit: string }, sets: number[][]) => call<Settling>("settle", { ...target, sets }),
   /** Checks a program from its start, or the machine from where it is now. */
   lockstep: (source: string, here: boolean) => call<{ agreed: number; difference: string; finished: boolean }>("lockstep", { source, here }),

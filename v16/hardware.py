@@ -10,7 +10,7 @@ u16, u64 = C.c_uint16, C.c_uint64
 _bench, _text, _ints, _words = C.c_void_p, C.c_char_p, C.POINTER(C.c_int), C.POINTER(u64)
 for _name, (_result, _arguments) in {
     "hw_create": (_bench, []), "hw_destroy": (None, [_bench]), "hw_describe": (_text, [_bench]),
-    "hw_replay": (_text, [_bench, C.c_void_p, C.c_int]),
+    "hw_replay": (_text, [_bench, C.c_void_p, C.c_int, C.c_int]),
     "hw_lockstep": (u64, [_bench, C.c_void_p, u64]), "hw_difference": (_text, [_bench]),
     "hw_alone": (_text, [_bench, C.c_void_p, u64]), "hw_read": (C.c_int, [_bench, C.c_int]),
     "hw_coverage": (C.c_int, [_bench, C.c_void_p, C.c_int, C.c_int, _ints]),
@@ -89,9 +89,9 @@ class Hardware:
     def describe(self) -> dict:
         return json.loads(lib.v16_hw_describe(self._bench))
 
-    def replay(self, machine: Machine, count: int = 1) -> list[dict]:
-        """Execute the engine's latest instructions in hardware, oldest first."""
-        return json.loads(lib.v16_hw_replay(self._bench, machine._cpu, count))
+    def replay(self, machine: Machine, count: int = 1, keep: int | None = None) -> list[dict]:
+        """Execute the engine's latest instructions in hardware, oldest first. `keep` limits the reply to the oldest."""
+        return json.loads(lib.v16_hw_replay(self._bench, machine._cpu, count, count if keep is None else keep))
 
     def lockstep(self, machine: Machine, limit: int = 1_000_000) -> tuple[int, str]:
         """Run hardware and engine side by side: (instructions that agreed, first difference)."""

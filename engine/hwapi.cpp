@@ -70,9 +70,10 @@ API const char* v16_hw_describe(Bench* b) {
 
 // Runs the latest `count` instructions of the engine's history through the hardware model,
 // starting from the engine's state before the first of them, and compares after each one.
+// `keep` stops after that many of them. After a mistake the board starts again from the correct state.
 // A few instructions before them are run first, so that registers which the engine does not
 // have (ALUOut, MDR, ...) hold what they really held. Only a broken board makes use of them.
-API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count) {
+API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count, int keep) {
     count = std::min(count, cpu->history_size());
     const int total = std::min(count + 16, cpu->history_size());
     std::vector<u8> memory = cpu->memory();
@@ -94,8 +95,9 @@ API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count) {
         }
     }
     b->reply = "[";
-    for (int age = total - 1; age >= 0; age--) {
-        if (age >= count - 1)
+    bool correct = false;                                    // the board may go on from where it is
+    for (int age = total - 1; age >= std::max(0, count - keep); age--) {
+        if (age >= count - 1 || !correct)
             b->hw.load(cpu->record(age).before, memory, cpu->executable(), storage, age == total - 1 ? nullptr : &b->hw.regs);
         std::vector<Cycle> cycles;
         const u16 pc = b->hw.regs[X_PC];
@@ -110,8 +112,10 @@ API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count) {
         const State& after = age ? cpu->record(age - 1).before : cpu->state();
         std::string text;
         for (const Cycle& c : cycles) text += (text.empty() ? "" : ",") + write(c);
+        const std::string difference = b->hw.compare(after, memory, storage);
+        correct = difference.empty();
         b->reply += std::string(age == count - 1 ? "" : ",") + "{\"pc\":" + std::to_string(pc) + ",\"difference\":" +
-                    quote(b->hw.compare(after, memory, storage)) + ",\"cycles\":[" + text + "]}";
+                    quote(difference) + ",\"cycles\":[" + text + "]}";
     }
     b->reply += "]";
     return b->reply.c_str();

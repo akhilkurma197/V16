@@ -36,6 +36,7 @@ Switching between them never changes what is being executed.
 | `docs/HARDWARE.md` | The gate-level CPU: datapath, states, control equations, proofs, limits |
 | `engine/netlist.cpp`, `engine/circuits.cpp` | Gate simulator and the circuits built from gates |
 | `engine/hardware.cpp` | The clocked machine: registers, control unit, datapath |
+| `v16/waves.py` | Waveform search and VCD files |
 | `docs/COMPUTER.md` | The computer: address map, device registers, interrupts, disk, monitor |
 | `engine/devices.hpp` | The devices |
 | `system/monitor.asm` | Operating software: boot, commands, program loader, services |
@@ -88,6 +89,18 @@ returns to the monitor with `RET`.
 - Choose an instruction in the execution trace or the machine code to put it back on the board.
 - *Check whole program* runs the program on the engine and the hardware model together.
 
+### Logic analyser
+
+Open *Logic analyser* under the board. It shows every signal of the last 8,192
+instructions, about 17 ms at full speed.
+
+- Drag across the waveforms, or use the arrow keys, to move the whole computer to that clock
+  cycle: registers, memory and display. Step and Run go on from there.
+- Choose a signal, then *Previous change* or *Next change*. To find who stored a word, type its
+  address, choose *Watch*, then *Previous change*.
+- *Set marker* measures time in clock cycles and microseconds.
+- *Save VCD* writes a file for GTKWave and other waveform viewers.
+
 ### Breaking it
 
 - Choose a gate, a control signal or a bit of a register, and set it to *Stuck at 0* or *Stuck at
@@ -111,9 +124,11 @@ transfer, or a timing model.
    rate. Use *Performance → Run on all four designs*.
 7. **V16 Computer**: switch on, start Snake, then choose PICTURE and *Stop at the next use*. One
    STORE, one pixel: follow it from the register through the address decoder.
-8. **Arithmetic and the ALU** again: open the ALU, the adder and full adder 3, break `S3`, then
+8. On that same `STORE`, open *Logic analyser*: the address bus, the data bus and `MemWrite` in one
+   clock cycle. Drag back to see where the program calculated the address.
+9. **Arithmetic and the ALU** again: open the ALU, the adder and full adder 3, break `S3`, then
    *Find the first error*. Repair it, and compare *Try every fault* with **ALU self-test**.
-9. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
+10. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
 
 ## Development
 

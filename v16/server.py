@@ -9,11 +9,12 @@ from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import disk, isa
+from . import waves as waveforms
 from .assembler import Program, assemble
 from .engine import Machine, compare
 from .hardware import Hardware, circuit, circuit_names
@@ -42,6 +43,8 @@ class Session:
         self.faults: list[tuple[int, int, bool]] = []
         self.lock = threading.Lock()
         self.saved: deque[Machine] = deque(maxlen=90)        # the machine once a second, to go back in time
+        self.newest = 0                                      # instructions recorded, also after stepping back from there
+        self.take = 0                                        # number of the recording
         self.computer = False                                # the monitor was started, not a single program
         self.images = dict(disk.original_images())           # programs we can recognise in memory
         self.sources = {"MONITOR": disk.monitor_source(), **disk.app_sources()}
@@ -54,16 +57,54 @@ class Session:
 
     def replay(self, back: int) -> dict | None:
         """An instruction as the board on screen executes it, and as a healthy one does if they may differ."""
-        steps = self.hardware.replay(self.machine, back)
-        if len(steps) < back:
-            return None
+        steps = self.steps(self.machine, back, 1)
+        return steps[0] if steps and back <= self.machine.state()["history"] else None
+
+    def steps(self, machine: Machine, back: int, keep: int) -> list[dict]:
+        steps = self.hardware.replay(machine, back, keep)
         if self.faults:
-            steps[0]["healthy"] = self.healthy.replay(self.machine, back)[0]["cycles"]
-        return steps[0]
+            for step, healthy in zip(steps, self.healthy.replay(machine, back, keep)):
+                step["healthy"] = healthy["cycles"]
+        for step, trace in zip(steps, reversed(machine.recent(len(steps), back - len(steps)))):
+            step["text"] = trace["text"]
+        return steps
+
+    def record(self, first: int, end: int) -> list[dict]:
+        """Instructions first + 1 to end of the recording, as the board on screen executes them."""
+        machine, now = self.machine, self.machine.state()["instructions"]
+        if end > now:                                        # stepped back: the rest will happen again
+            machine = machine.copy(history=True)
+            machine.set_breakpoints(set())
+            machine.run(end - now)
+            now = end
+        return self.steps(machine, now - first, end - first)
+
+    def forget(self) -> None:
+        """What was recorded after the present moment is no longer what will happen."""
+        self.newest = 0
+        self.take += 1
+
+    def recording(self) -> tuple[int, int]:
+        """The instructions that can be looked at again: after the first number, up to the second."""
+        state = self.machine.state()
+        return state["instructions"] - state["history"], max(self.newest, state["instructions"])
+
+    def seek(self, instructions: int) -> None:
+        """Go to the moment when so many instructions had been executed."""
+        machine = self.machine
+        marks, machine.breakpoints = set(machine.breakpoints), machine.breakpoints
+        machine.set_breakpoints(set())
+        while machine.state()["instructions"] > instructions and machine.step_back():
+            pass
+        ahead = instructions - machine.state()["instructions"]
+        if ahead > 0:
+            machine.run(ahead)
+        machine.set_breakpoints(marks)
 
     def boot(self, new_disk: bool = False) -> None:
         now = time.localtime()
         self.saved.clear()
+        self.forget()
         disk.boot(self.machine, now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec, new_disk)
         self.computer = True
 
@@ -83,12 +124,14 @@ class Session:
             self.saved.pop()
         if not self.saved:
             return
-        past = self.saved[-1].copy(history=True)
+        past = self.saved[-1].copy()
+        past.enable_history()
         past.inputs = self.machine.inputs
         past.set_breakpoints(set())
         past.run_cycles(max(0, target - past.state()["cycles"]))
         past.set_breakpoints(self.machine.breakpoints)
         self.machine = past
+        self.forget()
 
     def program(self) -> str:
         """Name of the program the computer is executing, found by comparing memory with the files we know."""
@@ -180,6 +223,25 @@ class Coverage(Check):
     part: int
 
 
+class Seek(View):
+    instructions: int = Field(ge=0)
+
+
+class Waves(BaseModel):
+    """Instructions first + 1 to first + count."""
+    first: int = Field(ge=0)
+    count: int = Field(ge=1, le=256)
+
+
+class Find(BaseModel):
+    """The next or previous change of a channel, from a clock cycle of an instruction."""
+    kind: str
+    index: int = Field(0, ge=0, le=0xFFFF)
+    instruction: int = Field(ge=0)
+    cycle: int = Field(ge=0)
+    forward: bool
+
+
 class Run(View):
     limit: int = Field(1, ge=1, le=2_000_000)
     resume: bool = True
@@ -228,6 +290,7 @@ def look(session: Session) -> dict:
 def snapshot(session: Session, view: View, **extra) -> dict:
     machine = session.machine
     state = machine.state()
+    session.newest = max(session.newest, state["instructions"])
     memory = min(view.memory & 0xFFF0, isa.MEMORY_SIZE - 2 * MEMORY_WINDOW)
     stack = max(0, state["sp"])
     return {
@@ -239,6 +302,7 @@ def snapshot(session: Session, view: View, **extra) -> dict:
         "checks": machine.check_expectations() if state["status"] == "halted" else [],
         "hardware": session.replay(1) if view.trace else None,
         "faults": session.faults,
+        "recorded": [*session.recording(), session.take],
         "computer": look(session),
         **extra,
     }
@@ -278,6 +342,7 @@ def load(body: Load, session: Current) -> dict:
     with session.lock:
         session.machine.load(program)
         session.computer = False
+        session.forget()
         session.saved.clear()
         return snapshot(session, body)
 
@@ -312,6 +377,59 @@ def past(body: Past, session: Current) -> dict:
     return step
 
 
+@app.post("/api/seek")
+def seek(body: Seek, session: Current) -> dict:
+    """Move the whole computer to another moment of the recording."""
+    with session.lock:
+        first, last = session.recording()
+        if not first <= body.instructions <= last:
+            raise HTTPException(422, "That moment is not in the recording")
+        session.seek(body.instructions)
+        return snapshot(session, body)
+
+
+@app.post("/api/waves")
+def waves(body: Waves, session: Current) -> dict:
+    """Every signal in every clock cycle of some recorded instructions."""
+    with session.lock:
+        first, last = session.recording()
+        begin, end = max(first, body.first), min(last, body.first + body.count)
+        return {"first": begin, "steps": session.record(begin, end) if begin < end else []}
+
+
+@app.post("/api/find")
+def find(body: Find, session: Current) -> dict | None:
+    """Where a signal changed before or after a moment, anywhere in the recording."""
+    with session.lock:
+        first, last = session.recording()
+        here = (body.instruction, body.cycle)
+        at = body.instruction - 1 if body.forward else min(last, body.instruction)
+        size = 16                                            # instructions at a time
+        while first <= at < last if body.forward else at > first:
+            # One more instruction before the block says what the signal was when the block began.
+            begin, end = (at, min(last, at + size)) if body.forward else (max(first, at - size), at)
+            lead = max(first, begin - 1)
+            try:
+                found = [(lead + s + 1, c) for s, c in waveforms.changes(session.record(lead, end), body.kind, body.index)]
+            except (ValueError, IndexError):
+                raise HTTPException(422, "There is no such channel") from None
+            found = [f for f in found if f[0] > begin and (f > here if body.forward else f < here)]
+            if found:
+                instruction, cycle = found[0] if body.forward else found[-1]
+                return {"instruction": instruction, "cycle": cycle}
+            at, size = end if body.forward else begin, min(512, size * 2)
+    return None
+
+
+@app.get("/api/vcd")
+def vcd(session: Current) -> Response:
+    """The last thousand recorded instructions for another waveform viewer."""
+    with session.lock:
+        first, last = session.recording()
+        text = waveforms.vcd(session.hardware.describe(), session.record(max(first, last - 1000), last))
+    return Response(text, media_type="text/plain")
+
+
 @app.post("/api/run")
 def run(body: Run, session: Current) -> dict:
     with session.lock:
@@ -323,6 +441,7 @@ def run(body: Run, session: Current) -> dict:
 def reset(body: View, session: Current) -> dict:
     with session.lock:
         session.boot() if session.computer else session.machine.reset()
+        session.forget()
         session.saved.clear()
         return snapshot(session, body)
 
@@ -341,6 +460,7 @@ def cache(body: CacheShape, session: Current) -> dict:
     with session.lock:
         try:
             session.machine.configure_cache(body.lines, body.ways, body.line_bytes)
+            session.forget()
             if session.computer:
                 session.boot()
         except ValueError as error:
@@ -386,6 +506,8 @@ def frame(body: Frame, session: Current) -> dict:
         machine = session.machine
         for down, code in body.keys:
             machine.press(code) if down else machine.release(code)
+        if body.keys:
+            session.forget()                                 # from here on things may happen differently
         machine.watch(*body.watch)
         stop = session.run(body.cycles, body.resume) if body.cycles else ""
         machine.watch()
@@ -489,6 +611,7 @@ def diagnose(body: Diagnose, session: Current) -> dict:
         session.machine.set_breakpoints(set())
         if not body.here:
             session.machine.load(first.program)
+            session.forget()
             session.computer = False
             session.saved.clear()
         session.machine.run(agreed + 1)

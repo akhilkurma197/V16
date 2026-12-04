@@ -74,7 +74,7 @@ def _open() -> C.CDLL:
     lib = C.CDLL(str(LIBRARY))
     cpu = C.c_void_p
     signatures = {
-        "create": (cpu, []), "clone": (cpu, [cpu]), "destroy": (None, [cpu]), "clear": (None, [cpu]),
+        "create": (cpu, []), "clone": (cpu, [cpu, C.c_int]), "destroy": (None, [cpu]), "clear": (None, [cpu]),
         "load": (None, [cpu, u16, C.POINTER(u16), C.c_int, C.c_int]),
         "set_entry": (None, [cpu, u16]),
         "configure_cache": (None, [cpu, u16, u16, u16]),
@@ -120,12 +120,15 @@ class Machine:
             self._cpu = None
 
     def copy(self, history: bool = False) -> "Machine":
-        """A second machine in exactly the same state, with an empty history or none."""
+        """A second machine in exactly the same state, with the same history or none."""
         twin = Machine.__new__(Machine)
-        twin._cpu = lib.v16_clone(self._cpu)
-        lib.v16_enable_history(twin._cpu, history)
+        twin._cpu = lib.v16_clone(self._cpu, history)
         twin.cache, twin.breakpoints, twin.program = self.cache, set(self.breakpoints), self.program
         return twin
+
+    def enable_history(self) -> None:
+        """Start keeping a history, from this moment on."""
+        lib.v16_enable_history(self._cpu, True)
 
     def load(self, program: Program) -> None:
         if not program.ok:
@@ -246,10 +249,10 @@ class Machine:
         out["forwarded"], out["stalled"] = s.forwarded.as_dict(), s.stalled.as_dict()
         return out
 
-    def recent(self, count: int = 1) -> list[dict]:
+    def recent(self, count: int = 1, skip: int = 0) -> list[dict]:
         """The latest executed instructions, newest first."""
         out, t = [], _Trace()
-        for age in range(count):
+        for age in range(skip, skip + count):
             if not lib.v16_recent(self._cpu, age, t):
                 break
             out.append({

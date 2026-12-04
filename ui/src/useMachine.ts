@@ -42,7 +42,7 @@ export function useMachine(source: string, breakpoints: number[]) {
   // instruction the engine has finished while the board is still clocking through it.
   const now = useRef({
     source, speed, memoryBase: 0x2000, loaded, snap, running: false,
-    moment: null as Moment | null, pending: null as Snapshot | null,
+    moment: null as Moment | null, pending: null as Snapshot | null, next: null as Snapshot | null,
     keys: [] as [boolean, number][], typing: [] as number[], watch: null as Unit | null, repeating: false,
   });
   Object.assign(now.current, { source, speed });
@@ -84,6 +84,7 @@ export function useMachine(source: string, breakpoints: number[]) {
   const settle = useCallback((next: Snapshot) => {
     now.current.snap = next;
     now.current.pending = null;
+    now.current.next = null;
     setSnap(next);
     frames.publish({ ...next.computer, state: next.state, stop: "" });
     const step = next.hardware;
@@ -121,6 +122,7 @@ export function useMachine(source: string, breakpoints: number[]) {
     const step = next.hardware;
     const ms = CYCLE_MS[now.current.speed];
     const at = now.current.pending ? now.current.moment : null;
+    now.current.next = next;
     if (step && ms) {
       for (let index = at?.index ?? 0; index < step.cycles.length && !skipping.current; index++) {
         if (!(at && index === at.index)) {
@@ -274,6 +276,18 @@ export function useMachine(source: string, breakpoints: number[]) {
     const step = await api.past(back);
     setMessage(null);
     look({ step, index: 0, edge: false, ms: 620, past: now.current.snap!.state.instructions - back + 1 });
+  }), [enqueue, look, settle]);
+
+  /** Moves the whole computer to a clock cycle of the recording. */
+  const seek = useCallback((instruction: number, index: number) => enqueue(async () => {
+    const n = now.current;
+    if (n.pending) settle(n.pending);
+    setMessage(null);
+    if (n.snap?.state.instructions !== instruction) settle(await api.seek(n.memoryBase, instruction));
+    const step = n.snap?.hardware;
+    if (!step) return;
+    const last = step.cycles.length - 1;
+    look({ step, index: Math.min(index, last), edge: index >= last, ms: 0 });
   }), [enqueue, look, settle]);
 
   const pause = useCallback(() => {
@@ -449,9 +463,9 @@ export function useMachine(source: string, breakpoints: number[]) {
 
   const clocking = now.current.pending !== null;
   return {
-    snap, moment, loaded, running, online, speed, message, checked, clocking, caught,
+    snap, moment, latest: now.current.pending ?? now.current.next ?? snap, loaded, running, online, speed, message, checked, clocking, caught,
     key, type, boot, rewind, catchDevice,
-    setSpeed, setMessage, load, step, clock, back, reset, run, pause, inspect, recall, setFaults, diagnose, configureCache, look: lookAtMemory,
+    setSpeed, setMessage, load, step, clock, back, reset, run, pause, inspect, recall, seek, setFaults, diagnose, configureCache, look: lookAtMemory,
   };
 }
 

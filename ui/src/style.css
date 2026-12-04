@@ -104,6 +104,7 @@ main {
 .files select { flex: 1; min-width: 0; text-overflow: ellipsis; }
 .drawer > header { border-bottom: 0; }
 .drawer.open { height: 250px; }
+.drawer.open.tall { height: clamp(240px, 40vh, 460px); }
 .drawer.open > header { border-bottom: 1px solid var(--rule); }
 
 .source { padding: 1px 7px; border: 1px solid var(--rule); border-radius: 2px; color: var(--quiet); font-size: 11px; white-space: nowrap; }
@@ -467,6 +468,55 @@ section.strip { background: var(--panel); border: 1px solid var(--rule); border-
 .bars div { height: 8px; background: var(--raised); }
 .bars i { display: block; height: 100%; background: var(--address); }
 .bars b { font: 12px var(--mono); }
+
+/* ---------- logic analyser ---------- */
+
+.analyser { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 5px 8px; border-bottom: 1px solid var(--rule); font-size: 12px; }
+.tools button, .tools select, .tools input { min-height: 24px; padding: 0 8px; font-size: 12px; }
+.tools select { width: 108px; }
+.tools input { width: 80px; font-family: var(--mono); }
+.tools form { display: flex; gap: 4px; }
+.tools .save { margin-left: auto; }
+.tools .apart { font-family: var(--mono); color: var(--good); }
+.waves { display: flex; align-items: flex-start; font: 11px var(--mono); }
+.names { position: sticky; left: 0; z-index: 2; flex: none; background: var(--panel); border-right: 1px solid var(--rule); }
+.corner { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; padding: 0 8px; background: var(--panel); border-bottom: 1px solid var(--rule); }
+.name { display: flex; align-items: center; padding-left: 8px; }
+.name > b { font-weight: 400; color: var(--quiet); }
+.name button { min-height: 0; height: 100%; padding: 0; border: 0; background: none; font: inherit; }
+.name button:first-child { flex: 1; min-width: 0; display: flex; gap: 8px; text-align: left; align-items: center; }
+.name button b { font-weight: 400; color: #c3ccc8; }
+.name button span { margin-left: auto; }
+.name .remove { width: 20px; color: transparent; }
+.name:hover .remove, .name .remove:focus-visible { color: var(--quiet); }
+.name .remove:hover { color: var(--text); }
+.name.chosen { background: var(--raised); box-shadow: inset 2px 0 #fff; }
+.name.chosen b { color: #fff; }
+.name .data { color: var(--data); }
+.name .address { color: var(--address); }
+.name .control { color: var(--control); }
+.plot { position: relative; flex: none; cursor: col-resize; touch-action: pan-y; user-select: none; }
+.plot svg { display: block; }
+.plot .ruler { position: sticky; top: 0; z-index: 1; background: var(--panel); border-bottom: 1px solid var(--rule); margin-bottom: -1px; }
+.ruler path, .waves .grid { stroke: #39423f; fill: none; }
+.ruler text { fill: #87928f; font-size: 10px; }
+.ruler .op { fill: var(--text); font-size: 11px; }
+.ruler .wrong { fill: var(--fault); font-size: 11px; font-weight: 700; }
+.wave-line { fill: none; stroke: #5c6865; stroke-width: 1.4; }
+.wave-line.clock { stroke: #8a9693; }
+.wave-bus { fill: #1b2122; stroke-width: 1.2; }
+.wave-text { font-size: 10px; fill: var(--text); pointer-events: none; }
+.data .wave-bus, .data .wave-line.on { stroke: #a98a4d; }
+.address .wave-bus, .address .wave-line.on { stroke: #58899f; }
+.control .wave-bus, .control .wave-line.on { stroke: #9a7fbb; }
+.control .wave-line.on { stroke-width: 2; }
+.wave-bus.wrong, .wave-line.wrong, .wave-line.on.wrong { stroke: var(--fault); stroke-width: 2; }
+.wave-text.wrong { fill: var(--fault); font-weight: 700; }
+.plot > i { position: absolute; top: 0; bottom: 0; pointer-events: none; }
+.plot .cursor { z-index: 1; background: #ffffff12; border: solid #fff; border-width: 0 1px; }
+.plot .future { background: #1d2223b8; }
+.plot .marker { border-left: 2px dashed var(--good); }
 
 /* ---------- smaller windows ---------- */
 

@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { api, hex, type Assembly, type Comparison, type Snapshot } from "./api";
 import { effect } from "./narrate";
+import type { Model } from "./hardware";
+import { Waves } from "./Waves";
 import { COMPUTER, type MachineControls } from "./useMachine";
 
-export const TABS = ["Execution trace", "Pipeline", "Performance"] as const;
+export const TABS = ["Logic analyser", "Execution trace", "Pipeline", "Performance"] as const;
 export type Tab = (typeof TABS)[number];
 
-interface Props { tab: Tab; snap: Snapshot; assembly: Assembly | null; source: string; machine: MachineControls }
+interface Props { tab: Tab; model: Model | null; snap: Snapshot; assembly: Assembly | null; source: string; machine: MachineControls }
 
-export function Analysis({ tab, snap, assembly, source, machine }: Props) {
+export function Analysis({ tab, model, snap, assembly, source, machine }: Props) {
   const sources = new Map(assembly?.rows.map((r) => [r.address, r.source]));
+  if (tab === "Logic analyser") return model && <Waves model={model} machine={machine} sources={sources} />;
   return (
     <div className="scroll analysis" role="tabpanel" aria-label={tab}>
       {tab === "Execution trace" && <TraceTable snap={snap} sources={sources} machine={machine} />}
