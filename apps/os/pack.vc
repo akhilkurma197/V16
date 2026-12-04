@@ -1,0 +1,238 @@
+//! title: Pack
+//! about: Puts files or a whole folder into one smaller file, and takes them out again
+//! folder: /PROGRAMS/UTILITIES
+//! icon: disk
+//! flags: console
+//! keys: PACK folder name.ARC, PACK LIST name.ARC, PACK OUT name.ARC folder
+
+// An archive: 0x4152, 1, then for each file the length of its name, the name, its length, the sum of its words, and
+// parts of up to 2048 words. A part begins with its length, plus 0x8000 if it was not worth packing. A length of 0 ends
+// the archive. Packed words are a row of bits:
+//   0 and 8 bits: a word below 256.   10 and 16 bits: any word.
+//   11, 11 bits d and 5 bits n: copy n + 3 words from d + 1 words before.
+const PART = 2048, TRIES = 12, MOST = 34;
+
+int in[2048], out[2600], first[512], before[2048];
+int e[32], line[44], root[108], path[108], name[108], target[148], one[1];
+int out_at, held_bits, room, in_at, sum, words_in, words_out, files, root_length;
+int skipped;
+
+void stop(int s) { ink(12); puts(s); ink(7); putc('\n'); exit(1); }
+
+// ---- packing
+void bits(int v, int mask) {                          // the bits of v, from the one in mask down
+    while (mask) {
+        held_bits = held_bits + held_bits;
+        if (v & mask) held_bits++;
+        room--;
+        if (!room) { out[out_at] = held_bits; out_at++; room = 16; }
+        mask = mask >> 1;
+    }
+}
+int hash(int at) { return (*at * 5 ^ *(at + 2) * 3 + *(at + 4)) & 511; }
+int alike(int a, int b, int most) {                   // how many words from a and from b are the same
+    int n;
+    n = 0;
+    while (n < most && *a == *b) { n++; a += 2; b += 2; }
+    return n;
+}
+void pack_part(int n) {                               // in -> out. Not finished if it does not get smaller
+    int i, k, best, back, tries, at, most;
+    clear(first, 512);
+    out_at = 0; room = 16; held_bits = 0;
+    i = 0;
+    while (i < n && out_at < n) {
+        best = 0; back = 0;
+        if (i + 3 <= n) {
+            at = first[hash(in + 2 * i)];             // places that begin alike, the nearest first
+            tries = TRIES; most = smaller(MOST, n - i);
+            while (at && tries) {
+                k = alike(in + 2 * (at - 1), in + 2 * i, most);
+                if (k > best) { best = k; back = i - at; }
+                at = before[at - 1]; tries--;
+            }
+        }
+        if (best > 2) { bits(3, 2); bits(back, 1024); bits(best - 3, 16); }
+        else {
+            best = 1;
+            if (in[i] & 0xFF00) { bits(2, 2); bits(in[i], 0x8000); } else bits(in[i], 256);
+        }
+        while (best) {
+            if (i + 3 <= n) { k = hash(in + 2 * i); before[i] = first[k]; first[k] = i + 1; }
+            i++; best--;
+        }
+    }
+    while (room < 16) bits(0, 1);
+}
+void add_up(int at, int n) { while (n) { sum += sum + (sum < 0) + *at; at += 2; n--; } }
+
+int must(int f, int from, int n) { if (write(f, from, n) != n) { close(f); delete(target); stop("The disk is full"); } return n; }
+int word_to(int f, int v) { one[0] = v; return must(f, one, 1); }
+void saved(int a, int b) {                            // "b words, 40 %"
+    putn(a); puts(" to "); putn(b);
+    if (a) { puts(", "); putn(a < 0 || a > 600 ? b / (a / 100) : b * 100 / a); puts(" %"); }
+    putc('\n');
+}
+void put_file(int archive, int called) {              // the file at path
+    int f, n, i, size, total;
+    f = open(path, 0);
+    if (f == FAILED) { puts(path); puts(" is being used\n"); skipped++; return; }
+    stat(path, e);
+    puts(called); puts("  ");
+    total = word_to(archive, length(called));
+    total += must(archive, called, length(called));
+    sum = 0; n = read(f, in, PART); size = e[15];
+    total += word_to(archive, size);
+    while (n) {                                       // the sum comes first in the file, so read twice
+        add_up(in, n);
+        n = read(f, in, PART);
+    }
+    close(f);
+    total += word_to(archive, sum);
+    f = open(path, 0);
+    n = read(f, in, PART);
+    while (n) {
+        pack_part(n);
+        if (out_at >= n) { total += word_to(archive, n | 0x8000); total += must(archive, in, n); }
+        else { total += word_to(archive, out_at); total += must(archive, out, out_at); }
+        n = read(f, in, PART);
+    }
+    close(f);
+    saved(size, total);
+    words_in += size; words_out += total; files++;
+}
+void pack(int source) {
+    int i, number, archive, kind;
+    number = stat(source, e);
+    if (number == FAILED) stop("There is no such file or folder");
+    kind = e[0];
+    path_of(number, root);
+    archive = open(target, 1);
+    if (archive == FAILED) stop("This archive cannot be written");
+    word_to(archive, 0x4152); word_to(archive, 1);
+    if (kind != 1) {
+        copy(path, root);
+        i = length(path);
+        while (path[i - 1] != '/') i--;
+        put_file(archive, path + 2 * i);
+    } else {
+        root_length = number ? length(root) + 1 : 1;
+        stat(target, e);
+        path_of(sys(15, target, 0), target);          // its whole path, to leave it out
+        for (i = 1; i < 192; i++) {
+            kind = entry(i, e);
+            if (kind < 2) continue;
+            path_of(i, path);
+            if (same(path, target)) continue;
+            copy(name, path); name[root_length - 1] = 0;
+            if (!number || same(name, root)) { copy(name, path + 2 * root_length); put_file(archive, name); }
+        }
+    }
+    word_to(archive, 0);
+    close(archive);
+    putn(files); puts(" files, words: "); saved(words_in, words_out);
+    if (skipped) { putn(skipped); puts(" left out\n"); }
+}
+
+// ---- unpacking
+int next_bit() {
+    int b;
+    if (!room) { held_bits = out[in_at]; in_at++; room = 16; }
+    b = held_bits < 0;
+    held_bits += held_bits; room--;
+    return b;
+}
+int next_bits(int n) { int v; v = 0; while (n) { v += v + next_bit(); n--; } return v; }
+int unpack_part(int most) {                           // out -> in. Words, or FAILED if it is no packed part
+    int n, d, k, size;
+    size = out_at; in_at = 0; room = 0; n = 0;
+    while (n < most) {
+        if (in_at > size) return FAILED;
+        if (!next_bit()) { in[n] = next_bits(8); n++; }
+        else if (!next_bit()) { in[n] = next_bits(16); n++; }
+        else {
+            d = next_bits(11) + 1; k = next_bits(5) + 3;
+            if (d > n || n + k > most) return FAILED;
+            while (k) { in[n] = in[n - d]; n++; k--; }
+        }
+    }
+    return n;
+}
+int get(int f) { if (read(f, one, 1) != 1) stop("The archive is damaged"); return one[0]; }
+void folders(int p) {                                 // makes the folders on the way to p
+    int i;
+    for (i = 1; p[i]; i++) if (p[i] == '/') { p[i] = 0; mkdir(p); p[i] = '/'; }
+}
+void unpack(int archive, int into) {                  // into 0: only list
+    int n, size, left, k, want, f, total, good;
+    if (get(archive) != 0x4152) stop("This is no archive");
+    if (get(archive) != 1) stop("This archive is of a newer version");
+    while (1) {
+        n = get(archive);
+        if (!n) break;
+        if (!below(n, 100) || read(archive, name, n) != n) stop("The archive is damaged");
+        name[n] = 0;
+        size = get(archive); want = get(archive);
+        f = FAILED;
+        puts(name); puts("  ");
+        if (into) {
+            copy(path, into);
+            if (length(path) && path[length(path) - 1] != '/') append(path, "/");
+            append(path, name);
+            if (stat(path, e) != FAILED) { puts("is there already\n"); skipped++; }
+            else {
+                folders(path);
+                f = open(path, 1);
+                if (f == FAILED) { puts("cannot be written\n"); skipped++; }
+            }
+        }
+        left = size; total = n + 3; sum = 0; good = 1;
+        while (left) {
+            k = get(archive);
+            n = below(left, PART) ? left : PART;
+            total += 1 + (k & 0x7FFF);
+            if (k < 0) { if (k != (n | 0x8000) || read(archive, in, n) != n) stop("The archive is damaged"); }
+            else {
+                if (k > PART || read(archive, out, k) != k) stop("The archive is damaged");
+                out_at = k;
+                if (unpack_part(n) == FAILED) { good = 0; clear(in, n); }
+            }
+            add_up(in, n);
+            if (f != FAILED && write(f, in, n) != n) { close(f); delete(path); stop("The disk is full"); }
+            left -= n;
+        }
+        if (f != FAILED) close(f);
+        if (sum != want) good = 0;
+        if (!good) {
+            if (f != FAILED) delete(path);
+            ink(12); puts("is damaged\n"); ink(7); skipped++;
+        } else if (!into || f != FAILED) { saved(size, total); files++; words_in += size; words_out += total; }
+    }
+    putn(files); puts(into ? " files taken out\n" : " files\n");
+    if (skipped) { putn(skipped); puts(into ? " left out\n" : " damaged\n"); }
+}
+void ending(int s) {                                  // .ARC if it has none
+    int i;
+    for (i = 0; s[i]; i++) if (s[i] == '.') return;
+    append(s, ".ARC");
+}
+int word(int s) {                                     // ends the word at s, and says where the next one is
+    while (*s && *s != ' ') s += 2;
+    while (*s == ' ') { *s = 0; s += 2; }
+    return s;
+}
+void main() {
+    int a, b, c, f, i;
+    argument(line);
+    a = line; b = word(a); c = word(b); word(c);
+    if (!*a) stop("PACK folder name.ARC\nPACK LIST name.ARC\nPACK OUT name.ARC folder");
+    for (i = 0; line[i]; i++) line[i] = upper(line[i]);
+    f = same(a, "LIST") ? 1 : same(a, "OUT") ? 2 : !*b ? 3 : 0;
+    if (!f) { copy(target, b); ending(target); pack(a); return; }
+    copy(target, f == 3 ? a : b); ending(target);
+    a = open(target, 0);
+    if (a == FAILED) stop("There is no such archive");
+    unpack(a, f == 2 ? (*c ? c : "") : 0);
+    close(a);
+    if (skipped) exit(1);
+}
