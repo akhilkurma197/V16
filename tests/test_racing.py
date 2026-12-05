@@ -487,11 +487,10 @@ def test_every_word_of_the_scene_is_written_by_the_racing_program():
 
 
 def test_a_full_race_keeps_up_with_real_time():
-    """Six cars, rain, hard rivals, on the track that was the slowest when measured: 30 seconds of racing. In traffic the
-    V16 needs all of its time and a few steps finish late (docs/RACING.md, section 2): it may fall behind real time by at
-    most 4 pictures (67 ms), and on average a quarter of the time is still free."""
+    """Six cars, rain, hard rivals, on the track that was the slowest when measured: 30 seconds of racing. A few steps in
+    traffic are longer than 80,000 cycles, but the next ones catch up (docs/RACING.md, section 2): the program never
+    falls behind real time by a picture, and the busy cycles of a step are measured exactly."""
     r = Race(mode=CIRCUIT, track=1, weather=1, laps=3, level=2)
-    spare = r["spare"]
     pictures = []                                           # the picture (40,000 cycles) in which each state was shown
     for _ in range(900):
         r.drive()
@@ -500,5 +499,24 @@ def test_a_full_race_keeps_up_with_real_time():
     # Step k begins at picture start + 2k and shows its state in that picture or the next. A step that finishes more than
     # a picture late makes the program count on from there, so every later state comes a picture behind.
     behind = [p - 2 * k for k, p in enumerate(pictures)]
-    assert max(behind[-60:]) - min(behind[:60]) <= 4, sorted(set(behind))
-    assert (r["spare"] - spare) / 900 > 0.3                 # pictures left over in each step, of 2
+    assert max(behind) - min(behind) <= 1, sorted(set(behind))
+
+
+def test_the_busy_cycles_of_a_step_in_the_worst_case():
+    """From the start of simulate() to the wait for the next step, per step of 80,000 cycles (docs/RACING.md, section 2)."""
+    r = Race(mode=CIRCUIT, track=1, weather=1, laps=3, level=2)
+    m, s = r.machine, r.symbols
+    m.set_breakpoints({s["F_SIMULATE"], s["F_NEXT_STEP"]})
+
+    def to(pc):
+        while m.run_cycles(400_000) != "breakpoint" or m.state()["pc"] != pc:
+            pass
+        return m.state()["cycles"]
+    busy, starts = [], []
+    for _ in range(600):
+        r.drive(1.15)
+        starts.append(to(s["F_SIMULATE"]))
+        busy.append(to(s["F_NEXT_STEP"]) - starts[-1])
+    m.set_breakpoints(set())
+    late = max(t - starts[0] - STEP * k for k, t in enumerate(starts))
+    assert sum(busy) / len(busy) < 77_000 and max(busy) < 88_000 and late < 8_000, (sum(busy) / len(busy), max(busy), late)

@@ -54,11 +54,19 @@ int m8(int a, int b) {                                // a * b / 256, rounded; b
         "NEG  R1;          JMP  M8_PLUS";
 }
 int by_sin(int a) {                                   // a * sine / 65536 of the direction that was given to face()
-    asm "LOAD R2, [G_SIN_HIGH]; LOAD R3, [G_SIN_LOW]; LOAD R1, [G_SIN_MINUS]; JMP BY_BOTH";
+    asm "LOAD R2, [G_SIN_HIGH]; LOAD R3, [G_SIN_LOW]; LOAD R1, [G_SIN_MINUS]"
+        "CMP  R1, 0"
+        "JZ   SIN_PLUS;     NEG  R0"
+        "SIN_PLUS: XOR R1, R0, 0x8000"
+        "SHR  R1, 8;        SUB  R1, R1, 128;  AND  R0, R0, 255"
+        "MUL  R0, R0, R2;   ADD  R0, R0, 128;  SHR  R0, 8"
+        "MUL  R2, R2, R1;   ADD  R0, R0, R2"
+        "MUL  R3, R3, R1;   XOR  R3, R3, 0x8000;  SHR R3, 8;  SUB R3, R3, 128"
+        "ADD  R0, R0, R3;   RET";
 }
 int by_cos(int a) {
     asm "LOAD R2, [G_COS_HIGH]; LOAD R3, [G_COS_LOW]; LOAD R1, [G_COS_MINUS]"
-        "BY_BOTH: CMP R1, 0"
+        "CMP R1, 0"
         "JZ   BY_PLUS;      NEG  R0"
         "BY_PLUS: XOR R1, R0, 0x8000"
         "SHR  R1, 8;        SUB  R1, R1, 128;  AND  R0, R0, 255"
@@ -83,7 +91,7 @@ int limit(int v, int most) {                          // between -most and most
         "LIMIT_HIGH: MOV R0, R1"
         "RET";
 }
-int toward(int v, int to, int step) { return v < to - step ? v + step : v > to + step ? v - step : to; }
+fast int toward(int v, int to, int step) { return v < to - step ? v + step : v > to + step ? v - step : to; }
 int root(int n) {                                     // of a number without sign
     int r, bit;
     r = 0;
@@ -94,14 +102,14 @@ int root(int n) {                                     // of a number without sig
     return r;
 }
 int faced = 1, sin_high, sin_low, sin_minus, cos_high, cos_low, cos_minus;
-int size_of(int h) {
+fast int size_of(int h) {
     int i, f;
     h = h & 0x7FFF;
     if (h & 0x4000) h = 0x8000 - h;
     i = quarter16 + (h >> 8) * 2; f = h & 255;
     return *i + ((i[1] - *i >> 3) * f >> 5);
 }
-void face(int h) {                                    // the direction for by_sin() and by_cos()
+fast void face(int h) {                                    // the direction for by_sin() and by_cos()
     int s;
     if (h == faced) return;
     faced = h;
@@ -203,7 +211,7 @@ int car_at(int i) { return cars + 100 * i; }
 // What one axle does with the force along the car that is asked of it. The same grip must also hold the car to the
 // side: `lat` is the part of 256 that is left for that.
 // With `help`, the computer of the car gives less gas or brake, so that enough is left for the angle the tyre has.
-int grip(int most, int along, int help, int angle) {
+fast int grip(int most, int along, int help, int angle) {
     int a;
     a = amount(along);
     held_back = 0;
@@ -232,7 +240,7 @@ int slip(int w, int u) {                              // the angle between where
         "SLIP_MINUS: NEG R2"
         "JMP  SLIP_SIZE";
 }
-int hold(int angle, int most) {                       // the side force of an axle against this slip
+fast int hold(int angle, int most) {                       // the side force of an axle against this slip
     int a, t;
     a = amount(angle);
     if (a > 511) a = 511;
@@ -242,7 +250,7 @@ int hold(int angle, int most) {                       // the side force of an ax
     return angle < 0 ? a : -a;
 }
 
-void shift_gears(int c, int s, int u) {
+fast void shift_gears(int c, int s, int u) {
     int r, g;
     g = c[GEAR];
     r = m8(u, s[REVS + g]) * 4;
@@ -262,7 +270,7 @@ void shift_gears(int c, int s, int u) {
 }
 
 // One step of a thirtieth of a second for one car.
-void drive(int c) {
+fast void drive(int c) {
     int s, u, v, q, most, front, rear, f, r, help, ax, ay, slope, side_f, side_r, d, t, p, a;
     s = specs + 2 * SPEC * c[TYPE];
     p = point(c[AT]);
@@ -354,13 +362,13 @@ void drive(int c) {
     a = c[FY] + (c[VY] & 255); c[Y] = c[Y] + high(c[VY]) + (a >> 8); c[FY] = a & 255;
 }
 
-void hit(int c, int hard) {
+fast void hit(int c, int hard) {
     if (hard > c[CRASH]) c[CRASH] = hard;
     if (hard > 350) c[HURT] = smaller(256, c[HURT] + (hard - 250 >> 5));
 }
 
 // Where on the track the car is: nearest point, how far past it, how far left of the centre. Then the barriers.
-void locate(int c) {
+fast void locate(int c) {
     int i, p, dx, dy, turns, e, n, v;
     i = c[AT]; e = 0;
     for (turns = 0; turns < 4; turns++) {
@@ -397,11 +405,11 @@ void locate(int c) {
 }
 
 // Two cars that overlap are moved apart and exchange the speed with which they meet.
-void shove(int c, int by, int side) {
+fast void shove(int c, int by, int side) {
     if (side) { c[X] = c[X] - by_sin(by); c[Y] = c[Y] + by_cos(by); }
     else { c[X] = c[X] + by_cos(by); c[Y] = c[Y] + by_sin(by); }
 }
-void touch(int a, int b) {
+fast void touch(int a, int b) {
     int dx, dy, f, w, over_f, over_w, v;
     dx = b[X] - a[X]; dy = b[Y] - a[Y];
     if (dx > 80 || dx < -80 || dy > 80 || dy < -80) return;
@@ -457,7 +465,7 @@ int sector_best[3], sector_start;
 void speak(int what) { say = what; said = steps; }
 
 // The car reached point i, `past` beyond the point before it. Checkpoints count only in their order.
-void passed(int c, int i, int past) {
+fast void passed(int c, int i, int past) {
     int n, v, part;
     n = c[NEXT];
     if (i != (n ? track[1 + n] : 0) || !going || c[FLAGS] & (FINISHED | OUT)) return;
@@ -496,7 +504,7 @@ void passed(int c, int i, int past) {
     }
 }
 
-void rank() {                                         // who is where
+fast void rank() {                                         // who is where
     int i, j, c, n, o;
     c = cars;
     for (i = 0; i < many; i++) {
@@ -517,7 +525,7 @@ void rank() {                                         // who is where
 
 int level;                                            // 0 easy to 2 hard
 int bend_of[] = {226, 240, 252};
-void rival(int c) {
+fast void rival(int c) {
     int u, j, p, o, i, gap, near, other, dx, dy, f, w, aim, want, a;
     u = c[U];
     want = m8(pace[round_to(c[AT] + 1 + (amount(u) >> 12))], c[SKILL]);
@@ -591,7 +599,7 @@ int bound[] = {'w', 's', 'a', 'd', ' ', 14, 'q', 'c', 'r', 'b'};
 int camera, stick, show_line, behind, paused;
 int asked(int i) { return held(bound[i]) || held(i + 1); }            // the arrows have codes 1 to 4
 
-void driver(int c) {
+fast void driver(int c) {
     int s, a;
     s = 0;
     if (asked(2)) s = 256;
@@ -696,9 +704,9 @@ void send_table() {                                   // what stays the same dur
     table_wanted = 0;
 }
 // Sounds follow from the state of the cars: a pitch or a loudness for each of twelve voices.
-void hear() {
+fast void hear() {
     int c, a, i, o, d, near, p, s;
-    if (steps & 1) return;
+    if (!(steps & 1)) return;                         // on the odd steps, where two rivals decide and not three
     c = cars; s = specs + 2 * SPEC * c[TYPE];
     voices[0] = c[RPM] / 120 * s[CYLINDERS] + c[RPM] % 120 * s[CYLINDERS] / 120;       // ignitions in a second
     voices[1] = 70 + (c[GAS] * 11 >> 4);
@@ -729,7 +737,7 @@ void hear() {
     voices[11] = going && steps < 22 ? 880 : 0;       // the lights
     if (count_down && count_down < 92 && count_down % 30 > 20) voices[11] = 440;
 }
-void show() {
+fast void show() {
     int i, c, k;
     if (table_wanted || *0xF8D8 != mine) send_table();
     *0xF8D2 = 0;
@@ -993,7 +1001,7 @@ void prepare() {
     while (key()) ;
 }
 
-void simulate() {
+fast void simulate() {
     int i, j, c, o;
     if (count_down) {
         count_down--;
@@ -1026,7 +1034,7 @@ void simulate() {
         locate(c);
         c += 2 * CAR;
     }
-    if (!(steps & 3) || over_at) rank();
+    if ((steps & 3) == 1 || over_at) rank();           // an odd step: the even ones carry three rivals
     if (mode == TRIAL) ghost();
     if (mode == RUSH && !over_at) {
         left--;

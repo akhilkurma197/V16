@@ -204,8 +204,7 @@ export function useMachine(source: string, breakpoints: number[]) {
         looked = time;
         const next = await api.view(n.memoryBase);
         verify(next);
-        settle(next);
-        before = Math.max(before, performance.now() - 20);
+        settle(next);                                      // the time this took is given to the machine in the next frame
       }
     }
     settle(await api.view(n.memoryBase));

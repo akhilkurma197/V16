@@ -85,6 +85,7 @@ class Function:
     line: int
     file: str
     local: list[str] = field(default_factory=list)
+    fast: bool = False                         # short asm functions are copied into it instead of called
 
 
 @dataclass
@@ -95,7 +96,7 @@ class Variable:
 
 
 PRECEDENCE = [["||"], ["&&"], ["|"], ["^"], ["&"], ["==", "!="], ["<", ">", "<=", ">="], ["<<", ">>"], ["+", "-"], ["*", "/", "%"]]
-KEYWORDS = {"int", "void", "const", "use", "if", "else", "while", "for", "return", "break", "continue", "asm"}
+KEYWORDS = {"int", "void", "const", "use", "if", "else", "while", "for", "return", "break", "continue", "asm", "fast"}
 
 
 class Parser:
@@ -166,6 +167,14 @@ class Parser:
                 if not self.take(","):
                     break
             self.need(";")
+        elif self.take("fast"):
+            if not (self.take("int") or self.take("void")):
+                self.fail("fast belongs before a function: fast void name(...) { }")
+            name = self.new(self.name())
+            if not self.take("("):
+                self.fail("fast belongs before a function: fast void name(...) { }")
+            self.function(name)
+            self.functions[name].fast = True
         elif self.take("int") or self.take("void"):
             name = self.new(self.name())
             if self.take("("):
@@ -233,7 +242,7 @@ class Parser:
         out = self.node("asm", [])
         while self.now.kind == "string":
             out.value += [line.strip() for line in self.now.text.split(";") if line.strip()]
-            out.kids += [self.node("name", name) for name in re.findall(r"G_(\w+)", self.now.text)]
+            out.kids += [self.node("name", name) for name in re.findall(r"bG_(\w+)", self.now.text)]
             self.at += 1
         self.need(";")
         self.need("}")
@@ -473,6 +482,8 @@ class Generator:
         self.lines: list[str] = []
         self.texts: dict[str, str] = {}
         self.labels = 0
+        self.copies = 0
+        self.inlined_ok: dict[str, bool] = {}
 
     def fail(self, e: Node, message: str):
         raise CompileError(message, e.line, e.file)
@@ -992,12 +1003,61 @@ class Generator:
         if name == "sys":
             self.put(f"LOADI R0, {number}")
             self.put("INT   15")
+        elif self.f.fast and self.inlinable(name):
+            self.inline(name)
         else:
             self.put(f"CALL  F_{name}")
         if r:
             self.put(f"MOV   R{r}, R0")
         for i in reversed(range(r)):
             self.put(f"POP   R{i}")
+
+    INLINE_MOST = 16                                  # instructions of an asm function that is put in place of its calls
+
+    def inlinable(self, name: str) -> bool:
+        """A short asm function that jumps only to its own labels can be copied where it is called.
+
+        The values are in R0 to R3 as for a call, and the function may change only those, so the copy does exactly what
+        the call did, without CALL and RET. The function itself stays in the program for anybody who jumps into it."""
+        if name not in self.p.functions or self.p.functions[name].body.kind != "asm":
+            return False
+        if name not in self.inlined_ok:
+            body = self.p.functions[name].body.value
+            own = {m[1] for line in body if (m := re.match(r"\s*(\w+):", line))}
+            last = re.sub(r"^\s*\w+:", "", body[-1]).strip()
+            ok = len(body) <= self.INLINE_MOST and (last == "RET" or last.startswith("JMP"))      # it never runs on into the next
+            for line in body:
+                code = re.sub(r"^\s*\w+:", "", line).strip()
+                word, _, rest = code.partition(" ")
+                if word in ("PUSH", "POP", "CALL", "INT", "IRET"):
+                    ok = False                       # nothing that uses the stack
+                for n in re.findall(r"\b[A-Za-z_]\w*\b", rest):
+                    if not (re.fullmatch(r"R[0-7]", n) or n.startswith("G_") or n in own):
+                        ok = False                   # a jump into another function
+            self.inlined_ok[name] = ok
+        return self.inlined_ok[name]
+
+    def inline(self, name: str) -> None:
+        self.copies += 1
+        body = self.p.functions[name].body.value
+        own = {m[1] for line in body if (m := re.match(r"\s*(\w+):", line))}
+        end, jumps = f"I{self.copies}_{name.upper()}", False
+        self.put(f"; {name}() in place")
+        for i, line in enumerate(body):
+            for n in own:
+                line = re.sub(rf"\b{n}\b", f"{n}_I{self.copies}", line)
+            label, _, code = line.strip().rpartition(":") if re.match(r"\s*\w+:", line) else ("", "", line.strip())
+            code = code.strip()
+            if code == "RET":
+                if i == len(body) - 1 and not label:
+                    continue
+                code, jumps = f"JMP   {end}", True
+            if label:
+                self.lines.append(f"{label}:")
+            if code:
+                self.put(code)
+        if jumps:
+            self.lines.append(f"{end}:")
 
     def extras(self, name: str, extra: list[Node], r: int) -> None:
         for i, x in enumerate(extra):

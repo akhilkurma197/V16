@@ -38,31 +38,70 @@ and the braking points are worked out by the V16 when a race starts ("Finding th
 
 ## 2. Time
 
-One state every 80,000 cycles: 30 a second at 2.4 MHz. `next_step()` waits for two pictures of the `FRAME` counter.
-If a step takes too long, time goes on from the late step. The test `test_no_step_of_a_full_race_is_late` and the
-benchmark below show that this does not happen.
+One state every 80,000 cycles: 30 a second at 2.4 MHz. `next_step()` waits until two pictures of the `FRAME` counter
+have passed since the step before. A step that takes longer than 80,000 cycles makes the next one start late, and
+the next ones catch up only if they are shorter.
 
-Benchmark (engine at 2.4 MHz, `test_a_full_race_keeps_up_with_real_time` and the same run on every track): 900 steps
-(30 s) from the start, six cars, hard rivals, the test driver racing with them.
+**Worst case, measured exactly.** Six cars, hard rivals, the test driver racing in the pack (`tests/racing.py`, skill
+1.15), 900 steps (30 s) from the start, every track, dry and rain. The busy cycles of a step are counted from the
+start of `simulate()` to the call of `next_step()`, on the engine, which has the cycle timing of the hardware. "Behind"
+is how late the last step starts compared with 80,000 cycles × its number, the largest value in the run.
 
-| Track | Dry: pictures free in each step, of 2 | Dry: behind real time after 30 s | Rain: free | Rain: behind |
-|---|---|---|---|---|
-| Harbour Ring | 0.70 | 0 | 0.47 | 2 pictures (33 ms) |
-| Neon City | 0.77 | 0 | 0.55 | 3 pictures (50 ms) |
-| Alpine Pass | 0.58 | 0 | 0.50 | 2 pictures (33 ms) |
+| Track, weather | Before: mean busy | Before: steps over 80,000 | Before: behind | Now: mean busy | p99 | max | Now: over | Now: behind |
+|---|---|---|---|---|---|---|---|---|
+| Harbour Ring, dry | 78,311 (97.9 %) | 393 of 900 | 10.1 ms | 75,082 (93.9 %) | 80,761 | 81,640 | 29 | 0.6 ms |
+| Harbour Ring, rain | 78,763 (98.5 %) | 419 | 41.3 ms | 75,484 (94.4 %) | 81,477 | 83,340 | 52 | 1.6 ms |
+| Neon City, dry | 78,538 (98.2 %) | 410 | 24.0 ms | 75,298 (94.1 %) | 80,884 | 82,332 | 39 | 0.6 ms |
+| Neon City, rain | 78,952 (98.7 %) | 423 | 42.5 ms | 75,664 (94.6 %) | 81,106 | 83,915 | 30 | 1.6 ms |
+| Alpine Pass, dry | 78,392 (98.0 %) | 411 | 11.4 ms | 75,139 (93.9 %) | 80,772 | 82,288 | 27 | 1.1 ms |
+| Alpine Pass, rain | 78,826 (98.5 %) | 416 | 32.4 ms | 75,509 (94.4 %) | 81,116 | 82,770 | 42 | 1.0 ms |
 
-So the V16 is busy for about 65–75 % of the time on average. When the six cars are close together, it needs all of
-its time. Sampling the program counter over such a stretch (Neon City in rain, steps 150–450) found no idle time at all:
-the car physics 21 %, the multiplication `m8` 15 %, the other drivers 9 %, the sines 9 %, finding the cars on the track
-6 %, publishing the scene 6 %. A few steps then end more than a picture late, and the race falls behind the clock by
-up to 50 ms in 30 s. Nothing is skipped: the late step is completed and the next one starts at once. Lap times count
-steps, so the results are not changed. They are measured in V16 time, which can be up to about 0.2 % slower than the
-laptop's clock. This is also why there are six cars and not more.
+Before, the delay grew during the run; now it stays below one picture (16.7 ms) because a long step is always followed
+by a shorter one. On average 5.4–6.1 % of the time is free in this worst case. That is all that could be won without
+changing the race; it is not much. An earlier version of this page said a quarter of the time was free: it counted
+the calls of `frame()` in `next_step()`, which is at least one even when only a few cycles are left. That was wrong.
+
+Where the time goes (Neon City, rain, 60 steps from step 120, inclusive cycles per step out of 80,000): the physics
+`drive()` 40,000, the rivals 11,400, finding the cars on the track 7,800, publishing the scene 5,000, gears 3,500,
+contact 2,000, sound 1,500 (odd steps), the order of the cars 1,300 (every fourth step). A step runs about 14,500
+instructions; about 15 % of the loads and stores miss the data cache.
+
+What was done, all without changing a single number of the race (the positions, speeds, angles, damage and laps of
+all six cars are bit for bit the same in all six runs before and after, compared with a fingerprint of every step by
+`tests/bench_racing.py`):
+
+* The short assembly functions (the 8.8 fixed-point multiplication `m8`, the sines, `amount`, `smaller`, ...) are copied
+  into the functions that run every step instead of being called (`fast`, VC.md). 3.4–3.5 % less on average. 1,416 more words (20,186 → 21,602).
+* Steps alternate: three rivals decide on even steps, two on odd ones. Sound (`hear()`) and the order of the cars
+  (`rank()`) moved from the even steps to the odd ones. Neither changes the physics; the place shown changes one step
+  (33 ms) later than before. The longest steps lost 5,000 cycles, and the late steps nearly vanished.
+
+Not done, because it would change the race: fewer rival decisions, a coarser physics step, fewer cars, shorter
+look-ahead. Not possible without the ISA: the V16 has no instruction for the upper 16 bits of a product, so `m8` splits a
+number into its two bytes and needs two multiplications, shifts and a correction of the sign for one 8.8 product. The rest is ordinary VC code, about 2.5 times as long as careful
+assembly; writing `drive()` in assembly would win most, but it is 300 lines of physics and was not rewritten.
+
+Lap times count steps, so late steps never change results. Input is read once a step.
 
 The laptop (Intel Arc, Edge, ANGLE on Direct3D 11) drew 60 pictures a second at 1536 px width, with 0.3 to 1.2 million
 triangles, on all three tracks, day, evening and night, dry and rain. Building a track's world takes about 1 s and
 happens only when the track, the light or the weather changes. A slower graphics card gets lower quality settings
 (`auto` steps down by itself) but the same race.
+
+**Measured in the browser, separately** (headless Edge, Neon City, hard rivals, rain, in the pack, 25 s, 5 December
+2026):
+
+| What | Result |
+|---|---|
+| Pictures drawn | 60.0 a second, about 440,000 triangles |
+| Time between pictures | median 16.7 ms, 99 % below 16.9 ms, longest 17.0 ms, none above 25 ms |
+| States from the V16 | 30.02 a second; the arrival of a state varies by up to 68 ms around its time and does not drift |
+| Key to state | from a key press in the browser to the first published state in which the V16 has used it: 48–99 ms, median 84 ms (twelve presses). Up to 17 ms until the next request takes the key, up to 33 ms until the next step reads it, the step itself, then the reply. The picture shows it up to one state later, because it interpolates |
+
+The V16 itself was on time (above), but the browser at first got only 29.0 states a second: the desktop gave the
+machine no cycles for the time it spent fetching the side panel every 400 ms, about 3 % of the time. Every program ran
+at about 2.33 MHz instead of 2.4. The desktop now gives that time to the machine in the next frame (each frame is
+still limited to 100 ms), and it runs at 2.40 MHz.
 
 ## 3. Units
 
@@ -217,7 +256,11 @@ automatic and manual gears, checkpoints in order, a whole race to the result and
 timeout, rivals following the line and braking, hard rivals faster than easy ones, rivals passing a car that stands on
 their line, a rival recovering, identical races from identical keys, a bare engine replaying the recorded input to the
 same memory and scene, Step Back over a race (memory, devices and scene), the gate-level hardware executing the race
-in lockstep, the execution audit, and keeping up with real time with six cars in rain (within 4 pictures in 30 s).
+in lockstep, the execution audit, keeping up with real time with six cars in rain (less than a picture behind in
+30 s), and the busy cycles of a step in that case (mean below 77,000, none above 88,000).
+
+The benchmark of section 2: `python tests/bench_racing.py name` (all six, about 10 minutes) prints busy cycles, late
+steps, the delay and two fingerprints for each: of all published states and of the motion of the cars alone.
 
 Browser checks are done with headless Edge on the laptop's GPU (screenshots of the menu, grid, countdown, every camera,
 pause, results; the frame rate line).
@@ -226,8 +269,9 @@ pause, results; the frame rate line).
 
 * The V16 runs the race at 30 states a second, not 60. The laptop interpolates between states for 60 pictures a second.
   Input is read by the V16 once a step, so a key press can take up to 33 ms longer than in a PC game.
-* Six cars, and even with six the V16 can fall behind the clock by a few hundredths of a second when they are close
-  together in rain (section 2). More would not fit in a step, nor in the program's memory (20,160 of 20,480 words).
+* Six cars. With six in a pack in rain the V16 is busy about 94 % of the time, and about one step in twenty takes
+  up to 5 % longer than its 80,000 cycles; the next one catches up, so the race is never more than 2 ms behind the
+  clock (section 2). There is no meaningful spare capacity in that worst case. More would not fit in a step, nor in the program's memory (21,602 of 21,984 words).
 * The physics is a two-axle ("bicycle") model with a simplified tyre curve, no suspension, no weight transfer to the
   side, and 16-bit numbers. It is plausible, not a simulator of real cars.
 * Collisions are boxes, solved one pair at a time. Damage changes power and grip, and the laptop dents the body, but

@@ -177,3 +177,39 @@ def test_mistakes_are_reported(source, message):
 def test_reading_a_variable_without_a_value_is_reported(body, wrong):
     built = system.build(f"void main() {{ {body} }}", "T")
     assert [e.message for e in built.program.errors] == ([f"'{wrong}' has no value yet"] if wrong else [])
+
+
+# ---------------------------------------------------------------- fast: short asm functions copied in place
+
+FAST = """
+int out[4];
+int amount(int a) { asm "CMP R0, 0; JN AMOUNT; RET" "AMOUNT: NEG R0" "RET"; }
+int twice(int a, int b) { asm "ADD R0, R0, R1" "ADD R0, R0, R0" "RET"; }
+int far(int a) { asm "JMP F_amount"; }
+@ int sum(int n) {
+    int i, s;
+    s = 0;
+    for (i = -n; i <= n; i++) s = s + amount(i) + twice(i, 1) + far(i);
+    return s;
+}
+void main() { out[0] = sum(9); out[1] = amount(-7) + amount(5); out[2] = twice(3, amount(-2)); out[3] = far(-4); }
+"""
+
+
+def test_fast_copies_short_asm_functions_and_changes_no_result():
+    slow, quick = FAST.replace("@ ", ""), FAST.replace("@ ", "fast ")
+    assert run(slow, 4) == run(quick, 4) == [90 + 38 + 90, 12, 10, 4]
+    text = compile_vc(quick, "test")
+    body = text.split("F_sum:")[1].split("F_main:")[0]
+    assert "amount() in place" in body and "twice() in place" in body
+    assert "CALL  F_far" in body                                # it jumps into another function: still called
+    assert "CALL  F_amount" not in body and "CALL  F_amount" in text.split("F_main:")[1]      # main is not fast
+
+
+@pytest.mark.parametrize("source, message", [
+    ("fast int x;\nvoid main() { }", "fast belongs before a function"),
+    ("fast main() { }", "fast belongs before a function"),
+])
+def test_fast_is_only_for_functions(source, message):
+    with pytest.raises(CompileError, match=message):
+        compile_vc(source, "test")

@@ -35,7 +35,7 @@ are shown with their lines. A second name says where the program goes. The first
 | | On the laptop | On the V16 |
 |---|---|---|
 | Assembly | All | No `.org` and `.vector`, which programs of V16/OS cannot use. The file is the same, word for word |
-| Size of a program | What fits into 40 KB | 6,144 words of machine code and data, 760 names in assembly, 300 names in VC |
+| Size of a program | 21,984 words (`0x4000`–`0xEBBF`) | 6,144 words of machine code and data, 760 names in assembly, 300 names in VC |
 | Variables of a function | The four most used are in registers | All are in memory, so the code is 25 to 30 % longer |
 | `a = b = 3` | Allowed | Write two statements |
 | A variable without a value | Is reported | Is not noticed |
@@ -164,7 +164,7 @@ Some messages and what helps:
 | Work out the value before this statement | `a[i] += f()` becomes `v = f(); a[i] += v;` |
 | ... has no value yet | Variables of a function do not begin at 0. Give it one first |
 | ... exists already | The name belongs to a library, for example `page`, `line`, `over` or `number` |
-| The program needs more than the 40 KB | Arrays count too, two bytes for each word |
+| The program needs more than the 21,984 words between 4000 and EBBF | Arrays count too, two bytes for each word |
 
 ## How it becomes machine code
 
@@ -185,6 +185,12 @@ int amount(int a) { asm "CMP R0, 0; JN AMOUNT; RET" "AMOUNT: NEG R0" "RET"; }
 
 Labels belong to the whole program, so give them names of their own. V16 Racing uses this for its multiplications and
 sines. Only the translator on the laptop knows `asm`. `CC` on the V16 does not.
+
+`fast` before a function (`fast void drive(int c) { ... }`) copies short assembly functions into it instead of calling
+them: those of at most 16 instructions that end with `RET` or `JMP`, do not use the stack, and jump only to their own
+labels. The copy does exactly what the call did, because the function may only change R0 to R3 anyway; it saves the
+`CALL` and `RET` (about 12 cycles) at the price of more words. Results do not change: `tests/test_compiler.py` compares
+both, and V16 Racing produces the same race, bit for bit. Only the translator on the laptop knows `fast`.
 
 ## Libraries
 
