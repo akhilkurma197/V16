@@ -41,8 +41,8 @@ start:  LOADI R1, text
         INT   15
         LOADI R0, 0             ; service 0, EXIT
         INT   15
-text:   .text "Hello from my own program\\n"
-        .word 0
+        .data
+text:   .string "Hello from my own program\\n"
 `;
 
 interface Draft { name: string; source: string }

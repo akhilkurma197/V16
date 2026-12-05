@@ -1,0 +1,381 @@
+//! title: Assembler
+//! about: Translates V16 assembly into a program, on the V16 itself
+//! folder: /PROGRAMS/UTILITIES
+//! icon: chip
+//! flags: console
+//! keys: ASM name.ASM makes name.APP
+
+// Two passes over the text. The first gives every label its address, the second writes the machine code. Data comes
+// directly after the code, so its labels move by the length of the code between the passes.
+
+const LINE = 250, WORD = 40, SYMBOLS = 760, POOL = 4400, IMAGE = 6144;
+const START = 0x4000;
+// what a name is
+const NEW = 0, VALUE = 1, OP = 2, REG = 3, DIRECTIVE = 4, POINTER = 5;
+// the forms of instructions
+const NONE = 0, INT = 1, ONE = 2, MOVE = 3, LOADI = 4, JUMP = 5, UNARY = 6, CMP = 7, ALU = 8, SHIFT = 9, MEMORY = 10;
+
+int names[] = {"NOP", "HALT", "INT", "IRET", "MOV", "LOADI", "LOAD", "STORE", "ADD", "SUB", "MUL", "DIV", "INC", "DEC", "NEG", "MOD",
+    "AND", "OR", "XOR", "NOT", "SHL", "SHR", "CMP", "JMP", "JZ", "JNZ", "JC", "JN", "JO", "JNC", "PUSH", "POP", "CALL", "RET"};
+int codes[] = {0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43};
+int forms[] = {NONE, NONE, INT, NONE, MOVE, LOADI, MEMORY, MEMORY, ALU, ALU, ALU, ALU, ONE, ONE, UNARY, ALU,
+    ALU, ALU, ALU, UNARY, SHIFT, SHIFT, CMP, JUMP, JUMP, JUMP, JUMP, JUMP, JUMP, JUMP, ONE, ONE, JUMP, NONE};
+int directives[] = {".TEXT", ".DATA", ".WORD", ".SPACE", ".STRING", ".EQU", ".ORG", ".VECTOR"};
+
+int args[44], source[60], target[60], title[18], title_length, flags;
+int in[256], in_at, in_n, file, row[252], p, line_number;                // p: address of the next character
+int pass, bad, errors;
+int heads[128], next[SYMBOLS], where[SYMBOLS], value[SYMBOLS], kind[SYMBOLS], moves[SYMBOLS], symbols;
+int pool[POOL], pool_at;
+int word[42], packed[22], packed_n, hash;
+int text_at, data_at, in_data, code_end;
+int image[IMAGE], header[16];
+int rel;                                              // how many labels of the data are in the expression just read
+
+void report(int name, int s) {                        // only the first of a line
+    if (bad) return;
+    bad = 1; errors++;
+    if (errors > 12) return;
+    ink(12); puts("Line "); putn(line_number); puts(": "); ink(7);
+    if (name) { puts(name); putc(' '); }
+    puts(s); putc('\n');
+}
+void error(int s) { report(0, s); }
+void error_name(int s) { report(word, s); }
+
+// ---- names
+void pack() {                                         // word -> packed and hash
+    int i, c, d;
+    packed_n = 0; hash = 0;
+    for (i = 0; word[i]; i += 2) {
+        c = word[i]; d = word[i + 1];
+        hash = hash * 5 + c * 3 + d;
+        packed[packed_n] = c * 256 + d; packed_n++;
+        if (!d) break;
+    }
+    hash = (hash ^ hash >> 7) & 127;
+}
+int look() {                                          // number + 1 of the name in word, 0 if it is new
+    int s, i, at;
+    pack();
+    s = heads[hash];
+    while (s) {
+        at = where[s - 1];
+        if (*at == packed_n) {
+            i = 0;
+            while (i < packed_n) { at += 2; if (*at != packed[i]) break; i++; }
+            if (i == packed_n) return s;
+        }
+        s = next[s - 1];
+    }
+    return 0;
+}
+int enter(int k, int v) {                             // a new name, after look()
+    int i;
+    if (symbols == SYMBOLS || pool_at + packed_n >= POOL) { error("There is no room for so many names"); return 0; }
+    where[symbols] = pool + 2 * pool_at;
+    pool[pool_at] = packed_n; pool_at++;
+    for (i = 0; i < packed_n; i++) { pool[pool_at] = packed[i]; pool_at++; }
+    value[symbols] = v; kind[symbols] = k; moves[symbols] = 0;
+    next[symbols] = heads[hash]; symbols++; heads[hash] = symbols;
+    return symbols;
+}
+void reserve(int s, int k, int v) { copy(word, s); look(); enter(k, v); }
+
+// ---- characters
+int read_row() {                                      // the next line, 0 at the end of the file
+    int n, c, at;
+    n = 0; at = row;
+    while (1) {
+        if (in_at == in_n) {
+            in_n = read(file, in, 256); in_at = 0;
+            if (!in_n) { if (!n) return 0; break; }
+        }
+        c = in[in_at]; in_at++;
+        if (c == 10) break;
+        if (n < LINE) { *at = c == 9 || c == 13 ? ' ' : c; at += 2; }
+        n++;
+    }
+    *at = 0;
+    p = row; line_number++; bad = 0;
+    if (n > LINE) error("This line is too long");
+    return 1;
+}
+void space() { while (*p == ' ') p += 2; if (*p == ';') *p = 0; }
+int take(int c) { space(); if (*p != c) return 0; p += 2; return 1; }
+int letter_at(int c) { return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_'; }
+int take_word() {                                     // a name in capitals -> word, 0 if there is none
+    int n, c;
+    space();
+    c = *p;
+    if (!letter_at(c) && c != '.') return 0;
+    n = 0;
+    while (letter_at(c) || c >= '0' && c <= '9' || !n) {
+        if (n < WORD) { word[n] = upper(c); n++; } else error("This name is too long");
+        p += 2; c = *p;
+    }
+    word[n] = 0; word[n + 1] = 0;
+    return 1;
+}
+int escaped() {                                       // one character of a text
+    int c;
+    c = *p;
+    if (c == '\\') { p += 2; c = *p; }
+    else { if (c) p += 2; return c; }
+    if (c) p += 2;
+    return c == 'n' ? 10 : c == 't' ? 9 : c == '0' ? 0 : c;
+}
+int digit_at(int c) { c = upper(c); return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 55 : 99; }
+int number_here() {
+    int v, d, base, c;
+    v = 0; base = 10; c = upper(p[1]);
+    if (*p == '0' && (c == 'X' || c == 'B')) { base = c == 'X' ? 16 : 2; p += 4; }
+    d = digit_at(*p);
+    if (d >= base) error("This is no number");
+    while (d < base) {
+        if (below(65535 / base, v) || v == 65535 / base && d > 65535 % base) error("A number has at most 16 bits");
+        v = v * base + d;
+        p += 2; d = digit_at(*p);
+    }
+    if (d != 99 || letter_at(*p)) error("This is no number");
+    return v;
+}
+
+// ---- operands
+int term(int must, int sign) {
+    int s, c;
+    space();
+    c = *p;
+    if (c >= '0' && c <= '9') return number_here();
+    if (c == '\'') { p += 2; c = escaped(); if (*p == '\'') p += 2; else error("A ' is missing"); return c; }
+    if (!take_word()) { error("Expected a number or a name"); return 0; }
+    s = look();
+    if (!s) { if (pass || must) error_name("is not defined"); return 0; }
+    if (kind[s - 1] != VALUE) error_name("cannot be used as a value here");
+    rel += sign * moves[s - 1];
+    return value[s - 1];
+}
+int expression(int must) {                            // a sum. must: everything in it is already defined
+    int v, sign, t, high;
+    rel = 0; v = 0; high = 0;                         // high: the bits above the 16 of v
+    take('#');
+    sign = take('-') ? -1 : 1;
+    if (sign == 1) take('+');
+    while (1) {
+        t = term(must, sign);
+        if (sign == 1) { v += t; if (below(v, t)) high++; }
+        else { if (below(v, t)) high--; v -= t; }
+        if (take('+')) sign = 1;
+        else if (take('-')) sign = -1;
+        else break;
+    }
+    if ((pass || must) && high && (high != -1 || v >= 0)) error("The result does not fit in 16 bits");
+    return v;
+}
+int small(int most) { int v; v = expression(1); if (below(most, v)) error("This number is too big here"); return v; }
+void comma() { if (!take(',')) error("Expected a comma"); }
+int is_register;
+int maybe_register() {                                // its number and is_register = 1, or nothing is read
+    int old, s;
+    old = p; is_register = 0;
+    space();
+    if (upper(*p) != 'R' || !take_word()) { p = old; return 0; }
+    s = look();
+    if (!s || kind[s - 1] != REG) { p = old; return 0; }
+    is_register = 1;
+    return value[s - 1];
+}
+int register() { int r; r = maybe_register(); if (!is_register) error("Expected a register, R0 to R7"); return r; }
+
+// ---- what comes out
+void advance(int bytes) {
+    if (!pass && below(0xE000 - text_at - data_at, bytes)) { error("The program needs more than the 40 KB between 4000 and DFFF"); return; }
+    if (in_data) data_at += bytes; else text_at += bytes;
+}
+void put(int v) {
+    int i;
+    if (pass && v) {
+        i = (in_data ? data_at : text_at) - START >> 1;
+        if (below(i, IMAGE)) image[i] = v; else error("The program is too long for this assembler");
+    }
+    advance(2);
+}
+void with_value(int w, int v) { put(w); put(v); }
+
+// ---- instructions
+void last_operand(int w) {                            // a register, or a value in the next word
+    int r;
+    r = maybe_register();
+    if (is_register) put(w | r << 1);
+    else { r = expression(0); with_value(w | 1, r); }
+}
+void instruction(int n) {
+    int w, r, a, form;
+    w = codes[n] << 10; form = forms[n];
+    if (form == NONE) { put(w); return; }
+    if (form == INT) { r = small(15); put(w | r); return; }
+    if (form == JUMP) {
+        r = expression(0);
+        if (pass && r & 1) error("A jump goes to an even address");
+        with_value(w, r); return;
+    }
+    r = register();
+    if (form == ONE) { put(w | r << 7); return; }
+    if (form == UNARY) { a = r; if (take(',')) a = register(); put(w | r << 7 | a << 4); return; }
+    comma();
+    if (form == MOVE) { a = register(); put(w | r << 7 | a << 4); return; }
+    if (form == LOADI) { a = expression(0); with_value(w | r << 7, a); return; }
+    if (form == CMP) { last_operand(w | r << 4); return; }
+    if (form == SHIFT) {
+        a = maybe_register();
+        if (is_register) comma(); else a = r;
+        w = w | r << 7 | a << 4; a = small(15); put(w | a); return;
+    }
+    w = w | r << 7;
+    if (form == ALU) {
+        a = maybe_register();
+        if (!is_register) { a = expression(0); with_value(w | r << 4 | 1, a); }
+        else if (take(',')) last_operand(w | a << 4);
+        else put(w | r << 4 | a << 1);
+        return;
+    }
+    if (!take('[')) { error("Expected an address in brackets, as [100] or [R2]"); return; }
+    a = maybe_register();
+    if (is_register) {
+        space();
+        w = w | a << 4;
+        if (*p == '+' || *p == '-') { a = expression(0); with_value(w | 8, a); } else put(w | 4);
+    } else {
+        a = p;
+        if (take_word() && word[0] == 'S' && word[1] == 'P' && !word[2]) {
+            space(); a = 0;
+            if (*p == '+' || *p == '-') a = expression(0);
+            with_value(w | 12, a);
+        } else { p = a; a = expression(0); with_value(w, a); }
+    }
+    if (!take(']')) error("Expected ]");
+}
+void define(int v, int moving) {
+    int s;
+    s = look();
+    if (s && kind[s - 1] != VALUE) error_name("is reserved");
+    else if (pass) return;
+    else if (s) error_name("is already defined");
+    else { s = enter(VALUE, v); if (s) moves[s - 1] = moving; }
+}
+int kept[42];
+void directive(int n) {
+    int v;
+    if (n < 2) in_data = n;
+    else if (n == 2) { v = expression(0); put(v); while (take(',')) { v = expression(0); put(v); } }
+    else if (n == 3) { v = expression(1); if (!v || !below(v, 20481)) error("This number does not fit here"); else advance(v + v); }
+    else if (n == 4) {
+        if (!take('"')) { error("Expected a text in quotes"); return; }
+        while (*p && *p != '"') { v = escaped(); put(v); }
+        if (*p) p += 2; else error("A \" is missing");
+        put(0);
+    } else if (n == 5) {
+        if (!take_word()) { error("Expected the name of the constant"); return; }
+        move_words(kept, word, 42);
+        comma(); v = expression(1);
+        move_words(word, kept, 42);
+        define(v, rel);
+    } else error("A program on the disk cannot use this");
+}
+void remark() {                                       // ;! title: and ;! flags:
+    int q, i;
+    q = p;
+    while (*q == ' ') q += 2;
+    if (*q != ';' || q[1] != '!') return;
+    p = q + 4;
+    if (!take_word()) return;
+    q = same(word, "TITLE") ? 1 : same(word, "FLAGS") ? 2 : 0;
+    while (*p == ' ') p += 2;
+    if (!q || *p != ':') return;
+    p += 2;
+    while (*p == ' ') p += 2;
+    if (q == 1 && !title_length) {
+        while (*p && title_length < 16) { title[title_length] = *p; title_length++; p += 2; }
+        while (!*p && title_length && title[title_length - 1] == ' ') title_length--;
+    }
+    if (q == 2) while (take_word()) { if (same(word, "CONSOLE")) flags = flags | 1; if (same(word, "ASK")) flags = flags | 2; take(','); }
+}
+void statement() {
+    int s;
+    if (!pass) { s = p; remark(); p = s; }
+    while (1) {
+        space();
+        if (!*p) return;
+        if (!take_word()) { error("Expected an instruction, a label or a directive"); return; }
+        if (!take(':')) break;
+        define(in_data ? data_at : text_at, in_data);
+    }
+    s = look();
+    if (s && kind[s - 1] == DIRECTIVE) directive(value[s - 1]);
+    else if (s && kind[s - 1] == OP) instruction(value[s - 1]);
+    else { error_name("is no instruction. A label needs a ':'"); return; }
+    space();
+    if (*p) error("This is too much for one line");
+}
+int do_pass() {
+    file = open(source, 0);
+    if (file == FAILED) return 0;
+    in_at = 0; in_n = 0; line_number = 0; in_data = 0; text_at = START;
+    while (read_row()) statement();
+    close(file);
+    return 1;
+}
+int write_program() {
+    int total, filed, code, i, f, sum;
+    code = code_end - START >> 1;
+    total = (data_at > code_end || data_at < 0 ? data_at : code_end) - START >> 1;
+    filed = smaller(total, IMAGE);
+    while (filed > code && !image[filed - 1]) filed--;
+    sum = 0;
+    for (i = 0; i < filed; i++) sum += image[i];
+    if (title_length & 1) { title[title_length] = ' '; title_length++; }
+    header[0] = 0x5631; header[1] = 1; header[2] = filed; header[3] = code; header[4] = total; header[5] = flags; header[6] = sum;
+    for (i = 0; i < title_length; i += 2) header[8 + (i >> 1)] = title[i] | title[i + 1] << 8;
+    f = open(target, 1);
+    if (f == FAILED) return 0;
+    i = write(f, header, 16) + write(f, image, filed);
+    close(f);
+    if (i != filed + 16) { delete(target); return 0; }
+    puts(target); puts(": "); putn(filed + 16); puts(" words, "); putn(code); puts(" of them code\n");
+    return 1;
+}
+void failed(int s) { ink(12); puts(s); ink(7); putc('\n'); exit(1); }
+void main() {
+    int i, dot, start;
+    argument(args);
+    for (i = 0; args[i] && args[i] != ' '; i++) source[i] = args[i];
+    source[i] = 0;
+    while (args[i] == ' ') i++;
+    copy(target, args + 2 * i);
+    for (i = 0; source[i]; i++) source[i] = upper(source[i]);
+    if (!source[0]) failed("ASM name.ASM makes the program name.APP");
+    dot = 0; start = 0;
+    for (i = 0; source[i]; i++) { if (source[i] == '/') { start = i + 1; dot = 0; } if (source[i] == '.' && i) dot = i; }
+    if (dot < start) dot = 0;
+    if (!dot) { dot = i; append(source, ".ASM"); }
+    if (!target[0]) { copy(target, source); target[dot] = 0; append(target, ".APP"); }
+    for (i = 0; i < 34; i++) reserve(names[i], OP, i);
+    for (i = 0; i < 8; i++) { word[0] = 'R'; word[1] = '0' + i; word[2] = 0; word[3] = 0; look(); enter(REG, i); reserve(directives[i], DIRECTIVE, i); }
+    reserve("SP", POINTER, 0); reserve("PC", POINTER, 0);
+    pass = 0; data_at = 0;
+    if (!do_pass()) failed("There is no such file, or it is being written");
+    code_end = text_at;
+    if (!errors && text_at == START) failed("The program has no instructions");
+    if (!errors && code_end - START >> 1 > IMAGE) failed("The program is too long for this assembler");
+    if (!errors) {
+        if (!title_length) for (i = start; i < dot && title_length < 16; i++) {
+            title[title_length] = i == start ? upper(source[i]) : source[i] >= 'A' && source[i] <= 'Z' ? upper(source[i]) + 32 : source[i];
+            title_length++;
+        }
+        for (i = 0; i < symbols; i++) if (kind[i] == VALUE && moves[i]) value[i] = value[i] + moves[i] * code_end;
+        pass = 1; data_at = code_end;
+        do_pass();
+    }
+    if (errors) { putn(errors); failed(errors == 1 ? " mistake. Nothing was written" : " mistakes. Nothing was written"); }
+    if (!write_program()) failed("The program could not be written");
+}
