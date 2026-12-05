@@ -348,8 +348,10 @@ def test_memory_map_disk_layout_and_vectors_of_the_document_are_those_of_the_ker
     ranges = {(int(a, 16), int(b, 16)) for a, b in re.findall(r"^\| `0x(\w{4})`–`0x(\w{4})` \|", SYSTEM, re.M)}
     code = [r.address + 2 * len(r.words) for r in k.rows if r.kind == "code"]
     data = [(r.address, r.address + 2 * len(r.words)) for r in k.rows if r.kind != "code"]
-    assert {(0, 0x1F), (0x100, 0x2FFF), (0x3000, 0x3FFF), (value("APP"), value("APP_TOP") - 1), (value("STACKS"), 0xEFFF), (0xF000, 0xFFFF)} <= ranges
-    assert max(code) <= 0x3000 and min(a for a, _ in data) >= 0x3000 and max(b for _, b in data) <= 0x4000
+    assert {(0, 0x1F), (0x100, value("EXTRA") - 1), (value("EXTRA"), value("EXTRA_TOP") - 1), (0x3000, 0x3FFF),
+            (value("APP"), value("APP_TOP") - 1), (value("STACKS"), 0xEFFF), (0xF000, 0xFFFF)} <= ranges
+    assert (value("EXTRA"), value("EXTRA_TOP")) == (system.EXTRA, system.EXTRA_TOP) == (0x2000, 0x3000)
+    assert max(code) <= value("EXTRA") and min(a for a, _ in data) >= 0x3000 and max(b for _, b in data) <= 0x4000
     assert k.symbols["PROCS"] == 0x3000
     blocks = re.findall(r"^\| (\d+)(?:–(\d+))? \|", SYSTEM.split("## 4. Files")[1].split("## 5.")[0], re.M)
     numbers = [(int(a), int(b or a)) for a, b in blocks]

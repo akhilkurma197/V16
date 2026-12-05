@@ -57,6 +57,8 @@
 
         .equ APP,       0x4000          ; where every program is loaded
         .equ APP_TOP,   0xEBC0          ; 21,984 words. 0xEBC0-0xEBFF is the reserve of the stack for traps
+        .equ EXTRA,     0x2000          ; 2,048 more words of data for the one program with flag 4 (SYSTEM.md)
+        .equ EXTRA_TOP, 0x3000
         .equ SWAP_MEM,  20480           ; words of memory that fit in blocks 0-79 of a swap area
         .equ SWAP_MORE, 20481
         .equ SWAP_HIGH, 0xE000          ; the memory beyond them, kept in blocks 82-87
@@ -79,7 +81,7 @@
         .equ P_CODE,    10              ; address after the code
         .equ P_DEPTH,   12              ; words on its stack
         .equ P_FOLDER,  14              ; its current folder
-        .equ P_FLAGS,   16              ; 1 text in the parent's window, 2 is told before it is closed
+        .equ P_FLAGS,   16              ; 1 text in the parent's window, 2 is told before it is closed, 4 extra memory
         .equ P_MODE,    18              ; VIDEO_MODE
         .equ P_RESULT,  20              ; what its child returned
         .equ P_TOTAL,   22              ; words in the file after the header
@@ -583,7 +585,15 @@ FRESH5: CMP   R2, R3
         STORE R1, [R2]
         ADD   R2, R2, 2
         JMP   FRESH5
-FRESH6: LOAD  R1, [R6+P_FILE]
+FRESH6: LOAD  R2, [R6+P_FLAGS]          ; and so does its extra memory
+        AND   R2, R2, 4
+        JZ    FRESH8
+        LOADI R2, EXTRA
+FRESH7: STORE R1, [R2]
+        ADD   R2, R2, 2
+        CMP   R2, EXTRA_TOP
+        JNZ   FRESH7
+FRESH8: LOAD  R1, [R6+P_FILE]
         LOADI R2, E_FIRST
         CALL  SEEKE
         LOAD  R1, [DISK_DATA]
@@ -951,7 +961,20 @@ SPAWN:  STORE R2, [ARGFROM]
         JC    SPN9
         CMP   R3, 0
         JZ    SPN9
-        LOADI R1, 0                     ; a free process
+        AND   R1, R7, 4                 ; the extra memory belongs to one process at a time: no second one
+        JZ    SPN0
+        LOADI R1, 0
+SPN6:   CALL  PROC
+        LOAD  R5, [R6+P_STATE]
+        CMP   R5, 0
+        JZ    SPN7
+        LOAD  R5, [R6+P_FLAGS]
+        AND   R5, R5, 4
+        JNZ   SPN9
+SPN7:   INC   R1
+        CMP   R1, 8
+        JNZ   SPN6
+SPN0:   LOADI R1, 0                     ; a free process
 SPN1:   CALL  PROC
         LOAD  R5, [R6+P_STATE]
         CMP   R5, 0

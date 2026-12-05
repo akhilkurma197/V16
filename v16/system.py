@@ -22,12 +22,13 @@ from .engine import Machine
 ROOT = Path(__file__).resolve().parent.parent
 KERNEL_DATA = 0x3000
 APP, APP_TOP = 0x4000, 0xEBC0                  # 21,984 words; 0xEBC0-0xEBFF is the reserve of the stack for traps
+EXTRA, EXTRA_TOP = 0x2000, 0x3000              # 2,048 words of data for the one program with the flag EXTRA_MEMORY
 FS, FAT, DIRECTORY, BLOCKS, DATA, ENTRIES = 960, 961, 968, 1088, 32, 192
 MAGIC = "V16FS1"
 FOLDER, PROGRAM, TEXT, PICTURE, OTHER, TABLE, RECORDS, SONG = range(1, 9)
 KINDS = {"APP": PROGRAM, "TXT": TEXT, "VC": TEXT, "ASM": TEXT, "PIC": PICTURE, "TAB": TABLE, "REC": RECORDS, "SNG": SONG}
 LAST = 0xFFFF
-CONSOLE, ASK_TO_CLOSE = 1, 2                                  # flags of a program
+CONSOLE, ASK_TO_CLOSE, EXTRA_MEMORY = 1, 2, 4                 # flags of a program
 OPEN, FOCUS, CLOSE, SLEEP = 1, 2, 3, 4                        # requests of the front panel
 STATES = ("free", "running", "suspended", "waiting", "starting")
 READY = 0x10                                                  # PANEL_POST when the self-test has finished
@@ -218,7 +219,7 @@ def build(source: str, name: str = "program", vc: bool | None = None) -> App:
     while len(memory) > code and not memory[-1]:              # zeros at the end need no place in the file
         memory.pop()
     title = meta(original, "title", name.title())[:16]
-    flags = sum(bit for word, bit in (("console", CONSOLE), ("ask", ASK_TO_CLOSE)) if word in meta(original, "flags"))
+    flags = sum(bit for word, bit in (("console", CONSOLE), ("ask", ASK_TO_CLOSE), ("extra", EXTRA_MEMORY)) if word in meta(original, "flags"))
     padded = title + " " * (len(title) % 2)
     packed = [ord(padded[i]) | ord(padded[i + 1]) << 8 for i in range(0, len(padded), 2)]
     header = [0x5631, 1, len(memory), code, size, flags, sum(memory) & 0xFFFF, 0, *packed, *[0] * (8 - len(packed))]
@@ -313,6 +314,9 @@ def kernel() -> Program:
     program = assemble(kernel_source(), isa.TEXT_BASE, KERNEL_DATA)
     if not program.ok:
         raise ValueError(f"kernel.asm, line {program.errors[0].line}: {program.errors[0].message}")
+    end = max(r.address + 2 * len(r.words) for r in program.rows if r.kind == "code")
+    if end > EXTRA:                                # the kernel's code may grow up to the extra memory, not into it
+        raise ValueError(f"kernel.asm: the code reaches {end:#06x}, past {EXTRA:#06x} where the extra memory begins")
     return program
 
 
