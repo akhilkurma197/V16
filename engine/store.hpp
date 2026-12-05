@@ -1,4 +1,4 @@
-// The two large memories behind devices: the disk and the video memory of the graphics controller.
+// The memories behind devices: the disk, the video memory of the graphics controller, the scene and the serial line.
 //
 // They are kept in pages that copies of a machine share until one of them writes, so copying a
 // machine (once a second, to go back in time) or comparing two of them costs almost nothing.
@@ -14,7 +14,7 @@ namespace v16 {
 class Store {
 public:
     static constexpr int PAGE = 1024;
-    explicit Store(int words) : pages_(words / PAGE, std::make_shared<Page>()) {}
+    explicit Store(int words) : pages_((words + PAGE - 1) / PAGE, std::make_shared<Page>()) {}
     u16 operator[](u32 at) const { return (*pages_[at / PAGE])[at % PAGE]; }
     int size() const { return int(pages_.size()) * PAGE; }
     void set(u32 at, u16 value) {

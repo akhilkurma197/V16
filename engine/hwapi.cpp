@@ -79,7 +79,7 @@ API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count, int keep) {
     std::vector<u8> memory = cpu->memory();
     World world = cpu->world();
     std::vector<std::vector<MemoryUndo>> redo(total);
-    std::vector<std::vector<World::Change>> drawn(total);       // the same for disk and video memory
+    std::vector<std::vector<World::Change>> drawn(total);       // the same for the memories of the devices
     for (int age = 0; age < total; age++) {
         const Record& r = cpu->record(age);
         for (int i = r.undo_count - 1; i >= 0; i--) {
@@ -89,7 +89,7 @@ API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count, int keep) {
             memory[high] = r.undo[i].old >> 8;
         }
         cpu->changes(age, [&](const World::Change& c) {
-            drawn[age].push_back({c.at, (c.video ? world.video : world.disk)[c.at], c.video});
+            drawn[age].push_back({c.at, world.of(c.kind)[c.at], c.kind});
             world.undo(c);
         });
     }

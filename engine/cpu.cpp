@@ -8,7 +8,7 @@ static int unit_at(u16 address) {
     if (address < REGISTER_BASE) return U_PICTURE;
     if (address >= TEXT_BASE_ADDRESS) return U_TEXT;
     const int block = (address - REGISTER_BASE) / 16;
-    return block < 13 ? U_KEYS + block : UNITS;
+    return block < 14 ? U_KEYS + block : UNITS;
 }
 
 Cpu::Cpu() : memory_(0x10000) { enable_history(true); }
@@ -25,6 +25,7 @@ void Cpu::clear() {
     head_ = size_ = 0;
     inputs_.clear();
     world_.reset_video();
+    world_.scene.clear();
 }
 
 void Cpu::load(u16 address, const u16* words, int count, bool executable) {

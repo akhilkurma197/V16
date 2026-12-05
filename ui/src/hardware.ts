@@ -100,7 +100,7 @@ export class Probe {
 // ---------------------------------------------------------------- devices
 
 /** Lines of the address decoder, in order, and the registers of each block (docs/COMPUTER.md). */
-export const CHIPS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM", "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE"];
+export const CHIPS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM", "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE", "SCENE"];
 const REGISTERS: Record<string, string[]> = {
   KEYBOARD: ["KEY_STATUS", "KEY_DATA", "FRAME", "KEY_HELD", "KEY_ASK"], VIDEO: ["VIDEO_MODE", "CURSOR"],
   TIMER: ["MILLIS", "TIMER_PERIOD", "TIMER_DONE", "HOURS", "MINUTES", "SECONDS", "DAY"], SOUND: ["TONE", "LENGTH", "PLAYING", "VOLUME", "WAVE"],
@@ -110,6 +110,7 @@ const REGISTERS: Record<string, string[]> = {
   GRAPHICS: ["SURFACE", "SHOW_ROW", "DRAW_ROW", "DATA", "DOT", "CHAR", "SIZE"],
   BLITTER: ["X", "Y", "W", "H", "COLOUR", "SX", "SY", "COMMAND"], PANEL: ["PANEL_STATUS", "PANEL_DATA", "LISTEN", "POST", "ACTIVE"],
   LINE: ["LINE_STATUS", "LINE_DATA", "LINE_LOOP", "LINE_COUNT"],
+  SCENE: ["SCENE_KIND", "SCENE_AT", "SCENE_DATA", "SCENE_SHOW", "SCENE_MARK"],
 };
 
 /** The device chosen in this cycle by the gates of the address decoder, or null for main memory. */

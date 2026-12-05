@@ -617,8 +617,8 @@ Circuit make_address_decoder() {
     c.close();
 
     c.open("select", "Device select");
-    static const char* const NAMES[13] = {"KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM",
-                                          "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE"};
+    static const char* const NAMES[14] = {"KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM",
+                                          "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE", "SCENE"};
     Bus lines = {picture.node, text.node};
     std::vector<std::string> equations = {"PICTURE", "TEXT"};
     for (int i = 0; i < 8; i++) {
@@ -629,7 +629,7 @@ Circuit make_address_decoder() {
         lines.push_back(c.And(first.node, block[i], NAMES[i]));
         equations.push_back("REGISTERS·Y" + n(i));
     }
-    for (int i = 0; i < 5; i++) {                                // A6 is part of Y4, so these are F880 to F8CF
+    for (int i = 0; i < 6; i++) {                                // these are F880 to F8DF
         lines.push_back(c.And(second.node, block[i], NAMES[8 + i]));
         equations.push_back("REGISTERS2·Y" + n(i));
     }

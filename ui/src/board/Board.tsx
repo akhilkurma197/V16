@@ -396,7 +396,7 @@ function Face({ c, p, healthy, state, model, opened }: FaceProps) {
           <>
             {body}
             <text className="label small" x={x + 12} y={y + 22}>{c.name}</text>
-            {["RAM", ...CHIPS].map((name, i) => <rect key={name} className={(i ? bitOf(lines, i - 1) : ram) ? "bit violet on" : "bit"} x={x + 12 + i * 12 + (i ? 4 : 0)} y={y + 32} width={9} height={14}><title>{name}</title></rect>)}
+            {["RAM", ...CHIPS].map((name, i) => <rect key={name} className={(i ? bitOf(lines, i - 1) : ram) ? "bit violet on" : "bit"} x={x + 12 + i * 11 + (i ? 3 : 0)} y={y + 32} width={8} height={14}><title>{name}</title></rect>)}
             <text className={there || ram ? "pickname" : "note"} x={x + 12} y={y + 68}>{there ? there.chip : ram ? "main memory" : p && usage(p).fetch ? "fetch" : "not used"}</text>
           </>
         );

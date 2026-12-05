@@ -78,7 +78,7 @@ SURFACES, SURFACE_WORDS = 8, 0x8000
 APP_BASE = 0x4000         # where the monitor loads a program
 APP_WORDS = 4096
 UNITS = ("PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM",
-         "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE")
+         "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE", "SCENE")
 
 FLAG_Z, FLAG_C, FLAG_N, FLAG_V = 1, 2, 4, 8
 

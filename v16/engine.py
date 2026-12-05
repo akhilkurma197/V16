@@ -66,7 +66,8 @@ class _Devices(C.Structure):
         *((n, u16) for n in ("event_count", "lost", "mouse_x", "mouse_y", "buttons", "inside", "event_x", "event_y",
                              "surface", "show_row", "draw_row", "size", "x", "y", "w", "h", "colour", "sx", "sy")),
         ("requests", u16 * 8), ("request_count", u16), ("listen", u16), ("post", u16), ("active", u16),
-        ("line", C.c_uint8 * 64), *((n, u16) for n in ("line_count", "line_lost", "line_loop", "line_cable")), ("line_free", u64), ("line_sent", u32),
+        ("line", C.c_uint8 * 64), *((n, u16) for n in ("line_count", "line_lost", "line_loop", "line_cable")), ("line_free", u64), *((n, u32) for n in ("line_sent", "scene_shown", "scene_edits")), ("scene_time", u64),
+        *((n, u16) for n in ("scene_kind", "scene_at", "scene_page", "scene_mark")),
     ]
 
 
@@ -95,6 +96,7 @@ def _open() -> C.CDLL:
         "storage": (None, [cpu, C.c_int, C.c_int, C.POINTER(u16), C.c_int]),
         "video": (None, [cpu, C.c_int, C.c_int, C.POINTER(u16)]),
         "line": (None, [cpu, u32, C.c_int, C.POINTER(u16)]),
+        "scene": (None, [cpu, C.c_int, C.c_int, C.POINTER(u16)]),
         "state": (None, [cpu, C.POINTER(_State)]),
         "read": (None, [cpu, u16, C.c_int, C.POINTER(u16)]),
         "recent": (C.c_int, [cpu, C.c_int, C.POINTER(_Trace)]),
@@ -222,6 +224,12 @@ class Machine:
         buffer = (u16 * count)()
         lib.v16_line(self._cpu, self.devices()["line_sent"] - count, count, buffer)
         return bytes(list(buffer))
+
+    def scene(self, at: int = 0, count: int = 256) -> bytes:
+        """What the SCENE device shows: the state of the last SCENE_SHOW in words 0 to 255, then the table."""
+        buffer = (u16 * count)()
+        lib.v16_scene(self._cpu, at, count, buffer)
+        return bytes(buffer)
 
     @property
     def ahead(self) -> bool:

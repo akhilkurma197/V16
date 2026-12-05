@@ -25,11 +25,12 @@ constexpr int VIDEO_WORDS = SURFACES * SURFACE_WORDS;
 constexpr int WIDTH = 256, ROWS = 512, HEIGHT = 192;
 constexpr u16 PALETTE_AT = 511 * 64;             // the last row of a surface begins with its 16 colours
 constexpr u16 DEFAULT_SEED = 0xACE1;
+constexpr int SCENE_WORDS = 4096, SCENE_STATE = 256;                 // of the scene, its first words change together
 constexpr u32 BYTE_CYCLES = 625;                 // a byte on the serial line: 3840 in a second
 
 // In the order of the address decoder's select lines
 enum Unit : int { U_PICTURE, U_TEXT, U_KEYS, U_VIDEO, U_TIMER, U_SOUND, U_DISK, U_RANDOM, U_IRQ, U_SYSTEM,
-                  U_MOUSE, U_GRAPHICS, U_BLITTER, U_PANEL, U_LINE, UNITS };
+                  U_MOUSE, U_GRAPHICS, U_BLITTER, U_PANEL, U_LINE, U_SCENE, UNITS };
 
 enum Source : u16 { IRQ_KEYBOARD = 1, IRQ_TIMER = 2, IRQ_SOUND = 4, IRQ_PANEL = 8 };
 enum InputKind : u16 { KEY_DOWN, KEY_UP, TIME_OF_DAY, MOUSE, REQUEST, DATE, LINE_BYTES, LINE_CABLE };
@@ -52,22 +53,25 @@ struct Input {
 
 // The large memories the devices work on. A log, if there is one, is told every old value.
 struct World {
-    struct Change { u32 at; u16 old; bool video; };
+    enum Kind : u16 { DISK, VIDEO, SCENE };
+    struct Change { u32 at; u16 old; Kind kind; };
     Store disk{DISK_WORDS}, video{VIDEO_WORDS};
+    Store scene{SCENE_WORDS + SCENE_STATE};          // the second page of its state comes after the table
     Store line{0x10000};   // the bytes that were sent, each at its number. Only the first `line_sent` mean something
     World() { reset_video(); }
     void reset_video() {
         video.clear();
         for (int s = 0; s < SURFACES; s++) for (int i = 0; i < 16; i++) video.set(s * SURFACE_WORDS + PALETTE_AT + i, PALETTE[i]);
     }
-    template <class Log> void set(bool is_video, u32 at, u16 value, Log& log) {
-        Store& store = is_video ? video : disk;
+    Store& of(Kind kind) { return kind == DISK ? disk : kind == VIDEO ? video : scene; }
+    template <class Log> void set(Kind kind, u32 at, u16 value, Log& log) {
+        Store& store = of(kind);
         const u16 old = store[at];
         if (old == value) return;
-        log(Change{at, old, is_video});
+        log(Change{at, old, kind});
         store.set(at, value);
     }
-    void undo(const Change& c) { (c.video ? video : disk).set(c.at, c.old); }
+    void undo(const Change& c) { of(c.kind).set(c.at, c.old); }
 };
 
 struct Devices {
@@ -101,6 +105,9 @@ struct Devices {
     u16 line_count = 0, line_lost = 0, line_loop = 0, line_cable = 0;      // line_cable: 1 connected, 2 the other end takes bytes
     u64 line_free = 0;     // when the byte that is being sent is out
     u32 line_sent = 0;
+    u32 scene_shown = 0, scene_edits = 0;            // how often the state was shown, and the table written
+    u64 scene_time = 0;    // clock cycle of the last SCENE_SHOW
+    u16 scene_kind = 0, scene_at = 0, scene_page = 0, scene_mark = 0;
 
     // Calls f(name, value) for every register, for comparison and display.
     template <class F> void each(F f) const {
@@ -122,6 +129,8 @@ struct Devices {
         for (int i = 0; i < LINE; i++) f("Bytes from the line", line[i]);
         f("LINE_COUNT", line_count); f("Bytes lost on the line", line_lost); f("LINE_LOOP", line_loop); f("Cable of the line", line_cable);
         f("End of the byte on the line", line_free); f("Bytes sent on the line", line_sent);
+        f("SCENE_KIND", scene_kind); f("SCENE_AT", scene_at); f("SCENE_MARK", scene_mark); f("Page of the scene", scene_page);
+        f("SCENE_SHOW", scene_shown); f("Words written to the scene's table", scene_edits); f("Time of the scene", scene_time);
     }
 
     bool is_code(u16 address) const { return address >= code_base && address < code_end; }
@@ -176,6 +185,8 @@ struct Devices {
     }
 
     void receive(u8 byte) { if (line_count < LINE) line[line_count++] = byte; else line_lost = 1; }
+    // The program writes the page of the state that is not shown. The table is there only once.
+    u32 scene_word() const { return scene_at < SCENE_STATE && !scene_page ? SCENE_WORDS + scene_at : scene_at; }
     bool can_send(u64 now) const { return now >= line_free && (line_loop || line_cable == 3); }
 
     // The value a register shows. Nothing changes until read_done.
@@ -209,7 +220,7 @@ struct Devices {
             case U_IRQ << 3 | 1: return pending(now);
             case U_IRQ << 3 | 2: return busy;
             case U_SYSTEM << 3 | 0: return 0x5616;
-            case U_SYSTEM << 3 | 1: return 0x1FFF;
+            case U_SYSTEM << 3 | 1: return 0x3FFF;
             case U_SYSTEM << 3 | 2: return code_base;
             case U_SYSTEM << 3 | 3: return code_end;
             case U_SYSTEM << 3 | 4: return u16(now);
@@ -244,6 +255,11 @@ struct Devices {
             case U_LINE << 3 | 1: return line_count ? line[0] : 0;
             case U_LINE << 3 | 2: return line_loop;
             case U_LINE << 3 | 3: return line_count;
+            case U_SCENE << 3 | 0: return scene_kind;
+            case U_SCENE << 3 | 1: return scene_at;
+            case U_SCENE << 3 | 2: return world.scene[scene_word()];
+            case U_SCENE << 3 | 3: return u16(scene_shown);
+            case U_SCENE << 3 | 4: return scene_mark;
         }
         return 0;
     }
@@ -279,6 +295,7 @@ struct Devices {
                 for (int i = 1; i < line_count; i++) line[i - 1] = line[i];
                 line[--line_count] = 0;
                 break;
+            case U_SCENE << 3 | 2: scene_at = (scene_at + 1) % SCENE_WORDS; break;
         }
     }
 
@@ -290,7 +307,7 @@ struct Devices {
     template <class Log> void put(World& world, int px, int row, u16 value, Log& log) const {
         const u32 at = word_at(px, row);
         const int shift = 12 - px % 4 * 4;
-        world.set(true, at, u16((world.video[at] & ~(15 << shift)) | (value & 15) << shift), log);
+        world.set(World::VIDEO, at, u16((world.video[at] & ~(15 << shift)) | (value & 15) << shift), log);
     }
     // Dots outside the 192 rows that begin at DRAW_ROW are not drawn.
     template <class Log> void draw(World& world, int px, int py, u16 value, Log& log) const {
@@ -361,7 +378,7 @@ struct Devices {
             case U_SOUND << 3 | 4: wave = value & 3; break;
             case U_DISK << 3 | 0: disk = u32(value) * 256 % DISK_WORDS; break;
             case U_DISK << 3 | 1: disk = (disk & ~255u) | (value & 255); break;
-            case U_DISK << 3 | 2: world.set(false, disk, value, log); disk = (disk + 1) % DISK_WORDS; break;
+            case U_DISK << 3 | 2: world.set(World::DISK, disk, value, log); disk = (disk + 1) % DISK_WORDS; break;
             case U_RANDOM << 3 | 0: random = value ? value : DEFAULT_SEED; break;
             case U_IRQ << 3 | 0: enable = value & 7; break;
             case U_IRQ << 3 | 2: busy = 0; break;
@@ -370,7 +387,7 @@ struct Devices {
             case U_GRAPHICS << 3 | 0: surface = value % SURFACES; break;
             case U_GRAPHICS << 3 | 1: show_row = std::min<u16>(value, ROWS - HEIGHT); break;
             case U_GRAPHICS << 3 | 2: draw_row = value % ROWS; break;
-            case U_GRAPHICS << 3 | 3: if (on_surface()) world.set(true, word_at(x, draw_row + y), value, log); advance(); break;
+            case U_GRAPHICS << 3 | 3: if (on_surface()) world.set(World::VIDEO, word_at(x, draw_row + y), value, log); advance(); break;
             case U_GRAPHICS << 3 | 4: if (on_surface()) put(world, x, draw_row + y, value, log); break;
             case U_GRAPHICS << 3 | 5: character(world, value, log); x += 6 * std::clamp<u16>(size, 1, 4); break;
             case U_GRAPHICS << 3 | 6: size = value; break;
@@ -392,6 +409,15 @@ struct Devices {
                 world.line.set(line_sent++ % 0x10000, value & 255);
                 break;
             case U_LINE << 3 | 2: line_loop = value & 1; break;
+            case U_SCENE << 3 | 0: scene_kind = value; break;
+            case U_SCENE << 3 | 1: scene_at = value % SCENE_WORDS; break;
+            case U_SCENE << 3 | 2:
+                if (scene_at >= SCENE_STATE) scene_edits++;
+                world.set(World::SCENE, scene_word(), value, log);
+                scene_at = (scene_at + 1) % SCENE_WORDS;
+                break;
+            case U_SCENE << 3 | 3: scene_page ^= 1; scene_shown++; scene_time = now; break;
+            case U_SCENE << 3 | 4: scene_mark = value; break;
         }
     }
 };

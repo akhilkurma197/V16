@@ -10,7 +10,7 @@ from v16 import isa
 from v16.hardware import Hardware, evaluate
 
 FRAME, MS, SECOND = 40_000, 2_400, 2_400_000
-FIXED = list(range(0xF800, 0xF8D0, 2))
+FIXED = list(range(0xF800, 0xF8E0, 2))
 WAIT = "LOADI R7, {n}\nW{l}: DEC R7\nJNZ W{l}\n"
 
 
@@ -42,7 +42,7 @@ def expected_device(address):
         return 0
     if address >= 0xFC00:
         return 1
-    return 2 + (address - 0xF800) // 16 if address < 0xF8D0 else None
+    return 2 + (address - 0xF800) // 16 if address < 0xF8E0 else None
 
 
 def test_address_decoder_for_every_address():
@@ -80,7 +80,7 @@ def test_sequencer_starts_a_trap_from_fetch():
 
 
 def test_unused_addresses_read_zero_and_keep_nothing():
-    m = finish("LOADI R1, 77\nSTORE R1, [0xF8D0]\nLOAD R2, [0xF8D0]\nSTORE R1, [0xFBFE]\nLOAD R3, [0xFBFE]\n"
+    m = finish("LOADI R1, 77\nSTORE R1, [0xF8E0]\nLOAD R2, [0xF8E0]\nSTORE R1, [0xFBFE]\nLOAD R3, [0xFBFE]\n"
                "STORE R1, [0xF806]\nLOAD R4, [0xF806]\nHALT")
     assert registers(m)[2:5] == [0, 0, 0] and m.read(0xF800, 0x200) == [0] * 0x200
 

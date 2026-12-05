@@ -91,6 +91,11 @@ API void v16_storage(Cpu* cpu, int at, int count, u16* words, int write) {
     Store& disk = cpu->world().disk;
     for (int i = 0; i < count; i++) if (write) disk.set(at + i, words[i]); else words[i] = disk[at + i];
 }
+// The scene as it is shown: its state, then its table
+API void v16_scene(const Cpu* cpu, int at, int count, u16* words) {
+    const int page = cpu->state().devices.scene_page;
+    for (int i = at; i < at + count; i++) *words++ = cpu->world().scene[i < SCENE_STATE && page ? SCENE_WORDS + i : i];
+}
 // The bytes that were sent on the serial line, from number `from` on
 API void v16_line(const Cpu* cpu, u32 from, int count, u16* out) {
     for (int i = 0; i < count; i++) out[i] = cpu->world().line[(from + i) % 0x10000];

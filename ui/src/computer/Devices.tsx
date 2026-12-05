@@ -23,6 +23,7 @@ const INFO: Record<Unit, Info> = {
   BLITTER: { range: "F8A0–F8AF", about: "Fills and copies rectangles of dots. The STORE that starts it takes longer for a bigger one.", facts: (f) => `Rectangle ${f.devices.w} × ${f.devices.h} at ${f.devices.x}, ${f.devices.y}` },
   PANEL: { range: "F8B0–F8BF", about: "The buttons outside the display: open, show and close programs. It interrupts the processor with vector 14.", facts: (f) => `Self-test code ${hex(f.devices.post, 2)}. ${f.devices.active ? `Process ${f.devices.active - 1} has the display` : "No program has the display"}` },
   LINE: { range: "F8C0–F8CF", about: "A serial line to a second V16 computer, 3,840 bytes a second, one LOAD or STORE for each.", facts: (f) => `${["No other computer", "The other computer is full", "", "Connected"][f.devices.line_cable]}. ${plural(f.devices.line_count, "byte")} waiting, ${f.devices.line_sent.toLocaleString()} sent` },
+  SCENE: { range: "F8D0–F8DF", about: "4,096 words that describe a 3D scene for the laptop to draw. The program writes them; the laptop only reads.", facts: (f) => (f.devices.scene_kind ? `Scene of kind ${f.devices.scene_kind}, shown ${f.devices.scene_shown.toLocaleString()} times` : "No scene") },
 };
 
 interface Use { last: BusUse | null; rate: number; lit: boolean }

@@ -54,8 +54,8 @@ With the maintenance monitor. [SYSTEM.md](SYSTEM.md) has the map of V16/OS; from
 | `0x6000`–`0xEBBF` | Free for applications |
 | `0xEC00`–`0xEFFF` | Stack |
 | `0xF000`–`0xF7FF` | Picture memory, 32 × 32 words |
-| `0xF800`–`0xF8CF` | Device registers, thirteen blocks of eight registers |
-| `0xF8D0`–`0xFBFF` | Nothing. Reads give 0, writes are lost |
+| `0xF800`–`0xF8DF` | Device registers, fourteen blocks of eight registers |
+| `0xF8E0`–`0xFBFF` | Nothing. Reads give 0, writes are lost |
 | `0xFC00`–`0xFFFF` | Text memory, 32 columns × 16 rows |
 
 Address bits select the device:
@@ -64,7 +64,7 @@ Address bits select the device:
 A15 A14 A13 A12 = 1111           a device, not main memory
 A11 = 0                          PICTURE
 A11 = 1, A10 = 1                 TEXT
-A11 = 1, A10 = 0, A9 A8 = 00     register block A7 A6 A5 A4, 0 to 12
+A11 = 1, A10 = 0, A9 A8 = 00     register block A7 A6 A5 A4, 0 to 13
                                  A3 A2 A1 choose the register inside the block
 ```
 
@@ -252,6 +252,28 @@ A serial line to a second V16 computer. It carries bytes in both directions at t
 
 The laptop is only the wire. It hands the bytes over in their order, up to 60 times a second, and can hold some that the
 other end has no room for yet. It may be late but changes nothing. What protects a message from being lost is the work of the programs at both ends.
+
+### SCENE `0xF8D0`
+
+A description of a three-dimensional scene that the laptop draws: the V16 says where things are, the laptop's graphics
+card draws them. 4,096 words of scene memory: words 0–255 are the *state* and exist twice, words 256–4095 are the *table*
+and exist once.
+
+| Address | Name | | Meaning |
+|---|---|---|---|
+| `F8D0` | `SCENE_KIND` | RW | What the words describe. 0 nothing: the laptop shows the picture of `VIDEO_MODE`. 1 a race (see RACING.md) |
+| `F8D2` | `SCENE_AT` | RW | The word that `SCENE_DATA` reads or writes next, 0–4095 |
+| `F8D4` | `SCENE_DATA` | RW | Reading and writing both go to word `SCENE_AT`, then add 1 to it (4095 is followed by 0) |
+| `F8D6` | `SCENE_SHOW` | RW | Writing anything shows the state that was written and starts a new one. Reading gives how often that happened, bits 15–0 |
+| `F8D8` | `SCENE_MARK` | RW | 0 while the program changes the table. The laptop takes a new table only while it is not 0 |
+
+* The state is double-buffered. `SCENE_DATA` writes words 0–255 into a hidden page; `SCENE_SHOW` swaps the pages, so
+  the laptop never sees half a state. Reading words 0–255 gives the hidden page too.
+* `SCENE_SHOW` also records the cycle count, so a picture can be placed in time between two states.
+* The table has no second page. A program sets `SCENE_MARK` to 0, writes it, then sets `SCENE_MARK` to 1.
+* `SCENE_KIND` and `SCENE_AT` are saved with a suspended program, and the monitor sets `SCENE_KIND` to 0 for every program
+  it starts. The 4,096 words belong to the computer, as the picture memory does.
+* Nothing in the scene changes the V16. The laptop only reads it.
 
 ## 6. Time, and why everything can be replayed
 
