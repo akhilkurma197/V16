@@ -82,11 +82,19 @@ export const clock = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(3)
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const around = (a: number, b: number, t: number) => { let d = (b - a) % (2 * Math.PI); if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI; return a + d * t; };
 
-/** Keeps the last few states. The picture is drawn for a moment a little more than one step ago, between two of them. */
+/** Keeps the last few states. The picture is drawn for a moment a little more than one step ago, between two of them.
+ *  How much more depends on how evenly states arrive here: when the picture of a race catches up with the newest state
+ *  (it would have to hold the car), it goes 2 ms further back, at most every quarter second; after a second without
+ *  that, 1 ms closer again. So a laptop that delivers states evenly shows them sooner, and an uneven one does not make
+ *  the cars stutter. */
 export class History {
   states: State[] = [];
   table: Table | null = null;
+  /** For the Rates line and the tests: pictures drawn, pictures that had no newer state to move towards (the car holds),
+   *  restarts of the clock, and how far ahead of the picture each new state arrived, in milliseconds. */
+  readonly timing = { pictures: 0, held: 0, restarts: 0, leads: [] as number[] };
   private clock = 0; private arrived = 0; private cycles = 0; private drawn = 0; private text = "";
+  delay = 1.35 * STEP; private calm = 0; private grown = 0;                 // how far behind the newest moment the picture is, in cycles
 
   take(f: Frame) {
     const s = f.scene;
@@ -98,7 +106,10 @@ export class History {
     if (last && last.time === s.time) return;
     if (last && s.time < last.time) this.states = [];             // the V16 was set back
     const next = readState(s.state, s.time);
-    if (next) { this.states.push(next); if (this.states.length > 6) this.states.shift(); }
+    if (next) {
+      this.states.push(next); if (this.states.length > 6) this.states.shift();
+      if (this.drawn) { const l = this.timing.leads; l.push((next.time - this.clock) / CYCLES); if (l.length > 600) l.splice(0, l.length - 600); }
+    }
   }
 
   get newest() { return this.states.at(-1) ?? null; }
@@ -107,12 +118,21 @@ export class History {
   sample(now: number): State | null {
     const all = this.states, last = all.at(-1);
     if (!last) return null;
-    const want = this.cycles + Math.min(60, now - this.arrived) * CYCLES - STEP * 1.35;
+    const want = this.cycles + Math.min(60, now - this.arrived) * CYCLES - this.delay;
     this.clock += Math.min(100, now - this.drawn) * CYCLES;
     this.drawn = now;
     const gap = want - this.clock;
-    if (Math.abs(gap) > 4 * STEP) this.clock = want; else this.clock += gap * 0.08;
-    if (this.clock >= last.time || all.length < 2) return last;
+    if (Math.abs(gap) > 4 * STEP) { this.clock = want; this.timing.restarts++; } else this.clock += gap * 0.08;
+    this.timing.pictures++;
+    if (this.clock >= last.time || all.length < 2) {
+      if (all.length >= 2 && last.screen === SCREEN.race) {
+        this.timing.held++;
+        if (now - this.grown > 250) { this.delay = Math.min(1.75 * STEP, this.delay + 2 * CYCLES); this.grown = now; }
+        this.calm = now;
+      }
+      return last;
+    }
+    if (now - this.calm > 1000) { this.delay = Math.max(1.05 * STEP, this.delay - CYCLES); this.calm = now; }
     let i = all.length - 2;
     while (i > 0 && all[i].time > this.clock) i--;
     const a = all[i], b = all[i + 1];

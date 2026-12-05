@@ -48,6 +48,7 @@ export function useMachine(source: string, breakpoints: number[]) {
   Object.assign(now.current, { source, speed });
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const hurry = useRef<(() => void) | null>(null);
+  const wake = useRef<(() => void) | null>(null);           // ends the wait of the live loop early
   const skipping = useRef(false);
 
   const sleep = (ms: number) =>
@@ -170,6 +171,7 @@ export function useMachine(source: string, breakpoints: number[]) {
     const n = now.current;
     if (!n.loaded) return;
     n.keys.push([down, code]);
+    wake.current?.();                                      // a running machine gets it with the next request, now
     if (down && n.repeating) { n.repeating = false; setMessage(null); }
     if (!n.running) void enqueue(async () => { frames.publish(await api.frame(0, takeInput(), true, [])); });
   }, [enqueue, takeInput]);
@@ -186,13 +188,25 @@ export function useMachine(source: string, breakpoints: number[]) {
   /** Types a line on the keyboard of the computer. */
   const type = useCallback((line: string) => { now.current.typing.push(...[...line].map((c) => c.charCodeAt(0))); }, []);
 
-  /** Lets the computer run as fast as a real one, until something stops it or the speed changes. */
+  /** Lets the computer run as fast as a real one, until something stops it or the speed changes.
+   *  A request goes out once a picture (60 a second), or at once when a key or the mouse changes, so that input does not
+   *  wait for the next picture. Each request runs the machine for exactly the time that passed since the one before
+   *  (at most 100 ms, so a tab that was hidden does not make it race). The side panel is fetched beside this, every
+   *  400 ms, and never holds up the next request. */
   const live = useCallback(async (resume: boolean): Promise<Stop> => {
     const n = now.current;
-    let before = performance.now(), looked = before;
+    let before = performance.now(), looked = before, viewing: Promise<void> | null = null;
     let frame: Frame | null = null;
     while (n.running && n.speed === "real") {
-      await new Promise(requestAnimationFrame);
+      if (!n.keys.length && !n.mouse.length && !n.requests.length) {
+        const wait = Math.max(0, before + 1000 / 60 - performance.now());
+        await new Promise<void>((resolve) => {
+          const done = () => { clearTimeout(timer); cancelAnimationFrame(picture); wake.current = null; resolve(); };
+          // A hidden tab gets no pictures and so does not run on, as before.
+          const timer = document.hidden ? 0 : setTimeout(done, wait), picture = document.hidden ? requestAnimationFrame(done) : 0;
+          wake.current = done;
+        });
+      }
       const time = performance.now();
       const cycles = Math.max(1, Math.round(Math.min(100, time - before) * CYCLES_PER_MS));
       before = time;
@@ -200,13 +214,12 @@ export function useMachine(source: string, breakpoints: number[]) {
       resume = false;
       frames.publish(frame);
       if (frame.stop !== "limit") break;
-      if (time - looked > 400) {                           // the rest of the interface follows more slowly
+      if (time - looked > 400 && !viewing) {               // the rest of the interface follows more slowly
         looked = time;
-        const next = await api.view(n.memoryBase);
-        verify(next);
-        settle(next);                                      // the time this took is given to the machine in the next frame
+        viewing = api.view(n.memoryBase).then((next) => { if (n.running) { verify(next); settle(next); } }).catch(() => {}).finally(() => { viewing = null; });
       }
     }
+    await viewing;
     settle(await api.view(n.memoryBase));
     return frame?.stop ?? "limit";
   }, [settle, takeInput, verify]);

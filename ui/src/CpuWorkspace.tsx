@@ -43,7 +43,8 @@ export function CpuWorkspace({ model, snap, machine, source, valid, line, idle, 
   const cycle = moment?.step.cycles[moment.index];
   const probe = useMemo(() => (cycle ? new Probe(model, cycle, moment!.edge) : null), [model, cycle, moment?.edge]);
   const interrupted = moment ? new Probe(model, moment.step.cycles[0], false).out("interrupt", "Take") === 1 : false;
-  const live = useSettling(model, moment, partsIn(path, selection), path.length > 1, snap.faults, snap.adder.wrong);
+  const live = useSettling(model, moment, visible ? partsIn(path, selection) : [],         // nothing to settle while hidden
+    path.length > 1, snap.faults, snap.adder.wrong);
 
   const open = (next: string[]) => {
     setPath(next);

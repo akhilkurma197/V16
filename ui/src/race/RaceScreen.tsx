@@ -50,7 +50,8 @@ export default function RaceScreen({ surface, shown, active, machine, sound, imm
     const h = past.current, pad = new Pad(machine), take = () => { const f = frames.get(); if (f?.scene && f.devices.surface === surface) h.take(f); };
     take();
     const stop = frames.subscribe(take);
-    let on = true, before = performance.now(), count = 0, slow = 0, since = before, first = 0, drawn = 0;
+    let on = true, before = performance.now(), count = 0, slow = 0, since = before, first = 0, drawn = 0, held = h.timing.held;
+    (window as unknown as { __v16race?: History }).__v16race = h;                 // read by the browser tests
     let instrument: RaceSound | null = null, heard: State | null = null;
     const tick = (t: number) => {
       if (!on) return;
@@ -76,7 +77,8 @@ export default function RaceScreen({ surface, shown, active, machine, sound, imm
       if (!first) first = shows;
       if (t - since > 1000) {
         const pictures = drawn * 1000 / (t - since), steps = (shows - first) * 1000 / (t - since);
-        if (line.current) line.current.textContent = `Laptop: ${pictures.toFixed(0)} pictures a second, ${v.width} dots wide, ${v.calls.render.triangles.toLocaleString("en")} triangles. V16: ${steps.toFixed(1)} states a second.`;
+        if (line.current) line.current.textContent = `Laptop: ${pictures.toFixed(0)} pictures a second, ${v.width} dots wide, ${v.calls.render.triangles.toLocaleString("en")} triangles. V16: ${steps.toFixed(1)} states a second. Held: ${h.timing.held - held}.`;
+        held = h.timing.held;
         slow = pictures < 42 && document.hasFocus() ? slow + 1 : 0;
         if (slow >= 3 && live.current.wish === "auto" && v.quality !== "low") { v.set(v.quality === "high" ? "medium" : "low"); slow = -2; }
         since = t; drawn = 0; first = shows;
