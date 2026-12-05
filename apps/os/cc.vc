@@ -1,0 +1,1097 @@
+//! title: Compiler
+//! about: Translates VC into a program, on the V16 itself
+//! folder: /PROGRAMS/UTILITIES
+//! icon: chip
+//! flags: console
+//! keys: CC name.VC makes name.APP
+
+// VC -> /TEMP/CC.ASM, and ASM makes machine code of that. The text is read twice: first to learn all names and which function
+// needs which, then to write the code of the functions that are needed.
+//
+// VC has no functions that call themselves, so this is no recursive descent. Values wait on one stack, operators on a second,
+// and open blocks on a third. A value is first only described: a number, a place in memory, something in R0 or on the stack of
+// the processor. Instructions come when somebody needs it. At most one value is in R0, the youngest that had to be worked out.
+
+const SYMBOLS = 300, POOL = 1400, EDGES = 440, LEVELS = 5, BUFFER = 128, LONGEST = 500, TABLE = 700, DEEP = 40;
+
+// ---- what a word of the text is; operators are their characters
+const NUMBER = 1, TEXT = 2, NAME = 3, K_INT = 4, K_VOID = 5, K_CONST = 6, K_USE = 7, K_IF = 8, K_ELSE = 9, K_WHILE = 10, K_FOR = 11;
+const K_RETURN = 12, K_BREAK = 13, K_CONTINUE = 14;
+const OR_OR = '|' * 256 + '|', AND_AND = '&' * 256 + '&', EQUAL = '=' * 256 + '=', UNEQUAL = '!' * 256 + '=', AT_MOST = '<' * 256 + '=', AT_LEAST = '>' * 256 + '=';
+const LEFT = '<' * 256 + '<', RIGHT = '>' * 256 + '>', MORE = '+' * 256 + '+', LESS = '-' * 256 + '-';
+const ADD_TO = '+' * 256 + '=', SUB_TO = '-' * 256 + '=', MUL_TO = '*' * 256 + '=', DIV_TO = '/' * 256 + '=', MOD_TO = '%' * 256 + '=', AND_TO = '&' * 256 + '=', OR_TO = '|' * 256 + '=', XOR_TO = '^' * 256 + '=';
+int words[] = {"int", "void", "const", "use", "if", "else", "while", "for", "return", "break", "continue"};
+
+// ---- what a name is
+const NEW = 0, CONSTANT = 1, VAR = 2, ARRAY = 3, FUNC = 4, LOCAL = 5, WORD = 6, SYS = 7;
+int heads[64], s_next[SYMBOLS], s_name[SYMBOLS], s_kind[SYMBOLS], symbols;
+int s_value[SYMBOLS];        // constant: its value. variable: its place. function: place of its variables. local: its number
+int s_base[SYMBOLS];         // variable: 1 in the common space, otherwise its own label. function: how many parameters
+int s_more[SYMBOLS];         // variable: words. function: how many variables
+int s_edge[SYMBOLS], s_edges[SYMBOLS], s_used[SYMBOLS];
+int pool[POOL], pool_at, edge[EDGES], edges, order[SYMBOLS];
+
+// ---- the text
+int l_file[LEVELS], l_at[LEVELS], l_end[LEVELS], l_line[LEVELS], l_ch[LEVELS], l_name[LEVELS], level;
+int buffers[640], libraries[80], library;
+int at_line, in_at, in_end, class[128];                        // class: 1 letter, 2 digit, 4 can stand twice, 8 can have a '=' behind it, 16 others
+int ch, tk, number_value, text_of[501], text_n, sym;
+
+// ---- values
+const CONST = 1, CELL = 2, REG = 3, PUSHED = 4, AT = 5, AT_PUSHED = 6, TEST = 7, CALLED = 8;
+int d_kind[DEEP], d_val[DEEP], d_base[DEEP], d_no[DEEP], dn, live, low;
+int o_kind[DEEP], o_level[DEEP], o_val[DEEP], o_from[DEEP], on;
+int c_kind[DEEP], c_a[DEEP], c_b[DEEP], c_used[DEEP], cn;
+const O_PAREN = 1, O_CALL = 2, O_INDEX = 3, O_IF = 4, O_ELSE = 5, O_UNARY = 6, O_BINARY = 7, O_AND = 8, O_OR = 9;
+const BLOCK = 1, IF = 2, ELSE = 3, LOOP = 4;
+
+int pass, emitting, dead, labels, texts, owner, frame_at, frame_size, in_table, main_symbol;
+int kept, kept_base, kept_at;                         // the place R0 was just stored to
+int out_file, out[256], out_n, out_blocks, title_given;
+int table[TABLE], table_n;
+int args[44], source[44], target[44], path[60], base_name[20];
+
+void fail(int s) {
+    ink(12);
+    puts(l_name[level]); puts(" line "); putn(at_line); puts(": ");
+    ink(7); puts(s); putc('\n');
+    exit(1);
+}
+void fail_name(int s) {                               // about the name in text_of
+    ink(12);
+    puts(l_name[level]); puts(" line "); putn(at_line); puts(": ");
+    ink(7); puts(text_of); putc(' '); puts(s); putc('\n');
+    exit(1);
+}
+
+// ---- writing assembly
+void flush() {
+    if (write(out_file, out, out_n) != out_n || out_blocks > 254) fail("The assembly is too long, or the disk is full");
+    out_n = 0; out_blocks++;
+}
+void oc(int c) { out[out_n] = c; out_n++; if (out_n == 256) flush(); }
+void os(int s) { while (*s) { oc(*s); s += 2; } }
+void o_name(int s) {
+    int i, n, w;
+    s = s_name[s]; n = *s;
+    for (i = 1; i <= n; i++) { w = s[i]; oc(w >> 8); if (w & 255) oc(w & 255); }
+}
+void on_(int n) { os(number(n)); }
+void o_place(int base, int at) {                      // a number, or a label and a number
+    if (!base) { on_(at); return; }
+    if (base == 1) oc('V');
+    else if (base < 0) { oc('T'); on_(-base); }
+    else { oc('D'); on_(base); }
+    if (at) { if (at < 0) { oc('-'); at = -at; } else oc('+'); on_(at); }
+}
+// One line. % is a, & is b, @ a place, ~ a place to be added. Nothing is written for functions that are not needed, or behind a jump.
+void g(int s, int a, int b) {
+    int c;
+    kept = 0;
+    if (!emitting || dead) return;
+    while (*s) {
+        c = *s; s += 2;
+        if (c == '~') { if (a || b) { oc('+'); o_place(b, a); } } else if (c == '%') on_(a); else if (c == '&') on_(b); else if (c == '@') o_place(b, a); else oc(c);
+    }
+    oc(10);
+}
+void g0(int s) { g(s, 0, 0); }
+int label() { labels++; return labels; }
+void put_label(int l) { dead = 0; g("L%:", l, 0); }
+void go(int l) { g(" JMP L%", l, 0); dead = 1; }
+void jump(int test, int l) {                          // 0 equal, 1 not equal, 2 less, 3 not less
+    g(test == 0 ? " JZ L%" : test == 1 ? " JNZ L%" : test == 2 ? " JC L%" : " JNC L%", l, 0);
+}
+void write_text(int l, int s, int n) {                // .data, so it may stand between instructions
+    int i, c, plain;
+    plain = n < 110;
+    for (i = 0; i < n && plain; i++) if (s[i] < ' ' && s[i] != 10 || s[i] > 126) plain = 0;
+    os(".data\nT"); on_(l);
+    if (plain) {
+        os(": .string \"");
+        for (i = 0; i < n; i++) {
+            c = s[i];
+            if (c == '"' || c == '\\' || c == 10) oc('\\');
+            oc(c == 10 ? 'n' : c);
+        }
+        oc('"');
+    } else {
+        oc(':');
+        for (i = 0; i <= n; i++) { os(i & 15 ? "," : "\n .word "); on_(i < n ? s[i] : 0); }
+    }
+    os("\n.text\n");
+}
+
+// ---- names
+int packed[24], packed_n, hash;
+int look(int s) {                                     // number + 1 of the name s, 0 if it is new
+    int i, c, d, at;
+    packed_n = 0; hash = 0;
+    while (*s) {
+        c = *s; d = s[1];
+        hash = hash * 5 + c * 3 + d;
+        packed[packed_n] = c * 256 + d; packed_n++;
+        s += 4;
+        if (!d) break;
+    }
+    hash = (hash ^ hash >> 7) & 63;
+    i = heads[hash];
+    while (i) {
+        at = s_name[i - 1];
+        if (*at == packed_n) {
+            c = 0;
+            while (c < packed_n) { at += 2; if (*at != packed[c]) break; c++; }
+            if (c == packed_n) return i;
+        }
+        i = s_next[i - 1];
+    }
+    return 0;
+}
+int enter(int kind) {                                 // after look(): its number
+    int i;
+    if (symbols == SYMBOLS || pool_at + packed_n >= POOL) fail("There is no room for so many names");
+    i = symbols; symbols++;
+    s_name[i] = pool + 2 * pool_at;
+    pool[pool_at] = packed_n; pool_at++;
+    move_words(pool + 2 * pool_at, packed, packed_n); pool_at += packed_n;
+    s_kind[i] = kind; s_value[i] = 0; s_base[i] = 0; s_more[i] = 0; s_edge[i] = 0; s_edges[i] = 0; s_used[i] = 0;
+    s_next[i] = heads[hash]; heads[hash] = symbols;
+    return i;
+}
+void forget(int from, int pool_from) {                // the variables of a function, youngest first
+    int i, h;
+    while (symbols > from) {
+        symbols--;
+        for (h = 0; h < 64; h++) if (heads[h] == symbols + 1) heads[h] = s_next[symbols];
+    }
+    pool_at = pool_from;
+}
+
+// ---- characters and words
+void read_char() {
+    if (in_at == in_end) {
+        in_at = buffers + 2 * BUFFER * level;
+        in_end = in_at + 2 * read(l_file[level], in_at, BUFFER);
+        if (in_at == in_end) { ch = 0; return; }
+    }
+    ch = *in_at;
+    in_at += 2;
+    if (ch == 10) l_line[level] = l_line[level] + 1;
+    if (ch <= 0 || ch > 126) ch = ch ? 127 : ' ';
+}
+void enter_file(int file_path, int shown) {
+    int f;
+    f = open(file_path, 0);
+    if (f == FAILED) { ink(12); puts(shown); ink(7); puts(": There is no such file\n"); exit(1); }
+    l_ch[level] = ch; l_at[level] = in_at; l_end[level] = in_end;
+    level++;
+    if (level == LEVELS) { level--; fail("Too many libraries use each other"); }
+    l_file[level] = f; in_at = 0; in_end = 0; l_line[level] = 1; l_name[level] = shown;
+    read_char();
+}
+void use_library(int name) {
+    int i, at;
+    for (i = 0; i < library; i++) if (same(libraries + 20 * i, name)) return;
+    if (library == 8 || length(name) > 8) fail("There is no such library");
+    at = libraries + 20 * library; library++;
+    copy(at, name);
+    copy(path, "/SYSTEM/LIB/"); append(path, at); append(path, ".VC");
+    enter_file(path, at);
+}
+void remark() {                                       // "//!" at the top goes into the assembly as ";!"
+    int i;
+    read_char();
+    text_n = 0;
+    while (ch && ch != 10) { if (text_n < 200) { text_of[text_n] = ch; text_n++; } read_char(); }
+    if (!pass || level || owner >= 0 || in_table) return;
+    i = 0;
+    while (text_of[i] == ' ' && i < text_n) i++;
+    if (text_of[i] == 't' && text_of[i + 1] == 'i') title_given = 1;
+    os(";!");
+    for (i = 0; i < text_n; i++) oc(text_of[i]);
+    oc(10);
+}
+int blank() {                                         // skips blanks and remarks. 1: it stopped behind a '/'
+    int star;
+    while (1) {
+        while (ch == ' ' || ch == 10 || ch == 13 || ch == 9) read_char();
+        if (ch != '/') return 0;
+        read_char();
+        if (ch == '/') {
+            read_char();
+            if (ch == '!') remark();
+            while (ch && ch != 10) read_char();
+        } else if (ch == '*') {
+            star = 0; read_char();
+            while (ch && !(star && ch == '/')) { star = ch == '*'; read_char(); }
+            read_char();
+        } else return 1;
+    }
+}
+int escape() {                                        // the character at ch, then goes on
+    int c;
+    c = ch; read_char();
+    if (c != '\\') return c;
+    c = ch; read_char();
+    return c == 'n' ? 10 : c == 't' ? 9 : c == '0' ? 0 : c;
+}
+int digit_of(int c) { c = upper(c); return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 55 : 99; }
+
+void next() {                                         // the next word of the text -> tk
+    int c, base, d;
+    if (blank()) { tk = '/'; if (ch == '=') { tk = DIV_TO ; read_char(); } return; }
+    while (!ch && level) {                            // back from a library
+        close(l_file[level]);
+        level--; ch = l_ch[level]; in_at = l_at[level]; in_end = l_end[level];
+        if (blank()) fail("Expected a declaration");
+    }
+    at_line = l_line[level];
+    if (!ch) { tk = 0; return; }
+    if (class[ch] & 1) {
+        text_n = 0;
+        while (class[ch] & 3) {
+            if (text_n == 36) fail("This name is too long");
+            text_of[text_n] = ch; text_n++; read_char();
+        }
+        text_of[text_n] = 0; text_of[text_n + 1] = 0;
+        sym = look(text_of);
+        if (sym && s_kind[sym - 1] == WORD) tk = s_value[sym - 1]; else tk = NAME;
+        return;
+    }
+    if (ch >= '0' && ch <= '9') {
+        base = 10; number_value = 0;
+        if (ch == '0') { read_char(); if (upper(ch) == 'X') { base = 16; read_char(); } }
+        d = digit_of(ch);
+        while (d < base) {
+            if (below(65535 / base, number_value) || number_value == 65535 / base && d > 65535 % base) fail("A number has at most 16 bits");
+            number_value = number_value * base + d;
+            read_char(); d = digit_of(ch);
+        }
+        tk = NUMBER;
+        return;
+    }
+    if (ch == '\'') {
+        read_char(); number_value = escape();
+        if (ch != '\'') fail("A ' is missing");
+        read_char(); tk = NUMBER;
+        return;
+    }
+    if (ch == '"') {
+        text_n = 0;
+        while (ch == '"') {                           // texts behind each other are one
+            read_char();
+            while (ch != '"') {
+                if (!ch || ch == 10) fail("A \" is missing");
+                if (text_n == LONGEST) fail("This text is too long");
+                text_of[text_n] = escape(); text_n++;
+            }
+            read_char();
+            if (blank()) fail("Nothing can be divided here");
+        }
+        text_of[text_n] = 0; tk = TEXT;
+        return;
+    }
+    c = ch; read_char(); tk = c;
+    if (ch == c && class[c] & 4) {
+        tk = c * 256 + c; read_char();
+        if (ch == '=' && (c == '<' || c == '>')) { tk = tk | 0x8000; read_char(); }
+        return;
+    }
+    if (ch == '=' && class[c] & 8) {
+        tk = c * 256 + '='; read_char(); return;
+    }
+    if (!(class[c] & 28)) fail("This character is not part of the language");
+}
+void need(int c, int s) { if (tk != c) fail(s); next(); }
+void semicolon() { need(';', "Expected ';'"); }
+
+// ---- values
+void value(int kind, int val, int base) {
+    if (dn == DEEP) fail("This expression is too long. Put a part of it into a variable");
+    d_kind[dn] = kind; d_val[dn] = val; d_base[dn] = base; dn++;
+}
+int own_variable(int i) {                             // a variable of this function: no call can change it
+    return d_base[i] == 1 && !below(d_val[i], frame_at) && below(d_val[i], frame_at + frame_size);
+}
+void settle(int i) {                                  // the result of a test becomes 0 or 1 in R0
+    int no, end;
+    no = d_no[i]; if (!no) no = label();
+    end = label();
+    jump(d_val[i] ^ 1, no);
+    if (d_base[i]) put_label(d_base[i]);
+    g0(" LOADI R0,1"); go(end);
+    put_label(no); g0(" LOADI R0,0");
+    put_label(end);
+    d_kind[i] = REG; d_val[i] = 0; d_base[i] = 0;
+}
+void spill(int but) {                                 // everything below the top `but` values goes to the stack, oldest first
+    int i, to;
+    to = dn - but;
+    if (live >= 0 && live < to && d_kind[live] == TEST) settle(live);
+    for (i = low; i < to; i++) if (d_kind[i] == CELL && !own_variable(i)) {
+        if (live >= 0 && live < i) { g0(" PUSH R0"); d_kind[live] = d_kind[live] + 1; live = -1; }
+        g(" LOAD R1,[@]", d_val[i], d_base[i]); g0(" PUSH R1");
+        d_kind[i] = PUSHED; d_val[i] = 0; d_base[i] = 0;
+    }
+    if (live >= 0 && live < to) { g0(" PUSH R0"); d_kind[live] = d_kind[live] + 1; live = -1; }     // REG -> PUSHED, AT -> AT_PUSHED
+}
+void free0(int but) { if (live >= 0 && live < dn - but) spill(but); }
+void bring(int i, int r) {                            // value i into register r. Values on the stack come youngest first
+    int kind, v, b;
+    if (d_kind[i] == TEST) settle(i);
+    kind = d_kind[i]; v = d_val[i]; b = d_base[i];
+    if (live == i) live = -1;
+    if (kind == CONST) { if (r) g(" LOADI R1,@", v, b); else g(" LOADI R0,@", v, b); }
+    else if (kind == CELL) {
+        if (kept && kept_base == b && kept_at == v) { if (r) g0(" MOV R1,R0"); }
+        else if (r) g(" LOAD R1,[@]", v, b); else g(" LOAD R0,[@]", v, b);
+    } else if (kind == REG) {
+        if (v || b) { if (r) g(" ADD R1,R0,@", v, b); else g(" ADD R0,@", v, b); }
+        else if (r) g0(" MOV R1,R0");
+    } else if (kind == PUSHED) {
+        g(" POP R%", r, 0);
+        if (v || b) { if (r) g(" ADD R1,@", v, b); else g(" ADD R0,@", v, b); }
+    } else if (kind == CALLED) fail("A function needs ( ) with its values");
+    else {
+        if (kind == AT_PUSHED) g0(" POP R0");
+        if (v || b) { if (r) g(" LOAD R1,[R0+@]", v, b); else g(" LOAD R0,[R0+@]", v, b); }
+        else g(" LOAD R%,[R0]", r, 0);
+    }
+}
+void result(int kind) { dn--; d_kind[dn - 1] = kind; live = dn - 1; }
+void store(int v, int b) {                            // R0 to a variable
+    g(" STORE R0,[@]", v, b);
+    if (b) { kept = 1; kept_base = b; kept_at = v; }
+}
+void test() {                                         // the top value becomes a test that has just been made
+    int i;
+    i = dn - 1;
+    if (d_kind[i] == TEST) return;
+    free0(1);
+    bring(i, 0);
+    g0(" CMP R0,0");
+    d_kind[i] = TEST; d_val[i] = 1; d_base[i] = 0; d_no[i] = 0;
+    live = i;
+}
+int unless() {                                        // jumps if the top value is 0, to the label it returns
+    int i, no;
+    test(); spill(1);
+    i = dn - 1;
+    no = d_no[i]; if (!no) no = label();
+    jump(d_val[i] ^ 1, no);
+    if (d_base[i]) put_label(d_base[i]);
+    dn--; live = -1;
+    return no;
+}
+
+int power(int n) {                                    // which power of two, or -1
+    int i;
+    if (!n || n & n - 1) return -1;
+    i = 0;
+    while (n != 1) { n = n >> 1; i++; }
+    return i;
+}
+void with_number(int op, int v, int b) {              // R0 = R0 op number
+    int p;
+    p = b ? -1 : power(v);
+    if (op == '+') { g(" ADD R0,@", v, b); return; }
+    if (op == '-') { g(" SUB R0,@", v, b); return; }
+    if (op == '&') { g(" AND R0,@", v, b); return; }
+    if (op == '|') { g(" OR R0,@", v, b); return; }
+    if (op == '^') { g(" XOR R0,@", v, b); return; }
+    if (op == LEFT) { if (b || !below(v, 16)) g0(" LOADI R0,0"); else g(" SHL R0,%", v, 0); return; }
+    if (op == RIGHT) { if (b || !below(v, 16)) g0(" LOADI R0,0"); else g(" SHR R0,%", v, 0); return; }
+    if (op == '*') { if (p >= 0) g(" SHL R0,%", p, 0); else g(" MUL R0,@", v, b); return; }
+    if (op == '/') { if (p >= 0) g(" SHR R0,%", p, 0); else g(" DIV R0,@", v, b); return; }
+    if (p >= 0) g(" AND R0,%", v - 1, 0); else g(" MOD R0,@", v, b);
+}
+void with_r1(int op) {                                // R0 = R0 op R1
+    int again, end;
+    if (op == LEFT || op == RIGHT) {
+        again = label(); end = label();
+        put_label(again); g0(" CMP R1,0"); jump(0, end);
+        g0(op == LEFT ? " SHL R0,1" : " SHR R0,1"); g0(" DEC R1"); go(again);
+        put_label(end);
+        return;
+    }
+    g0(op == '+' ? " ADD R0,R1" : op == '-' ? " SUB R0,R1" : op == '*' ? " MUL R0,R1" : op == '/' ? " DIV R0,R1" : op == '%' ? " MOD R0,R1"
+        : op == '&' ? " AND R0,R1" : op == '|' ? " OR R0,R1" : " XOR R0,R1");
+}
+int calculate(int op, int a, int b) {
+    return op == '+' ? a + b : op == '-' ? a - b : op == '*' ? a * b : op == '/' ? a / b : op == '%' ? a % b
+        : op == '&' ? a & b : op == '|' ? a | b : op == '^' ? a ^ b : op == LEFT ? shift_left(a, smaller(b & 255, 16)) : shift_right(a, smaller(b & 255, 16));
+}
+void swap(int a, int b) {
+    int t;
+    t = d_kind[a]; d_kind[a] = d_kind[b]; d_kind[b] = t;
+    t = d_val[a]; d_val[a] = d_val[b]; d_val[b] = t;
+    t = d_base[a]; d_base[a] = d_base[b]; d_base[b] = t;
+    if (live == a) live = b; else if (live == b) live = a;
+}
+void binary(int op) {                                 // the two top values
+    int l, r, v, t;
+    l = dn - 2; r = dn - 1;
+    if (d_kind[l] == CONST && d_kind[r] == CONST && level_of(op) > 8 || d_kind[l] == CONST && d_kind[r] == CONST && level_of(op) < 7) {
+        v = d_val[r];
+        if (!d_base[l] && !d_base[r] && (v || op != '/' && op != '%') || op == '+' && !(d_base[l] && d_base[r]) || op == '-' && !d_base[r]) {
+            d_val[l] = calculate(op, d_val[l], v);
+            if (op == '+') d_base[l] = d_base[l] | d_base[r];
+            dn--;
+            return;
+        }
+    }
+    if (live >= l && d_kind[live] == TEST) settle(live);
+    free0(2);
+    if (d_kind[l] == CONST && d_kind[r] != CONST && (op == '+' || op == '*' || op == '&' || op == '|' || op == '^' || op == EQUAL || op == UNEQUAL)) swap(l, r);
+    v = d_val[r];
+    if (op == EQUAL || op == UNEQUAL) {
+        if (d_kind[r] == CONST) { bring(l, 0); g(" CMP R0,@", v, d_base[r]); }
+        else { bring(r, 1); bring(l, 0); g0(" CMP R0,R1"); }
+        t = op == UNEQUAL;
+    } else if (op == '<' || op == AT_LEAST || op == '>' || op == AT_MOST) {
+        // Adding 0x8000 turns the order of signed numbers into the order of unsigned ones, which C shows.
+        if (d_kind[r] == CONST && !d_base[r] && (op == '<' || op == AT_LEAST || v != 0x7FFF)) {
+            if (op == '>' || op == AT_MOST) v++;         // a > 5 is a >= 6
+            bring(l, 0); g0(" XOR R0,32768"); g(" CMP R0,%", v ^ 0x8000, 0);
+            t = op == '<' || op == AT_MOST ? 2 : 3;
+        } else {
+            bring(r, 1); bring(l, 0); g0(" XOR R0,32768"); g0(" XOR R1,32768");
+            if (op == '<' || op == AT_LEAST) g0(" CMP R0,R1"); else g0(" CMP R1,R0");
+            t = op == '<' || op == '>' ? 2 : 3;
+        }
+    } else {
+        if (d_kind[r] == CONST) {
+            if (op == '-' && !d_base[r]) { op = '+'; v = -v; }
+            if (op == '+' && (d_kind[l] == REG || d_kind[l] == PUSHED) && !(d_base[l] && d_base[r])) {       // add it later, perhaps in an address
+                d_val[l] = d_val[l] + v; d_base[l] = d_base[l] | d_base[r];
+                dn--;
+                return;
+            }
+            bring(l, 0);
+            d_val[l] = 0; d_base[l] = 0;
+            if (op == '+' && !(v == 0 && d_base[r] == 0)) { d_val[l] = v; d_base[l] = d_base[r]; }
+            else if (op != '+') with_number(op, v, d_base[r]);
+        } else {
+            bring(r, 1); bring(l, 0); with_r1(op);
+            d_val[l] = 0; d_base[l] = 0;
+        }
+        result(REG);
+        return;
+    }
+    d_val[l] = t; d_base[l] = 0; d_no[l] = 0;
+    result(TEST);
+}
+void unary(int op) {
+    int i, t;
+    i = dn - 1;
+    if (op == '!') {
+        test();
+        d_val[i] = d_val[i] ^ 1;
+        t = d_base[i]; d_base[i] = d_no[i]; d_no[i] = t;
+        return;
+    }
+    if (op == '*') {
+        if (d_kind[i] == CONST) { d_kind[i] = CELL; return; }
+        if (d_kind[i] == REG) { d_kind[i] = AT; return; }
+        free0(1); bring(i, 0);
+        d_kind[i] = AT; d_val[i] = 0; d_base[i] = 0; live = i;
+        return;
+    }
+    if (op == '&') {
+        if (d_kind[i] == CELL && pass && own_variable(i)) fail("A variable of a function has no address");
+        if (d_kind[i] == CELL) d_kind[i] = CONST; else if (d_kind[i] == AT) d_kind[i] = REG; else if (d_kind[i] != CONST || !d_base[i]) fail("This has no address");
+        return;
+    }
+    if (d_kind[i] == CONST && !d_base[i]) { d_val[i] = op == '-' ? -d_val[i] : ~d_val[i]; return; }
+    free0(1); bring(i, 0);
+    g0(op == '-' ? " NEG R0" : " NOT R0");
+    d_kind[i] = REG; d_val[i] = 0; d_base[i] = 0; live = i;
+}
+void index() {                                        // a[i] of the two top values
+    int a, i, v;
+    a = dn - 2; i = dn - 1;
+    if (live >= a && d_kind[live] == TEST) settle(live);
+    free0(2);
+    if (d_kind[i] == CONST && !d_base[i]) {
+        v = 2 * d_val[i];
+        if (d_kind[a] == CONST) { d_kind[a] = CELL; d_val[a] = d_val[a] + v; dn--; return; }
+        if (d_kind[a] == REG) { d_val[a] = d_val[a] + v; result(AT); return; }
+        bring(a, 0);
+        d_val[a] = v; d_base[a] = 0;
+        result(AT);
+        return;
+    }
+    if (d_kind[a] == CONST) {
+        v = 0;
+        if (d_kind[i] == REG && !d_base[i]) { v = 2 * d_val[i]; d_val[i] = 0; }
+        bring(i, 0); g0(" ADD R0,R0");
+        d_val[a] = d_val[a] + v;
+    } else {
+        bring(i, 1); g0(" ADD R1,R1");
+        bring(a, 0); g0(" ADD R0,R1");
+        d_val[a] = 0; d_base[a] = 0;
+    }
+    result(AT);
+}
+void call(int s, int from) {                          // function s with the values from `from` on
+    int i, n, r;
+    n = dn - from;
+    if (live >= from && d_kind[live] == TEST) settle(live);       // before anything else is written: jumps lead to its end
+    if (s_kind[s] == SYS) {
+        if (!n || n > 4) fail("sys needs the number of a service and up to three values");
+        free0(n);
+        for (i = n - 1; i >= 0; i--) {
+            if (i > 1) {                              // into R2 and R3 by way of the stack, because bring() knows R0 and R1
+                r = live >= 0 && live < from + i;
+                bring(from + i, r); g(" PUSH R%", r, 0);
+            } else if (i == 1) bring(from + 1, 1);
+            else bring(from, 0);
+            if (i == 2 || i == 3) g(" POP R%", i, 0);
+        }
+        g0(" INT 15");
+    } else {
+        if (pass && s_kind[s] != FUNC) fail("This is no function");
+        if (pass && n != s_base[s]) fail("The function needs another number of values");
+        free0(n);
+        for (i = n - 1; i >= 0; i--) {
+            r = live >= 0 && live < from + i;
+            bring(from + i, r);
+            g(r ? " STORE R1,[@]" : " STORE R0,[@]", s_value[s] + 2 * i, 1);
+        }
+        if (emitting && !dead) { os(" CALL F_"); o_name(s); oc(10); }
+        kept = 0;
+    }
+    dn = from; value(REG, 0, 0); live = dn - 1;
+}
+
+// ---- names in expressions
+void needs(int s) {                                   // the owner needs this function or variable
+    int i;
+    if (pass || owner < 0) return;
+    for (i = s_edge[owner]; i < edges; i++) if (edge[i] == s) return;
+    if (edges == EDGES) fail("The program is too big for this compiler");
+    edge[edges] = s; edges++; s_edges[owner] = s_edges[owner] + 1;
+}
+void named() {                                        // the name in text_of, and reads on
+    int s, k;
+    if (sym) s = sym - 1; else if (pass) { fail_name("does not exist"); s = 0; } else s = enter(NEW);
+    k = s_kind[s];
+    if (k == CONSTANT) value(CONST, s_value[s], 0);
+    else if (k == LOCAL) value(CELL, frame_at + 2 * s_value[s], 1);
+    else {
+        needs(s);
+        if (k == VAR) value(CELL, s_value[s], s_base[s]);
+        else if (k == ARRAY) value(CONST, s_value[s], s_base[s]);
+        else {
+            if (pass && k == NEW) fail_name("does not exist");
+            next();
+            if (tk == '(') value(CALLED, s, 0); else if (k == NEW) value(CELL, 0, 1); else fail("A function needs ( ) with its values");
+            return;
+        }
+    }
+    next();
+}
+
+// ---- expressions
+void operator(int kind, int l, int v) {
+    if (on == DEEP) fail("This expression is too long. Put a part of it into a variable");
+    o_kind[on] = kind; o_level[on] = l; o_val[on] = v; o_from[on] = dn; on++;
+}
+int level_of(int c) {
+    if (c == OR_OR) return 2;
+    if (c == AND_AND) return 3;
+    if (c == '|') return 4;
+    if (c == '^') return 5;
+    if (c == '&') return 6;
+    if (c == EQUAL || c == UNEQUAL) return 7;
+    if (c == '<' || c == '>' || c == AT_MOST || c == AT_LEAST) return 8;
+    if (c == LEFT || c == RIGHT) return 9;
+    if (c == '+' || c == '-') return 10;
+    if (c == '*' || c == '/' || c == '%') return 11;
+    return 0;
+}
+void reduce(int l) {                                  // works out all operators that bind at least as strongly
+    int k, v, i;
+    while (on && o_level[on - 1] >= l) {
+        on--;
+        k = o_kind[on]; v = o_val[on]; i = dn - 1;
+        if (k == O_UNARY) unary(v);
+        else if (k == O_BINARY) binary(v);
+        else if (k == O_ELSE) {
+            bring(i, 0); put_label(v);
+            d_kind[i] = REG; d_val[i] = 0; d_base[i] = 0; live = i;
+        } else {
+            test();
+            if (k == O_AND ? d_no[i] : d_base[i]) { settle(i); live = i; test(); }       // it has such a label already
+            if (k == O_AND) d_no[i] = v; else d_base[i] = v;
+        }
+    }
+}
+void choose(int c) {                                  // the left side of && and ||: perhaps the right one is not needed
+    int i, to;
+    test(); spill(1);
+    i = dn - 1;
+    if (c == AND_AND) {
+        to = d_no[i]; if (!to) to = label();
+        jump(d_val[i] ^ 1, to);
+        if (d_base[i]) put_label(d_base[i]);
+    } else {
+        to = d_base[i]; if (!to) to = label();
+        jump(d_val[i], to);
+        if (d_no[i]) put_label(d_no[i]);
+    }
+    dn--; live = -1;
+    operator(c == AND_AND ? O_AND : O_OR, c == AND_AND ? 3 : 2, to);
+}
+void expression() {                                   // leaves one value on top. Stops where none of its words can follow
+    int wanted, l, k, v, i;
+    on = 0; wanted = 1;
+    while (1) {
+        if (wanted) {
+            wanted = 0;
+            if (tk == NUMBER) { value(CONST, number_value, 0); next(); }
+            else if (tk == NAME) named();
+            else if (tk == TEXT) {
+                texts++;
+                if (in_table) {
+                    if (pass && s_used[owner]) {
+                        if (table_n + text_n + 2 > TABLE) fail("There is too much text in this table");
+                        table[table_n] = texts; table[table_n + 1] = text_n; table_n += 2;
+                        move_words(table + 2 * table_n, text_of, text_n); table_n += text_n;
+                    }
+                } else if (emitting && !dead) write_text(texts, text_of, text_n);
+                value(CONST, 0, -texts); next();
+            } else {
+                wanted = 1;
+                if (tk == '(') operator(O_PAREN, 0, 0);
+                else if (tk == '-' || tk == '~' || tk == '!' || tk == '*' || tk == '&') operator(O_UNARY, 12, tk);
+                else fail("Expected a value");
+                next();
+            }
+            continue;
+        }
+        if (tk == '(') {
+            i = dn - 1;
+            if (d_kind[i] != CALLED) fail("This is no function");
+            v = d_val[i]; dn--;
+            if (s_kind[v] != SYS) spill(0);
+            operator(O_CALL, 0, v); next();
+            if (tk == ')') { on--; call(v, dn); next(); } else wanted = 1;
+        } else if (tk == '[') { operator(O_INDEX, 0, 0); next(); wanted = 1; }
+        else if (tk == ')' || tk == ']' || tk == ',') {
+            reduce(1);
+            if (!on) return;
+            k = o_kind[on - 1]; v = o_val[on - 1];
+            if (tk == ',') { if (k != O_CALL) fail("Expected ')'"); wanted = 1; }
+            else if (tk == ']') { if (k != O_INDEX) fail("Expected ')'"); on--; index(); }
+            else { if (k != O_CALL && k != O_PAREN) fail("Expected ']'"); on--; if (k == O_CALL) call(v, o_from[on]); }
+            next();
+        } else if (tk == '?') { reduce(2); v = unless(); operator(O_IF, 0, v); next(); wanted = 1; }
+        else if (tk == ':') {
+            reduce(1);
+            if (!on || o_kind[on - 1] != O_IF) fail("A ':' needs a '?'");
+            on--; v = o_val[on];
+            bring(dn - 1, 0); dn--; live = -1;
+            l = label(); go(l); put_label(v);
+            operator(O_ELSE, 1, l); next(); wanted = 1;
+        } else {
+            l = level_of(tk);
+            if (!l) { reduce(1); if (on) fail("Expected ')'"); return; }
+            reduce(l);
+            if (tk == AND_AND || tk == OR_OR) choose(tk); else operator(O_BINARY, l, tk);
+            next(); wanted = 1;
+        }
+    }
+}
+int constant() {
+    int keep;
+    keep = emitting; emitting = 0;
+    dn = 0; live = -1; low = 0;
+    expression();
+    emitting = keep;
+    if (d_kind[0] != CONST) fail("This must be a constant");
+    return d_val[0];
+}
+
+// ---- statements
+void change(int op) {                                 // value 0 op= value 1; op 0 is =
+    int v, b, k;
+    k = d_kind[0]; v = d_val[0]; b = d_base[0];
+    if (!op) {
+        if (k == CELL) { bring(1, 0); store(v, b); return; }
+        if (d_kind[1] == TEST) settle(1);
+        if (k == AT_PUSHED) { bring(1, 0); g0(" POP R1"); g(" STORE R0,[R1~]", v, b); }
+        else { bring(1, 1); g(" STORE R1,[R0~]", v, b); }
+        return;
+    }
+    if (k == CELL) { binary(op); bring(1, 0); store(v, b); return; }
+    if (d_kind[1] == TEST) settle(1);
+    if (d_kind[1] != CONST) bring(1, 1);
+    if (k == AT_PUSHED) g0(" POP R2"); else g0(" MOV R2,R0");
+    g(" LOAD R0,[R2~]", v, b);
+    if (d_kind[1] == CONST) with_number(op, d_val[1], d_base[1]); else with_r1(op);
+    g(" STORE R0,[R2~]", v, b);
+}
+void changeable() { if (d_kind[0] != CELL && d_kind[0] != AT) fail("Nothing can be stored there"); }
+void one_more(int op) {                               // x++ and x--
+    int v, b;
+    changeable();
+    v = d_val[0]; b = d_base[0];
+    if (d_kind[0] == CELL) { bring(0, 0); g0(op == MORE ? " INC R0" : " DEC R0"); store(v, b); return; }
+    g(" LOAD R1,[R0~]", v, b);
+    g0(op == MORE ? " INC R1" : " DEC R1");
+    g(" STORE R1,[R0~]", v, b);
+}
+void assign(int op) {                                 // value 0 is the place. Reads the other side
+    changeable();
+    low = 1;
+    if (op && d_kind[0] == CELL) value(CELL, d_val[0], d_base[0]);
+    expression();
+    change(op);
+}
+void simple() {                                       // x = 1, i++, f(), or several with commas
+    int op;
+    while (1) {
+        dn = 0; live = -1; low = 0;
+        if (tk == MORE || tk == LESS) { op = tk; next(); expression(); one_more(op); }
+        else {
+            expression();
+            op = tk;
+            if (op == '=') { next(); assign(0); }
+            else if (op == MORE || op == LESS) { next(); one_more(op); }
+            else if (op == ADD_TO || op == SUB_TO || op == MUL_TO || op == DIV_TO || op == MOD_TO || op == AND_TO || op == OR_TO || op == XOR_TO) { next(); assign(op >> 8); }
+            else if (op == LEFT + 0x8000 || op == RIGHT + 0x8000) { next(); assign(op & 0x7FFF); }
+            else if (d_kind[0] == AT || d_kind[0] == CELL) bring(0, 0);      // reading a device can have an effect
+        }
+        if (tk == '=') fail("Only one value can be given at a time");
+        if (tk != ',') return;
+        next();
+    }
+}
+void opened(int kind, int a, int b) {
+    if (cn == DEEP) fail("There are too many blocks inside each other");
+    c_kind[cn] = kind; c_a[cn] = a; c_b[cn] = b; c_used[cn] = 0; cn++;
+}
+void closed() {                                       // a statement is complete, and perhaps those around it
+    int k, l;
+    while (cn && c_kind[cn - 1] != BLOCK) {
+        cn--; k = c_kind[cn];
+        if (k == IF && tk == K_ELSE) {
+            l = 0;
+            if (!dead) { l = label(); go(l); }
+            if (c_a[cn]) put_label(c_a[cn]);
+            next();
+            opened(ELSE, l, 0);
+            return;
+        }
+        if (k == LOOP) { go(c_a[cn]); if (c_used[cn]) put_label(c_b[cn]); }
+        else if (c_a[cn]) put_label(c_a[cn]);
+    }
+}
+int condition() {                                     // where to go if it is not true, 0 if it always is
+    dn = 0; live = -1; low = 0;
+    expression();
+    if (d_kind[0] == CONST && d_val[0] && !d_base[0]) return 0;
+    return unless();
+}
+void a_local() {                                      // the name in text_of as a variable of this function
+    int s;
+    if (tk != NAME) fail("Expected a name");
+    if (sym && s_kind[sym - 1] == LOCAL) return;
+    s = enter(LOCAL);
+    s_value[s] = s_more[owner]; s_more[owner] = s_more[owner] + 1; sym = s + 1;
+}
+void statement() {
+    int l, no, again, after, body, i;
+    if (tk == '{') { next(); opened(BLOCK, 0, 0); return; }
+    if (tk == '}') {
+        cn--;
+        if (c_kind[cn] != BLOCK) fail("A statement is missing before '}'");
+        if (cn) { next(); closed(); }
+        return;
+    }
+    if (tk == 0) fail("A '}' is missing");
+    if (tk == K_IF) {
+        next(); need('(', "Expected '('");
+        no = condition();
+        need(')', "Expected ')'");
+        opened(IF, no, 0);
+        return;
+    }
+    if (tk == K_WHILE) {
+        next(); need('(', "Expected '('");
+        again = label(); put_label(again);
+        no = condition();
+        need(')', "Expected ')'");
+        opened(LOOP, again, no ? no : label()); c_used[cn - 1] = no;
+        return;
+    }
+    if (tk == K_FOR) {
+        next(); need('(', "Expected '('");
+        if (tk == K_INT) fail("Declare the variable before the loop");
+        if (tk != ';') simple();
+        semicolon();
+        again = label(); put_label(again);
+        no = 0;
+        if (tk != ';') no = condition();
+        semicolon();
+        if (tk != ')') {
+            body = label(); after = label();
+            go(body); put_label(after); simple(); go(again); put_label(body); again = after;
+        }
+        need(')', "Expected ')'");
+        opened(LOOP, again, no ? no : label()); c_used[cn - 1] = no;
+        return;
+    }
+    if (tk == K_INT) {
+        next();
+        while (1) {
+            a_local();
+            l = frame_at + 2 * s_value[sym - 1];
+            next();
+            if (tk == '[') fail("Arrays are declared outside functions");
+            if (tk == '=') { next(); dn = 0; live = -1; low = 0; value(CELL, l, 1); assign(0); }
+            if (tk != ',') break;
+            next();
+        }
+        semicolon();
+    } else if (tk == K_RETURN) {
+        next();
+        if (tk != ';') { dn = 0; live = -1; low = 0; expression(); bring(0, 0); }
+        g0(" RET"); dead = 1;
+        semicolon();
+    } else if (tk == K_BREAK || tk == K_CONTINUE) {
+        for (i = cn - 1; i >= 0; i--) if (c_kind[i] == LOOP) break;
+        if (i < 0) fail("This belongs inside a loop");
+        if (tk == K_BREAK) { c_used[i] = 1; go(c_b[i]); } else go(c_a[i]);
+        next(); semicolon();
+    } else if (tk == ';') next();
+    else { simple(); semicolon(); }
+    closed();
+}
+
+// ---- declarations
+void a_function(int s) {                              // behind '('
+    int from, pool_from;
+    if (!pass) { s_kind[s] = FUNC; s_edge[s] = edges; }
+    owner = s; s_more[s] = 0; frame_at = s_value[s];
+    from = symbols; pool_from = pool_at;
+    while (tk != ')') {
+        if (tk == K_INT) next();
+        a_local(); next();
+        if (tk == ',') next(); else if (tk != ')') fail("Expected ')'");
+    }
+    if (!pass) s_base[s] = s_more[s];
+    next();
+    if (tk != '{') fail("Expected '{'");
+    if (pass) { emitting = s_used[s]; frame_size = order[s]; } else frame_size = 0;
+    dead = 0; kept = 0;
+    if (emitting) { os("F_"); o_name(s); os(":\n"); }
+    cn = 0;
+    statement();
+    while (cn) statement();
+    g0(" RET");
+    emitting = 0;
+    if (!pass) forget_unused(from, pool_from); else forget(from, pool_from);
+    owner = -1; next();
+}
+// In the first reading a function may name others that come later. These names stay, the variables of the function go.
+void forget_unused(int from, int pool_from) {
+    int i, h, at, before, others;
+    others = 0;
+    for (i = from; i < symbols; i++) if (s_kind[i] != LOCAL) others = 1;
+    if (!others) { forget(from, pool_from); return; }
+    for (i = from; i < symbols; i++) if (s_kind[i] == LOCAL) {
+        for (h = 0; h < 64; h++) {
+            before = -1; at = heads[h];
+            while (at) {
+                if (at == i + 1) { if (before < 0) heads[h] = s_next[i]; else s_next[before] = s_next[i]; break; }
+                before = at - 1; at = s_next[at - 1];
+            }
+            if (at) break;
+        }
+        s_kind[i] = WORD; s_value[i] = -1;
+    }
+}
+void a_variable(int s) {
+    int array, size, n, i, at;
+    array = 0; size = 0; n = 0;
+    owner = s;
+    if (!pass) s_edge[s] = edges;
+    if (tk == '[') {
+        array = 1; next();
+        if (tk != ']') size = constant();
+        need(']', "Expected ']'");
+    }
+    if (!pass) { s_kind[s] = array ? ARRAY : VAR; s_base[s] = 1; s_value[s] = 0; }
+    if (tk == '=') {
+        next();
+        in_table = 1; table_n = 0;
+        emitting = pass && s_used[s];
+        if (!pass) s_base[s] = s + 2;
+        if (emitting) { os(".data\n"); o_place(s + 2, 0); oc(':'); }
+        dead = 0;
+        if (array && tk == TEXT) {
+            if (emitting) for (i = 0; i <= text_n; i++) { os(i & 15 ? "," : "\n .word "); on_(text_of[i]); }
+            n = text_n + 1; next();
+        } else {
+            if (array) need('{', "Expected '{'");
+            while (tk != '}') {
+                at = constant();
+                if (emitting) { os(n & 15 ? "," : "\n .word "); o_place(d_base[0], at); }
+                n++;
+                if (!array) break;
+                if (tk == ',') next(); else if (tk != '}') fail("Expected '}'");
+            }
+            if (array) next();
+        }
+        if (emitting) {
+            if (size > n) { os("\n .space "); on_(size - n); }
+            os("\n.text\n");
+            i = 0;
+            while (i < table_n) { write_text(table[i], table + 2 * i + 4, table[i + 1]); i += table[i + 1] + 2; }
+        }
+        in_table = 0; emitting = 0;
+    }
+    if (size < n) size = n;
+    if (array && !size) fail("The array needs a size");
+    s_more[s] = array ? size : 1;
+    owner = -1;
+}
+int new_name() {                                      // its number
+    int s;
+    if (tk != NAME) fail("Expected a name");
+    if (sym) s = sym - 1; else s = enter(NEW);
+    if (!pass && s_kind[s] != NEW) fail_name("exists already");
+    return s;
+}
+void declaration() {
+    int s;
+    if (tk == K_USE) {
+        next();
+        if (tk != NAME) fail("Expected the name of a library");
+        copy(path, text_of); next();
+        if (tk != ';') fail("Expected ';'");
+        for (s = 0; path[s]; s++) path[s] = upper(path[s]);
+        move_words(base_name, path, 10); base_name[9] = 0;
+        if (s > 8) fail("There is no such library");
+        use_library(base_name);
+        next();
+    } else if (tk == K_CONST) {
+        next();
+        while (1) {
+            s = new_name(); next();
+            need('=', "Expected '='");
+            s_value[s] = constant(); s_kind[s] = CONSTANT;
+            if (d_base[0]) fail("This must be a constant");
+            if (tk != ',') break;
+            next();
+        }
+        semicolon();
+    } else if (tk == K_INT || tk == K_VOID) {
+        next();
+        s = new_name(); next();
+        if (tk == '(') { next(); a_function(s); return; }
+        a_variable(s);
+        while (tk == ',') { next(); s = new_name(); next(); a_variable(s); }
+        semicolon();
+    } else fail("Expected a declaration");
+}
+void read_program() {
+    level = -1; ch = ' '; library = 0; labels = 0; texts = 0; owner = -1; in_table = 0; emitting = 0; dead = 0;
+    level = 0;
+    l_file[0] = open(source, 0);
+    if (l_file[0] == FAILED) { ink(12); puts("There is no such file, or it is being written\n"); ink(7); exit(1); }
+    in_at = 0; in_end = 0; l_line[0] = 1; l_name[0] = source;
+    read_char();
+    use_library("CORE");
+    next();
+    while (tk) declaration();
+    close(l_file[0]);
+}
+
+// ---- between the two readings: what is needed, and where it goes
+int space_at;
+void arrange() {
+    int i, j, n, s, t, again, waiting;
+    n = 1; order[0] = main_symbol; s_used[main_symbol] = 1;
+    for (i = 0; i < n; i++) {
+        s = order[i];
+        for (j = 0; j < s_edges[s]; j++) {
+            t = edge[s_edge[s] + j];
+            if (!s_used[t]) { s_used[t] = 1; order[n] = t; n++; }
+        }
+    }
+    // A function is finished when all that it calls are. What is left over calls itself.
+    again = 1;
+    while (again) {
+        again = 0;
+        for (i = n - 1; i >= 0; i--) {
+            s = order[i];
+            if (s_used[s] == 1) {
+                waiting = 0;
+                for (j = 0; j < s_edges[s]; j++) { t = edge[s_edge[s] + j]; if (s_used[t] == 1 && s_kind[t] == FUNC) waiting = 1; }
+                if (!waiting || s_kind[s] != FUNC) { s_used[s] = 2; again = 1; }
+            }
+        }
+    }
+    for (i = 0; i < n; i++) if (s_used[order[i]] == 1) {
+        s = s_name[order[i]]; j = *s;
+        ink(12);
+        for (i = 1; i <= j; i++) { putc(s[i] >> 8); if (s[i] & 255) putc(s[i] & 255); }
+        puts(" would call itself, and its variables exist only once\n"); ink(7);
+        exit(1);
+    }
+    space_at = 0;
+    for (i = 0; i < symbols; i++) {
+        order[i] = 0;
+        if (s_used[i] && (s_kind[i] == FUNC || (s_kind[i] == VAR || s_kind[i] == ARRAY) && s_base[i] == 1)) {
+            if (below(40000 - space_at, 2 * s_more[i]) || below(20000, s_more[i])) { ink(12); puts("The variables need more than the 40 KB\n"); ink(7); exit(1); }
+            s_value[i] = space_at; space_at += 2 * s_more[i];
+            if (s_kind[i] == FUNC) order[i] = 2 * s_more[i];
+        }
+    }
+}
+void classes(int s, int n) { while (*s) { class[*s] = class[*s] | n; s += 2; } }
+void main() {
+    int i, dot, start;
+    argument(args);
+    for (i = 0; args[i] && args[i] != ' '; i++) source[i] = upper(args[i]);
+    source[i] = 0;
+    while (args[i] == ' ') i++;
+    copy(target, args + 2 * i);
+    for (i = 0; target[i]; i++) target[i] = upper(target[i]);
+    if (!source[0]) { puts("CC name.VC makes the program name.APP\n"); exit(1); }
+    dot = 0; start = 0;
+    for (i = 0; source[i]; i++) { if (source[i] == '/') { start = i + 1; dot = 0; } if (source[i] == '.') dot = i; }
+    if (!dot) { dot = i; append(source, ".VC"); }
+    if (!target[0]) { copy(target, source); target[dot] = 0; append(target, ".APP"); }
+    for (i = 'a'; i <= 'z'; i++) { class[i] = 1; class[i - 32] = 1; }
+    for (i = '0'; i <= '9'; i++) class[i] = 2;
+    class['_'] = 1;
+    classes("+-&|<>=", 4); classes("+-*%&|^!<>", 8); classes("~(){}[],;?:", 16);
+    for (i = 0; i < 11; i++) { look(words[i]); s_value[enter(WORD)] = K_INT + i; }
+    look("sys"); enter(SYS);
+    pass = 0;
+    read_program();
+    i = look("main");
+    if (!i || s_kind[i - 1] != FUNC) { ink(12); puts("The program needs a function main\n"); ink(7); exit(1); }
+    main_symbol = i - 1;
+    arrange();
+    out_file = open("/TEMP/CC.ASM", 1);
+    if (out_file == FAILED) { ink(12); puts("/TEMP/CC.ASM cannot be written\n"); ink(7); exit(1); }
+    os(" JMP F_main\n");
+    pass = 1;
+    read_program();
+    os(".data\nV: .space "); on_(space_at ? space_at >> 1 : 1); oc(10);
+    if (!title_given) {
+        os(";! title: ");
+        for (i = start; i < dot; i++) oc(i > start && source[i] >= 'A' && source[i] <= 'Z' ? source[i] + 32 : source[i]);
+        oc(10);
+    }
+    flush();
+    close(out_file);
+    copy(path, "/TEMP/CC.ASM "); append(path, target);
+    if (length(path) > 39) { ink(12); puts("The name of the result is too long\n"); ink(7); exit(1); }
+    exit(run("/PROGRAMS/UTILITIES/ASM.APP", path));
+}

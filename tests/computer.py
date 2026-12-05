@@ -69,7 +69,7 @@ class Computer:
             self.run(ms)
             self.machine.release(code)
 
-    def command(self, text: str, ms: float = 400) -> None:
+    def command(self, text: str, ms: float = 600) -> None:
         self.type(text + "<enter>")
         self.run(ms)
 

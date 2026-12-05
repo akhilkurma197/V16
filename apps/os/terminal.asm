@@ -2451,7 +2451,8 @@ H_ALIAS: .string "own names for commands\nALIAS G=RUN SNAKE makes G a command,\n
 H_SET:  .string "variables\nSET WORK=/DOCUMENTS, then DIR $WORK.\nSET WORK= takes it away, SET alone\nlists them. $$ is a single $"
 H_EXIT: .string "close the terminal"
 
-PLACES: .word T_P1, T_P2, T_P3, T_P4, T_P5, T_P6, 0
+PLACES: .word T_P1, T_P0, T_P2, T_P3, T_P4, T_P5, T_P6, 0
+T_P0:   .string "/PROGRAMS"
 T_P1:   .string "/SYSTEM/BIN"
 T_P2:   .string "/PROGRAMS/UTILITIES"
 T_P3:   .string "/PROGRAMS/EDITORS"

@@ -254,6 +254,14 @@ def programs() -> dict[str, App]:
     return out
 
 
+def supplied() -> dict[str, list[int]]:
+    """The files that belong to the system: its programs, and the libraries for the compiler that runs on the V16."""
+    out = {path: app.words for path, app in programs().items()}
+    for path in sorted((ROOT / "system" / "lib").glob("*.vc")):
+        out[f"/SYSTEM/LIB/{path.name.upper()}"] = [ord(c) for c in path.read_text(encoding="utf-8")]
+    return out
+
+
 # The examples on the disk are written as plain text in apps/files. The formats are those of the programs that open them.
 
 def _song(text: str) -> list[int]:
@@ -288,8 +296,8 @@ def original() -> tuple[int, ...]:
                    "/PROGRAMS/CLASSIC", "/DOCUMENTS", "/DRAWINGS", "/DATA", "/TEMP"):
         if not fs.find(folder):
             fs.make(folder, FOLDER)
-    for path, app in programs().items():
-        fs.put(path, app.words, protected=True)
+    for path, words in supplied().items():
+        fs.put(path, words, protected=True)
     files = ROOT / "apps" / "files"
     for path in sorted(files.rglob("*.*")) if files.exists() else []:
         text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
@@ -347,16 +355,16 @@ def processes(machine: Machine) -> dict:
 # ---------------------------------------------------------------- what stays when everything is switched off
 
 def renewed(words: list[int]) -> list[int]:
-    """A kept disk with the programs of this version. Files of the user and their other programs stay as they are."""
+    """A kept disk with the programs and libraries of this version. Files of the user and their other programs stay as they are."""
     fs = FileSystem(words)
     if not fs.valid:
         return words
-    for path, app in programs().items():
+    for path, content in supplied().items():
         e = fs.find(path)
-        if e and (not e.protected or fs.content(e) == app.words):
+        if e and (not e.protected or fs.content(e) == content):
             continue
         try:
-            fs.put(path, app.words, protected=True)
+            fs.put(path, content, protected=True)
         except ValueError:                                     # no room: the old one stays
             break
     return fs.words
