@@ -75,8 +75,8 @@ function Memory({ f, fileOf }: Props & { f: Frame }) {
     [0x0000, 0x0100, "Vectors", 0x100, "Where interrupts go"],
     [0x0100, 0x3000, "Kernel", 0x2f00, "Code and texts of V16/OS"],
     [0x3000, 0x4000, "Kernel data", 0x1000, "Processes, open files, buffers"],
-    [0x4000, 0xe000, now ? fileOf(now.file)?.title ?? "Program" : "Program", now?.size ?? 0, now ? `${now.code.toLocaleString()} bytes of code, then data` : "Free"],
-    [0xe000, 0xec00, "Not used", 0, ""],
+    [0x4000, 0xebc0, now ? fileOf(now.file)?.title ?? "Program" : "Program", now?.size ?? 0, now ? `${now.code.toLocaleString()} bytes of code, then data` : "Free"],
+    [0xebc0, 0xec00, "Reserve", 0, "For entering a trap on a full stack"],
     [0xec00, 0xf000, "Stack", 0xf000 - s.sp, "Grows downwards"],
     [0xf000, 0x10000, "Devices", 0, "Not memory: addresses that reach devices"],
   ];

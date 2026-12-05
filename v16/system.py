@@ -21,7 +21,7 @@ from .engine import Machine
 
 ROOT = Path(__file__).resolve().parent.parent
 KERNEL_DATA = 0x3000
-APP, APP_TOP = 0x4000, 0xE000
+APP, APP_TOP = 0x4000, 0xEBC0                  # 21,984 words; 0xEBC0-0xEBFF is the reserve of the stack for traps
 FS, FAT, DIRECTORY, BLOCKS, DATA, ENTRIES = 960, 961, 968, 1088, 32, 192
 MAGIC = "V16FS1"
 FOLDER, PROGRAM, TEXT, PICTURE, OTHER, TABLE, RECORDS, SONG = range(1, 9)
@@ -210,7 +210,7 @@ def build(source: str, name: str = "program", vc: bool | None = None) -> App:
         elif program.rows[0].address != APP or program.entry != APP:
             program.errors.append(AsmError("A program on the disk must start at 0x4000, so it cannot use .org here", 1))
         elif last.address + 2 * len(last.words) > APP_TOP:
-            program.errors.append(AsmError("The program needs more than the 40 KB between 4000 and DFFF", 1))
+            program.errors.append(AsmError("The program needs more than the 21,984 words between 4000 and EBBF", 1))
     if not program.ok:
         return App(source, original, program)
     memory, code = monitor_disk.image(program)

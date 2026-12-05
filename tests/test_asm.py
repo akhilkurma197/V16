@@ -133,7 +133,7 @@ def test_random_programs(seed):
     ("LOAD R1, [R2", "Expected ]"), ("INT 16", "too big"), ("SHL R1, 16", "too big"), ("ADD: NOP", "ADD is reserved"), ("A: NOP", "A is already defined"),
     ('.string "a', 'is missing'), (".space 0", "does not fit"), (".org 0x5000", "cannot use this"), ("LOADI R1, 'a", "is missing"), (".word", "Expected a number"),
     (".space LATER", "LATER is not defined"), ("LOADI R1, R2", "cannot be used as a value"), ("X" * 41 + ": NOP", "too long"), ("NOP" + " " * 260 + ".", "too long"),
-    ("?", "Expected an instruction"), (".space 20000\n.space 20000", "40 KB")])
+    ("?", "Expected an instruction"), (".space 20000\n.space 20000", "21,984 words")])
 def test_mistakes_are_reported_with_their_line(line, message):
     """The assembler on the laptop refuses the same programs, except for the limits on lengths and .org."""
     source = f";! title: Wrong\nA: NOP\n\n{line}\nLATER: HALT\n"
@@ -141,7 +141,7 @@ def test_mistakes_are_reported_with_their_line(line, message):
         assert not system.build(source, "T", False).program.ok
     said, got = asm(source)
     said = said.replace("\n", "")
-    assert "Line 4: " in said or "Line 5: " in said and "40 KB" in message, said
+    assert "Line 4: " in said or "Line 5: " in said and "21,984 words" in message, said
     assert message in said and "1 mistake. Nothing was written" in said, said
     assert got is None
 

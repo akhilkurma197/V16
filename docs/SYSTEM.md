@@ -39,10 +39,28 @@ list of everything the server can do, and that the interface contains no logic o
 | `0x0020` | 1: a program may return to the system |
 | `0x0100`–`0x2FFF` | Kernel code, 2,274 lines of assembly |
 | `0x3000`–`0x3FFF` | Kernel data. The table of processes is at `0x3000` |
-| `0x4000`–`0xDFFF` | The program: code first, then data. 20,480 words |
-| `0xE000`–`0xEBBF` | Not used |
+| `0x4000`–`0xEBBF` | The program: code first, then data. 21,984 words |
+| `0xEBC0`–`0xEBFF` | Reserve of the stack: used only when a trap is entered with a full stack (ISA.md) |
 | `0xEC00`–`0xEFFF` | Stack of the program, 512 words |
 | `0xF000`–`0xFFFF` | Devices |
+
+Four different amounts, so that none is mistaken for another. The address space is 65,536 bytes, 32,768 words. The
+2,048 words from `0xF000` are the device address space (registers, picture and text memory). The remaining 30,720
+words are RAM: 8,192 for the vectors and the kernel, 21,984 of **program memory**, 32 of reserve and 512 of **stack**.
+More RAM on the laptop changes none of this; a bigger memory would need wider addresses or banks (a change of the ISA).
+
+Until December 2026 a program ended at `0xDFFF` (20,480 words) and `0xE000`–`0xEBBF` was not used, because the swap
+area of a process (section 5) holds 80 blocks of memory. Programs above 20,480 words now keep the other 1,504 words in
+the blocks of the old picture of the process instead. The ISA, the decoder, the timings and the disk layout are the same.
+
+Not done, and why. *Moving things*: the kernel code ends at `0x1B9C` and its data at `0x39D6`, so about 3,400 words (2,610 + 789)
+below `0x4000` are free today. Using them for programs means loading programs lower than `0x4000` (every program is
+linked for that address, and the program window of COMPUTER.md starts there) or packing the kernel; both change the
+published map and the format of every `.APP` file, and leave the kernel no room to grow. The stack and the 32-word
+reserve (the trap entry of ISA.md) cannot shrink.
+*More memory* is possible only as banks: a device register that selects which 16 KB of a larger RAM appear at, say,
+`0x8000`–`0xBFFF`. That changes the memory system of the hardware model, the decoder, Step Back, the snapshots and the
+swap of every process, and it needs the approval of the user before anything is built.
 
 All programs are linked for the same address, so only one is in memory. The code of a program is
 protected against stores and its data cannot be executed (the program window of COMPUTER.md). The
@@ -57,7 +75,7 @@ data of the kernel is **not** protected from a program.
 |---|---|
 | 01 | Display and kernel data |
 | 02 | Processor: adding, subtracting, multiplying, dividing, XOR, shifting and comparing |
-| 03 | Memory from `0x4000` to `0xEAFF`: every 16th word is written with its address and read back |
+| 03 | Memory from `0x4000` to `0xEBBF`: every 16th word is written with its address and read back |
 | 04 | Devices: `MACHINE`, `DEVICES`, and `RANDOM` gives two different numbers |
 | 05 | Disk: is there a file system? |
 | 06 | Files: entries and free blocks are counted |
@@ -152,6 +170,12 @@ through vector 14. The kernel pushes the registers and the device registers of t
 memory and stack to the swap area of the disk and reads the other one back. The pictures stay in video
 memory, where each process has its own surface. The window of a suspended program shows its last picture
 and the word *Suspended*.
+
+An area has 88 blocks: 80 for memory from `0x4000` (20,480 words), 2 for the stack, and 6 for the old picture and
+text memory (`0xF000`–`0xF7FF`, `0xFC00`–`0xFFFF`) of a program that draws there. A program bigger than 20,480 words
+keeps the rest of its memory, from `0xE000`, in those 6 blocks instead (1,504 of their 1,536 words). Its old picture
+memory is then not kept while it is suspended, so such a program must draw with the graphics controller (mode 3),
+whose surfaces are kept anyway. V16 Racing is such a program. `tests/test_memory.py` checks both ways.
 
 **Only one program runs.** There is no time sharing. Suspended programs do nothing: a game does not go on,
 music stops, and the alarm of the Clock rings only while the Clock is running. This was chosen on purpose. Saving a program takes 80 to 250 ms, so switching many times a second would leave
@@ -376,7 +400,7 @@ A file that does not arrive whole is deleted.
 * 2.4 MHz in real time, about 490,000 instructions a second.
 * Starting a program takes 54 ms (Calculator) to 280 ms (Snake with its first picture). Switching takes 80 to
   250 ms, depending on how much memory both use.
-* 20,480 words for each program, eight programs, 192 files and folders, 1,056 blocks (528 KB) for contents.
+* 21,984 words for each program (20,480 before December 2026), eight programs, 192 files and folders, 1,056 blocks (528 KB) for contents.
 * No memory protection between a program and the data of the kernel. A program with a mistake can damage it.
   Reset helps. A processor with two privilege levels would be a change of the ISA.
 * Whole numbers only. Programs that need fractions scale them.

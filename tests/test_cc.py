@@ -303,7 +303,7 @@ def test_mistakes_are_reported_with_their_line(line, message):
 @pytest.mark.parametrize("source, message", [
     ("int f(int n) { return n ? g(n) : 0; } int g(int n) { return f(n - 1); } void main() { f(3); }", "would call itself"),
     ("int f() { return 1; }", "needs a function main"), ("int a; int a; void main() { }", "a exists already"), ("use nothing; void main() { }", "no such"),
-    ("int a[]; void main() { a[0] = 1; }", "needs a size"), ("int a[15000], b[15000]; void main() { a[0] = 1; b[0] = 1; }", "40 KB"),
+    ("int a[]; void main() { a[0] = 1; }", "needs a size"), ("int a[15000], b[15000]; void main() { a[0] = 1; b[0] = 1; }", "21,984 words"),
     ("int b; int a[b]; void main() { a[0] = 1; }", "must be a constant"), ("void main() { while (1) { }", "'}' is missing")])
 def test_mistakes_of_the_whole_program(source, message):
     with pytest.raises((CompileError, AssertionError)):

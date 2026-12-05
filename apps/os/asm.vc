@@ -192,7 +192,7 @@ int register() { int r; r = maybe_register(); if (!is_register) error("Expected 
 
 // ---- what comes out
 void advance(int bytes) {
-    if (!pass && below(0xE000 - text_at - data_at, bytes)) { error("The program needs more than the 40 KB between 4000 and DFFF"); return; }
+    if (!pass && below(0xEBC0 - text_at - data_at, bytes)) { error("The program needs more than the 21,984 words between 4000 and EBBF"); return; }
     if (in_data) data_at += bytes; else text_at += bytes;
 }
 void put(int v) {

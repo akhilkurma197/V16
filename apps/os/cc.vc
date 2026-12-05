@@ -1046,7 +1046,7 @@ void arrange() {
     for (i = 0; i < symbols; i++) {
         order[i] = 0;
         if (s_used[i] && (s_kind[i] == FUNC || (s_kind[i] == VAR || s_kind[i] == ARRAY) && s_base[i] == 1)) {
-            if (below(40000 - space_at, 2 * s_more[i]) || below(20000, s_more[i])) { ink(12); puts("The variables need more than the 40 KB\n"); ink(7); exit(1); }
+            if (below(43968 - space_at, 2 * s_more[i]) || below(20000, s_more[i])) { ink(12); puts("The variables need more than the 21,984 words\n"); ink(7); exit(1); }
             s_value[i] = space_at; space_at += 2 * s_more[i];
             if (s_kind[i] == FUNC) order[i] = 2 * s_more[i];
         }

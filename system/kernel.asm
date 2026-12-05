@@ -56,10 +56,13 @@
 ; ============================================================ memory and disk layout
 
         .equ APP,       0x4000          ; where every program is loaded
-        .equ APP_TOP,   0xE000
+        .equ APP_TOP,   0xEBC0          ; 21,984 words. 0xEBC0-0xEBFF is the reserve of the stack for traps
+        .equ SWAP_MEM,  20480           ; words of memory that fit in blocks 0-79 of a swap area
+        .equ SWAP_MORE, 20481
+        .equ SWAP_HIGH, 0xE000          ; the memory beyond them, kept in blocks 82-87
         .equ STACKS,    0xEC00          ; 512 words up to 0xF000
         .equ SWAP,      256             ; first disk block of the suspended programs
-        .equ SWAP_EACH, 88              ; blocks: 80 memory, 2 stack, 6 old picture and text memory
+        .equ SWAP_EACH, 88              ; blocks: 80 memory, 2 stack, 6 old picture and text memory or the rest of memory
         .equ FS,        960             ; first block of the file system
         .equ FS_FAT,    961
         .equ FS_DIR,    968
@@ -153,14 +156,14 @@ START:  LOADI R1, 1
         LOADI R1, APP
 RAM1:   STORE R1, [R1]
         ADD   R1, R1, 32
-        CMP   R1, 0xEB00
+        CMP   R1, APP_TOP
         JC    RAM1
         LOADI R1, APP
 RAM2:   LOAD  R2, [R1]
         CMP   R2, R1
         JNZ   POSTBAD
         ADD   R1, R1, 32
-        CMP   R1, 0xEB00
+        CMP   R1, APP_TOP
         JC    RAM2
         CALL  OKAY
 
@@ -387,14 +390,26 @@ SAVE2:  CALL  REQUESTS
         LOAD  R1, [CURRENT]
         CALL  SWAPSEEK
         LOAD  R3, [R6+P_SIZE]
-        LOADI R2, APP
+        CMP   R3, SWAP_MORE
+        JC    SAVEM
+        LOADI R3, SWAP_MEM
+SAVEM:  LOADI R2, APP
         CALL  TODISK
         LOADI R2, 80
         CALL  SWAPPART
         LOADI R2, STACKS
         LOADI R3, 512
         CALL  TODISK
-        LOAD  R1, [R6+P_MODE]
+        LOAD  R3, [R6+P_SIZE]           ; a program above 20,480 words keeps the rest of its memory where
+        CMP   R3, SWAP_MORE            ; the old picture would go. It draws with the graphics controller.
+        JC    SAVEV
+        SUB   R3, R3, SWAP_MEM
+        LOADI R2, 82
+        CALL  SWAPPART
+        LOADI R2, SWAP_HIGH
+        CALL  TODISK
+        JMP   COUNT
+SAVEV:  LOAD  R1, [R6+P_MODE]
         CMP   R1, 3
         JZ    COUNT
         LOADI R2, 82
@@ -452,8 +467,20 @@ DISP1:  LOADI R1, 0
         CALL  SWAPSEEK
         LOADI R2, APP
         LOAD  R3, [R6+P_SIZE]
+        CMP   R3, SWAP_MORE
+        JC    BACKM
+        LOADI R3, SWAP_MEM
+BACKM:  CALL  FROMDISK
+        LOAD  R3, [R6+P_SIZE]
+        CMP   R3, SWAP_MORE
+        JC    BACKV
+        SUB   R3, R3, SWAP_MEM
+        LOADI R2, 82
+        CALL  SWAPPART
+        LOADI R2, SWAP_HIGH
         CALL  FROMDISK
-        LOAD  R1, [R6+P_MODE]
+        JMP   BACK1
+BACKV:  LOAD  R1, [R6+P_MODE]
         CMP   R1, 3
         JZ    BACK1
         LOADI R2, 82
@@ -911,7 +938,7 @@ SPAWN:  STORE R2, [ARGFROM]
         ADD   R1, R2, 16
         CMP   R1, R5
         JNZ   SPN9
-        CMP   R4, 20481                 ; 0x4000 to 0xDFFF
+        CMP   R4, 21985                 ; 0x4000 to 0xEBBF
         JNC   SPN9
         CMP   R4, R2
         JC    SPN9
