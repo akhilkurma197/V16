@@ -220,3 +220,82 @@ def test_comparison_shows_locality():
     assert columns["misses"] > rows["misses"]
     cycles = [d["cycles"] for d in rows["designs"]]
     assert cycles == sorted(cycles, reverse=True) and cycles[-1] < cycles[0]
+
+
+def test_short_engine_calls_do_not_wait_for_other_threads():
+    """The server answers a frame with about 30 short calls into the engine while other threads run Python code. Calls
+    that let go of the interpreter lock had to wait for it each time: 30 of them took 31 ms at p99 (docs/RACING.md).
+    Python itself still hands the lock over every 5 ms, so the measure is the calls alone, as the old way and the new."""
+    import threading
+    import time
+    from v16 import engine
+    m = Machine()
+    busy = [True]
+
+    def other():
+        while busy[0]:
+            sum(range(2000))
+
+    def p99(dll) -> float:
+        call, cpu, times = dll.v16_input_count, m._cpu, []
+        for _ in range(100):
+            t = time.perf_counter()
+            for _ in range(30):
+                call(cpu)
+            times.append(time.perf_counter() - t)
+        return sorted(times)[98]
+    threading.Thread(target=other, daemon=True).start()
+    try:
+        old, new = p99(engine.lib), p99(engine.quick)
+    finally:
+        busy[0] = False
+    assert new < 0.002 and new < old / 5, (old, new)
+
+
+def test_a_long_and_a_short_run_give_the_same_machine():
+    """Runs up to 300,000 cycles keep the lock, longer ones let it go. The machine does not notice."""
+    from v16 import engine
+    program = assemble("LOADI R1, 0\nL: ADD R1, R1, 3\nXOR R2, R1, 0x55\nJMP L")
+    a, b = Machine(), Machine()
+    a.load(program), b.load(program)
+    a.run_cycles(200_000)
+    engine.SHORT, short = 0, engine.SHORT
+    try:
+        b.run_cycles(200_000)
+    finally:
+        engine.SHORT = short
+    assert a.state() == b.state() and a.read(0, 256) == b.read(0, 256)
+
+
+def _private_bytes() -> int:
+    import ctypes.wintypes as W
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", W.DWORD), ("faults", W.DWORD), *((n, ctypes.c_size_t) for n in
+                    ("peak_set", "set", "peak_paged", "paged", "peak_nonpaged", "nonpaged", "pagefile", "peak_pagefile", "private"))]
+    k, p = ctypes.WinDLL("kernel32"), ctypes.WinDLL("psapi")
+    k.GetCurrentProcess.restype = W.HANDLE
+    p.GetProcessMemoryInfo.argtypes = [W.HANDLE, ctypes.POINTER(Counters), W.DWORD]
+    c = Counters(cb=ctypes.sizeof(Counters))
+    assert p.GetProcessMemoryInfo(k.GetCurrentProcess(), ctypes.byref(c), c.cb)
+    return c.private
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="reads the memory counters of Windows")
+def test_copies_for_going_back_in_time_are_small_and_quick():
+    """The simulator keeps a copy of the machine every second for 90 seconds. Each used to carry the room for 8,192
+    records of instructions, 14 MB, and took 7-13 ms to make. Now memory and devices are shared until written."""
+    import time
+    m = Machine(history=True)
+    m.load(assemble("LOADI R1, 0\nL: ADD R1, R1, 3\nSTORE R1, [0x5000]\nJMP L"))
+    m.run_cycles(200_000)
+    before, copies, t = _private_bytes(), [], time.perf_counter()
+    for _ in range(90):
+        copies.append(m.copy())
+        m.run_cycles(20_000)
+    took = (time.perf_counter() - t) / 90
+    grew = _private_bytes() - before
+    assert grew < 90 * 1_000_000 // 4, grew                  # below 250 KB a copy
+    assert m.state()["history"] > 0 and copies[0].state()["history"] == 0
+    assert copies[-1].read(0x5000)[0] != copies[0].read(0x5000)[0]
+    assert took < 0.003, took

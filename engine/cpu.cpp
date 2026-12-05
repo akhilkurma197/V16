@@ -47,12 +47,27 @@ void Cpu::configure_cache(u16 lines, u16 ways, u16 line_bytes) {
 
 void Cpu::enable_history(bool on) {
     keep_history_ = on;
-    history_.clear();
+    std::vector<Record>().swap(history_);                // clear() would keep the 8,192 records (about 14 MB) allocated
     if (on) history_.resize(HISTORY);
     log_.clear();
     log_.shrink_to_fit();
     logged_ = 0;
     head_ = size_ = 0;
+}
+
+// A copy for going back in time, made once a second: everything but the record of the last instructions, which is
+// neither copied nor kept. The machine itself is left exactly as it was.
+Cpu* Cpu::copy_without_history() const {
+    Cpu& self = const_cast<Cpu&>(*this);
+    std::vector<Record> history;
+    std::vector<World::Change> log;
+    history.swap(self.history_);
+    log.swap(self.log_);
+    Cpu* copy = new Cpu(*this);
+    history.swap(self.history_);
+    log.swap(self.log_);
+    copy->enable_history(false);
+    return copy;
 }
 
 u16 Cpu::peek(u16 address) const {

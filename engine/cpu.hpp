@@ -90,6 +90,7 @@ public:
     void set_entry(u16 pc);
     void configure_cache(u16 lines, u16 ways, u16 line_bytes);
     void enable_history(bool on);
+    Cpu* copy_without_history() const;
     void set_breakpoint(u16 address, bool on) { breakpoints_[address] = on; }
 
     bool step();                                         // false if already stopped

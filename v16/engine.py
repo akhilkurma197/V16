@@ -75,10 +75,10 @@ class _BusUse(C.Structure):
     _fields_ = [("reads", u64), ("writes", u64), ("address", u16), ("value", u16), ("pc", u16), ("wrote", u16)]
 
 
-def _open() -> C.CDLL:
+def _open(kind=C.CDLL) -> C.CDLL:
     if not LIBRARY.exists():
         raise SystemExit("The CPU engine is not built yet. Run: python -m v16.build")
-    lib = C.CDLL(str(LIBRARY))
+    lib = kind(str(LIBRARY))
     cpu = C.c_void_p
     signatures = {
         "create": (cpu, []), "clone": (cpu, [cpu, C.c_int]), "destroy": (None, [cpu]), "clear": (None, [cpu]),
@@ -111,14 +111,20 @@ def _open() -> C.CDLL:
 
 
 lib = _open()
+# The same functions, called without letting go of Python's interpreter lock. A call through `lib` releases the lock and
+# must take it back afterwards; while another thread of the server runs Python code, that can wait up to 5 ms each time,
+# and a frame makes about 30 short calls. Measured: 30 calls took 31 ms at p99 that way, 0.02 ms through `quick`.
+# Long work (a run of many cycles, the gate-level hardware) still goes through `lib`, so that other requests go on.
+quick = _open(C.PyDLL)
+SHORT = 300_000                                       # cycles (about 0.1 s of V16 time) that are run without letting go
 
 
 class Machine:
     """One V16 computer: CPU, memory, loaded program and breakpoints."""
 
     def __init__(self, history: bool = True, cache: tuple[int, int, int] = (16, 2, 8)):
-        self._cpu = lib.v16_create()
-        lib.v16_enable_history(self._cpu, history)
+        self._cpu = quick.v16_create()
+        quick.v16_enable_history(self._cpu, history)
         self.cache = cache
         self.breakpoints: set[int] = set()
         self.program: Program | None = None
@@ -126,19 +132,19 @@ class Machine:
 
     def __del__(self):
         if getattr(self, "_cpu", None):
-            lib.v16_destroy(self._cpu)
+            quick.v16_destroy(self._cpu)
             self._cpu = None
 
     def copy(self, history: bool = False) -> "Machine":
         """A second machine in exactly the same state, with the same history or none."""
         twin = Machine.__new__(Machine)
-        twin._cpu = lib.v16_clone(self._cpu, history)
+        twin._cpu = quick.v16_clone(self._cpu, history)
         twin.cache, twin.breakpoints, twin.program = self.cache, set(self.breakpoints), self.program
         return twin
 
     def enable_history(self) -> None:
         """Start keeping a history, from this moment on."""
-        lib.v16_enable_history(self._cpu, True)
+        quick.v16_enable_history(self._cpu, True)
 
     def load(self, program: Program) -> None:
         if not program.ok:
@@ -148,17 +154,17 @@ class Machine:
 
     def reset(self) -> None:
         """Clear everything and place the loaded program in memory again."""
-        lib.v16_clear(self._cpu)
-        lib.v16_configure_cache(self._cpu, *self.cache)
+        quick.v16_clear(self._cpu)
+        quick.v16_configure_cache(self._cpu, *self.cache)
         if self.program:
             for row in self.program.rows:
                 self._write(row.address, row.words, row.kind == "code")
             for vector, target in self.program.vectors.items():
                 self._write(vector * 2, [target], False)
-            lib.v16_set_entry(self._cpu, self.program.entry)
+            quick.v16_set_entry(self._cpu, self.program.entry)
 
     def _write(self, address: int, words: list[int], executable: bool) -> None:
-        lib.v16_load(self._cpu, address, (u16 * len(words))(*words), len(words), executable)
+        quick.v16_load(self._cpu, address, (u16 * len(words))(*words), len(words), executable)
 
     def configure_cache(self, lines: int, ways: int, line_bytes: int) -> None:
         if lines and not (lines in (4, 8, 16, 32, 64) and ways in (1, 2, 4) and line_bytes in (2, 4, 8, 16, 32)):
@@ -168,89 +174,89 @@ class Machine:
 
     def set_breakpoints(self, addresses: set[int]) -> None:
         for address in self.breakpoints ^ addresses:
-            lib.v16_set_breakpoint(self._cpu, address, address in addresses)
+            quick.v16_set_breakpoint(self._cpu, address, address in addresses)
         self.breakpoints = set(addresses)
 
     def step(self) -> bool:
-        return bool(lib.v16_step(self._cpu))
+        return bool(quick.v16_step(self._cpu))
 
     def step_back(self) -> bool:
-        return bool(lib.v16_step_back(self._cpu))
+        return bool(quick.v16_step_back(self._cpu))
 
     def run(self, limit: int = 10_000_000, resume: bool = True) -> str:
-        return STOP[lib.v16_run(self._cpu, limit, resume)]
+        return STOP[(quick if limit <= SHORT // 4 else lib).v16_run(self._cpu, limit, resume)]
 
     def run_cycles(self, cycles: int, resume: bool = True) -> str:
-        return STOP[lib.v16_run_cycles(self._cpu, cycles, resume)]
+        return STOP[(quick if cycles <= SHORT else lib).v16_run_cycles(self._cpu, cycles, resume)]
 
     # -- devices
 
     def press(self, code: int) -> None:
         """A key goes down. The program sees it from the next instruction."""
-        lib.v16_input(self._cpu, INPUTS.index("down"), code)
+        quick.v16_input(self._cpu, INPUTS.index("down"), code)
 
     def release(self, code: int) -> None:
-        lib.v16_input(self._cpu, INPUTS.index("up"), code)
+        quick.v16_input(self._cpu, INPUTS.index("up"), code)
 
     def set_time(self, seconds: int) -> None:
         """Tell the clock how many seconds have passed since midnight."""
-        lib.v16_input(self._cpu, INPUTS.index("time"), seconds)
+        quick.v16_input(self._cpu, INPUTS.index("time"), seconds)
 
     def set_date(self, days: int) -> None:
         """Tell the clock how many days have passed since 1 January 2000."""
-        lib.v16_input(self._cpu, INPUTS.index("date"), days)
+        quick.v16_input(self._cpu, INPUTS.index("date"), days)
 
     def mouse(self, event: str, x: int = 0, y: int = 0, button: int = 0) -> None:
         """The mouse is at a dot of the display (0-255, 0-191). Buttons: 1 left, 2 right, 3 middle."""
-        lib.v16_input(self._cpu, INPUTS.index("mouse"), x | y << 8 | MOUSE.index(event) << 16 | button << 24)
+        quick.v16_input(self._cpu, INPUTS.index("mouse"), x | y << 8 | MOUSE.index(event) << 16 | button << 24)
 
     def request(self, word: int) -> None:
         """Something was pressed on the front panel."""
-        lib.v16_input(self._cpu, INPUTS.index("request"), word)
+        quick.v16_input(self._cpu, INPUTS.index("request"), word)
 
     def receive(self, data: bytes) -> None:
         """Bytes arrive on the serial line. Those that do not fit into its 64 places are lost."""
         for i in range(0, len(data), 3):
             part = data[i:i + 3]
-            lib.v16_input(self._cpu, INPUTS.index("line"), int.from_bytes(part, "little") | len(part) << 24)
+            quick.v16_input(self._cpu, INPUTS.index("line"), int.from_bytes(part, "little") | len(part) << 24)
 
     def cable(self, connected: bool, clear: bool) -> None:
         """Is there another computer on the serial line, and does it take bytes now?"""
-        lib.v16_input(self._cpu, INPUTS.index("cable"), connected | (connected and clear) << 1)
+        quick.v16_input(self._cpu, INPUTS.index("cable"), connected | (connected and clear) << 1)
 
     def sent(self, since: int) -> bytes:
         """What was sent on the serial line, from byte number `since` on. The last 65,536 bytes are kept."""
         count = min(max(0, self.devices()["line_sent"] - since), 0x10000)
         buffer = (u16 * count)()
-        lib.v16_line(self._cpu, self.devices()["line_sent"] - count, count, buffer)
+        quick.v16_line(self._cpu, self.devices()["line_sent"] - count, count, buffer)
         return bytes(list(buffer))
 
     def scene(self, at: int = 0, count: int = 256) -> bytes:
         """What the SCENE device shows: the state of the last SCENE_SHOW in words 0 to 255, then the table."""
         buffer = (u16 * count)()
-        lib.v16_scene(self._cpu, at, count, buffer)
+        quick.v16_scene(self._cpu, at, count, buffer)
         return bytes(buffer)
 
     @property
     def ahead(self) -> bool:
         """After going back in time: things that came from outside will come once more."""
-        return self.devices()["inputs"] < lib.v16_input_count(self._cpu)
+        return self.devices()["inputs"] < quick.v16_input_count(self._cpu)
 
     @property
     def inputs(self) -> list[tuple[int, str, int]]:
         """Everything that arrived from outside: (instructions executed before it, kind, value)."""
-        buffer = (_Input * lib.v16_input_count(self._cpu))()
-        lib.v16_get_inputs(self._cpu, buffer)
+        buffer = (_Input * quick.v16_input_count(self._cpu))()
+        quick.v16_get_inputs(self._cpu, buffer)
         return [(i.at, INPUTS[i.kind], i.value) for i in buffer]
 
     @inputs.setter
     def inputs(self, items: list[tuple[int, str, int]]) -> None:
         buffer = (_Input * len(items))(*(_Input(at, value, INPUTS.index(kind)) for at, kind, value in items))
-        lib.v16_set_inputs(self._cpu, buffer, len(items))
+        quick.v16_set_inputs(self._cpu, buffer, len(items))
 
     def devices(self) -> dict:
         d = _Devices()
-        lib.v16_devices(self._cpu, d)
+        quick.v16_devices(self._cpu, d)
         return {name: getattr(d, name) for name, _ in _Devices._fields_ if name not in ("keys", "down", "events", "requests", "line")} | {
             "keys": list(d.keys[:d.key_count]), "events": list(d.events[:d.event_count]), "requests": list(d.requests[:d.request_count]), "line": list(d.line[:d.line_count]),
             "down": [code for code in range(256) if d.down[code >> 6] >> (code & 63) & 1]}
@@ -258,20 +264,20 @@ class Machine:
     def bus(self, clear: bool = False) -> dict[str, dict]:
         """Data accesses for each device, and for memory ("RAM"), since the last clear."""
         buffer = (_BusUse * (len(isa.UNITS) + 1))()
-        lib.v16_bus(self._cpu, buffer, clear)
+        quick.v16_bus(self._cpu, buffer, clear)
         return {name: {f: getattr(use, f) for f, _ in _BusUse._fields_} | {"wrote": bool(use.wrote)}
                 for name, use in zip((*isa.UNITS, "RAM"), buffer)}
 
     def watch(self, *units: str) -> None:
         """Make run() stop after the next access to one of these devices. None: do not stop."""
-        lib.v16_watch(self._cpu, sum(1 << isa.UNITS.index(u) for u in units))
+        quick.v16_watch(self._cpu, sum(1 << isa.UNITS.index(u) for u in units))
 
     def read_video(self, surface: int = 0, row: int = 0, rows: int = 192) -> list[int]:
         """Words of the graphics controller's memory, 64 for each row of 256 dots."""
         if not (0 <= surface < isa.SURFACES and 0 <= row and 0 <= rows and row + rows <= 512):
             raise ValueError("outside the video memory")
         buffer = (u16 * (rows * 64))()
-        lib.v16_video(self._cpu, surface * isa.SURFACE_WORDS + row * 64, rows * 64, buffer)
+        quick.v16_video(self._cpu, surface * isa.SURFACE_WORDS + row * 64, rows * 64, buffer)
         return list(buffer)
 
     def dots(self, surface: int = 0, row: int = 0, rows: int = 192) -> list[list[int]]:
@@ -282,25 +288,25 @@ class Machine:
     def video_bytes(self, surface: int = 0, row: int = 0, rows: int = 192) -> bytes:
         """The same words as two bytes each, low byte first, for the interface."""
         buffer = (u16 * (rows * 64))()
-        lib.v16_video(self._cpu, surface * isa.SURFACE_WORDS + min(row, 512 - rows) * 64, rows * 64, buffer)
+        quick.v16_video(self._cpu, surface * isa.SURFACE_WORDS + min(row, 512 - rows) * 64, rows * 64, buffer)
         return bytes(buffer)
 
     def disk_bytes(self, at: int, count: int) -> bytes:
         self._check_disk(at, count)
         buffer = (u16 * count)()
-        lib.v16_storage(self._cpu, at, count, buffer, False)
+        quick.v16_storage(self._cpu, at, count, buffer, False)
         return bytes(buffer)
 
     def read_disk(self, at: int = 0, count: int = isa.DISK_WORDS) -> list[int]:
         self._check_disk(at, count)
         buffer = (u16 * count)()
-        lib.v16_storage(self._cpu, at, count, buffer, False)
+        quick.v16_storage(self._cpu, at, count, buffer, False)
         return list(buffer)
 
     def write_disk(self, words: list[int], at: int = 0) -> None:
         """Change the disk from outside, as if another one were put in."""
         self._check_disk(at, len(words))
-        lib.v16_storage(self._cpu, at, len(words), (u16 * len(words))(*words), True)
+        quick.v16_storage(self._cpu, at, len(words), (u16 * len(words))(*words), True)
 
     @staticmethod
     def _check_disk(at: int, count: int) -> None:
@@ -309,12 +315,12 @@ class Machine:
 
     def read(self, address: int, count: int = 1) -> list[int]:
         buffer = (u16 * count)()
-        lib.v16_read(self._cpu, address, count, buffer)
+        quick.v16_read(self._cpu, address, count, buffer)
         return list(buffer)
 
     def state(self) -> dict:
         s = _State()
-        lib.v16_state(self._cpu, s)
+        quick.v16_state(self._cpu, s)
         out = {name: getattr(s, name) for name, _ in _State._fields_ if name not in ("r", "pad", "forwarded", "stalled")}
         out["r"] = list(s.r)
         out["status"] = STATUS[s.status]
@@ -330,7 +336,7 @@ class Machine:
         """The latest executed instructions, newest first."""
         out, t = [], _Trace()
         for age in range(skip, skip + count):
-            if not lib.v16_recent(self._cpu, age, t):
+            if not quick.v16_recent(self._cpu, age, t):
                 break
             out.append({
                 "pc": t.pc, "word": t.word, "ext": t.ext, "words": t.words, "cycles": t.cycles,
@@ -342,7 +348,7 @@ class Machine:
 
     def cache_lines(self) -> list[dict]:
         buffer = (_CacheLine * MAX_LINES)()
-        lib.v16_cache_lines(self._cpu, buffer)
+        quick.v16_cache_lines(self._cpu, buffer)
         return [{"address": line.block * self.cache[2], "valid": bool(line.valid), "dirty": bool(line.dirty)}
                 for line in buffer[:self.cache[0]]]
 
