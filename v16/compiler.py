@@ -95,7 +95,7 @@ class Variable:
 
 
 PRECEDENCE = [["||"], ["&&"], ["|"], ["^"], ["&"], ["==", "!="], ["<", ">", "<=", ">="], ["<<", ">>"], ["+", "-"], ["*", "/", "%"]]
-KEYWORDS = {"int", "void", "const", "use", "if", "else", "while", "for", "return", "break", "continue"}
+KEYWORDS = {"int", "void", "const", "use", "if", "else", "while", "for", "return", "break", "continue", "asm"}
 
 
 class Parser:
@@ -223,7 +223,21 @@ class Parser:
         self.need("{")
         f = self.functions[name] = Function(name, params, Node("block", line, file), line, file, list(params))
         self.inside = f
-        f.body = self.block()
+        if self.take("asm"):
+            f.body = self.assembly()
+        else:
+            f.body = self.block()
+
+    def assembly(self) -> Node:
+        """asm "LOADI R1, 5; ADD R0, R0, R1" "RET"; } is the whole function. Its values come in R0 to R3, the result goes back in R0."""
+        out = self.node("asm", [])
+        while self.now.kind == "string":
+            out.value += [line.strip() for line in self.now.text.split(";") if line.strip()]
+            out.kids += [self.node("name", name) for name in re.findall(r"G_(\w+)", self.now.text)]
+            self.at += 1
+        self.need(";")
+        self.need("}")
+        return out
 
     # -- statements
 
@@ -555,6 +569,10 @@ class Generator:
         return self.texts.setdefault(text, f"T_{len(self.texts)}")
 
     def function(self, f: Function) -> None:
+        if f.body.kind == "asm":
+            self.lines += ["", f"; ---- {f.name}({', '.join(f.params)})", f"F_{f.name}:"]
+            self.lines += [line if ":" in line else f"        {line}" for line in f.body.value]
+            return
         weight = dict.fromkeys(f.local, 0)
         for i, name in enumerate(f.params):
             weight[name] += 1 if i < 4 else 0
@@ -570,6 +588,7 @@ class Generator:
         best = sorted((n for n in f.local if weight[n] > 1), key=lambda n: -weight[n])[:4]
         self.home = {name: f"R{4 + i}" for i, name in enumerate(best)}
         self.f, self.breaks, self.ends = f, [], self.label()
+        start = len(self.lines)
         self.lines += ["", f"; ---- {f.name}({', '.join(f.params)})", f"F_{f.name}:"]
         saved = sorted(self.home.values()) if f.name != "main" else []
         for r in saved:
@@ -587,11 +606,51 @@ class Generator:
         for r in reversed(saved):
             self.put(f"POP   {r}")
         self.put("RET")
+        self.tidy(start)
         self.cells = [n for i, n in enumerate(f.local) if n not in self.home or n in f.params[4:]]
         if self.cells:
             self.lines.append("        .data")
             self.lines += [f"{self.cell(n)}: .word 0" for n in self.cells]
             self.lines.append("        .text")
+
+    def tidy(self, start: int) -> None:
+        """Takes out instructions that do nothing new, from the function that begins at line `start`.
+
+        Only neighbours are looked at, and a label between them means that somebody may jump there. Variables are ordinary
+        memory. Device registers have numbers instead of names, and are read and written exactly as the program says.
+        """
+        lines = self.lines
+        real = [i for i in range(start, len(lines)) if lines[i].strip() and not lines[i].startswith(";")]
+        drop = set()
+
+        def parts(k: int) -> tuple[str, str, str]:
+            if k >= len(real) or not lines[real[k]].startswith(" "):
+                return "", "", ""
+            name, _, rest = lines[real[k]].strip().partition(" ")
+            first, _, second = rest.strip().partition(", ")
+            return name, first, second
+
+        k = 0
+        while k < len(real):
+            (a, a1, a2), (b, b1, b2), (c, c1, c2) = parts(k), parts(k + 1), parts(k + 2)
+            if a in ("STORE", "LOAD") and b == "LOAD" and a2 == b2 and re.fullmatch(r"\[[GV]_\w+\]", a2):
+                if a1 == b1:
+                    drop.add(real[k + 1])                    # it is still in the register
+                    del real[k + 1]
+                    continue
+                lines[real[k + 1]] = f"        MOV   {b1}, {a1}"
+            elif (a, a1, a2, b, b1) == ("MOV", "R1", "R0", "POP", "R0") and c in ("ADD", "SUB", "AND", "OR", "XOR", "MUL") and c2 == "R0, R1":
+                lines[real[k + 1]], lines[real[k + 2]] = "        POP   R1", f"        {c:<5} {c1}, R1, R0"
+                if c1 in ("R0", "R1"):
+                    drop.add(real[k])
+                    del real[k]
+                    continue
+            elif a in ("ADD", "SUB", "AND", "OR", "XOR", "SHL", "SHR", "MUL", "NEG") and (b, b1, b2) == ("CMP", a1, "0") and c in ("JZ", "JNZ"):
+                drop.add(real[k + 1])                        # these set Z as well
+                del real[k + 1]
+                continue
+            k += 1
+        self.lines = [line for i, line in enumerate(lines) if i not in drop]
 
     def cell(self, name: str, f: str = "") -> str:
         return f"V_{f or self.f.name}_{name}"
@@ -970,15 +1029,9 @@ class Generator:
                 a, b = b, a                                  # a > b is b < a, and a <= b is not (b < a)
             less = (e.value in ("<", ">")) == when
             number, other = self.constant(b), self.constant(a)
-            if number == 0:
-                self.put(f"CMP   {self.register(a, r)}, 0")
-                if less:
-                    self.put(f"JN    {to}")
-                else:
-                    skip = self.label()
-                    self.put(f"JN    {skip}")
-                    self.put(f"JMP   {to}")
-                    self.place(skip)
+            if number == 0:                                  # the sign goes into C
+                self.put(f"SHL   R{r}, {self.register(a, r)}, 1")
+                self.put(f"{'JC ' if less else 'JNC'}   {to}")
                 return
             # Adding 0x8000 turns the order of signed numbers into the order of unsigned ones, which C shows.
             if number is not None:

@@ -11,8 +11,9 @@ export function codeOf(key: string): number {
   return key.length === 1 && key >= " " && key <= "~" ? key.charCodeAt(0) : 0;
 }
 
-/** Passes key presses to the computer while `on`, except those meant for a form or the browser. */
-export function useKeyboard(on: boolean, send: (down: boolean, code: number) => void, system = false) {
+/** Passes key presses to the computer while `on`, except those meant for a form or the browser.
+ * A `driving` program gets Shift as key 14, and letters stay small while it is held. */
+export function useKeyboard(on: boolean, send: (down: boolean, code: number) => void, system = false, driving = false) {
   const pass = useRef(send);
   pass.current = send;
   useEffect(() => {
@@ -23,7 +24,7 @@ export function useKeyboard(on: boolean, send: (down: boolean, code: number) => 
       // V16/OS knows Ctrl with a letter as 128 plus its place in the alphabet. Tab moves through the page otherwise.
       const letter = e.ctrlKey && system && !e.shiftKey && /^[a-z]$/i.test(e.key) ? 128 + e.key.toUpperCase().charCodeAt(0) - 64 : 0;
       if (e.ctrlKey && !letter || e.key === "Tab" && !system) return;
-      const code = letter || codeOf(e.key);
+      const code = letter || (driving && e.key === "Shift" ? 14 : codeOf(driving && e.key.length === 1 ? e.key.toLowerCase() : e.key));
       if (!code) return;
       e.preventDefault();                                // also keeps Space from pressing a button that has the focus
       down.set(e.code, code);
@@ -41,5 +42,5 @@ export function useKeyboard(on: boolean, send: (down: boolean, code: number) => 
     addEventListener("keyup", release);
     addEventListener("blur", letGo);
     return () => { removeEventListener("keydown", press); removeEventListener("keyup", release); removeEventListener("blur", letGo); letGo(); };
-  }, [on, system]);
+  }, [on, system, driving]);
 }

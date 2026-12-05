@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from . import disk as monitor_disk
-from . import isa
+from . import isa, track
 from .assembler import AsmError, Program, assemble
 from .compiler import CompileError, compile_vc
 from .engine import Machine
@@ -255,10 +255,12 @@ def programs() -> dict[str, App]:
 
 
 def supplied() -> dict[str, list[int]]:
-    """The files that belong to the system: its programs, and the libraries for the compiler that runs on the V16."""
+    """The files that belong to the system: its programs, the libraries for the compiler that runs on the V16, and the race tracks."""
     out = {path: app.words for path, app in programs().items()}
     for path in sorted((ROOT / "system" / "lib").glob("*.vc")):
         out[f"/SYSTEM/LIB/{path.name.upper()}"] = [ord(c) for c in path.read_text(encoding="utf-8")]
+    for path in sorted((ROOT / "apps" / "tracks").glob("*.txt")):
+        out[f"/DATA/{path.stem.upper()}.TRK"] = track.table(path.read_text(encoding="utf-8"))
     return out
 
 

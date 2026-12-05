@@ -33,8 +33,8 @@ class Player(Open):
         return content[0] if content else None
 
 
-def test_there_are_fourteen_games_with_a_description_for_the_arcade():
-    assert set(GAMES) == {"SNAKE", "PONG", "BREAKOUT", "MAZE", "INVADERS", "BLOCKS", "T2048", "MINES", "FOUR", "LANDER", "MUNCHER", "FROG", "ROCKS", "CHESS"}
+def test_there_are_fifteen_games_with_a_description_for_the_arcade():
+    assert set(GAMES) == {"RACING", "SNAKE", "PONG", "BREAKOUT", "MAZE", "INVADERS", "BLOCKS", "T2048", "MINES", "FOUR", "LANDER", "MUNCHER", "FROG", "ROCKS", "CHESS"}
     for path in GAMES.values():
         source = system.programs()[path].original
         for key in ("title", "about", "icon", "kind", "keys"):
@@ -65,6 +65,8 @@ def test_life_of_a_game(game):
     assert a.processes["crash"]["count"] == 0
     assert a.machine.read(0, 32768) == session().machine.read(0, 32768)
 
+    if game == "RACING":                                        # keys are not read while it finds the fastest line
+        a.run(6000)
     if game not in ("T2048", "MINES", "FOUR"):                  # those wait for you anyway
         a.type("p")
         a.run(1000)

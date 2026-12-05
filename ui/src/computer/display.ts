@@ -5,7 +5,7 @@ import type { Frame } from "../api";
 
 // ---------------------------------------------------------------- the latest picture
 
-let latest: Frame | null = null;
+let latest: Frame | null = null, table: string | null = null;
 const listeners = new Set<() => void>();
 /** Up to 60 of these arrive each second, so they bypass the state of the application. */
 export const frames = {
@@ -13,6 +13,7 @@ export const frames = {
   publish(frame: Frame) {
     // The picture is sent only when it can have changed, so keep the last one.
     if (!frame.video && frame.devices.mode === 3 && latest?.devices.surface === frame.devices.surface) frame.video = latest.video;
+    if (frame.scene) table = frame.scene.table ??= table;
     latest = frame;
     for (const tell of listeners) tell();
   },

@@ -17,6 +17,7 @@ most of them are written in is described in [VC.md](VC.md).
 | Keyboard and mouse | What a key or click means | Queues of events | Passes on codes and positions |
 | Sound | Which tone, when, how long | Tone registers | Plays the tone they describe |
 | Games | Rules, opponents, collisions, scores, levels | `RANDOM` | Nothing |
+| Racing | Physics, gears, laps, timing, the other drivers, sound levels (docs/RACING.md) | `SCENE`: 4,096 words that describe the race | Draws the race in 3D with its graphics card from those words, and plays the sound they describe |
 | Terminal | Editing, history, completion, all commands | | Nothing |
 | Windows | The picture inside | | Frames, positions, taskbar, start menu, wallpaper |
 | Source to machine code | The programs `ASM` and `CC`, for texts on the V16 disk | | Assembler and VC translator in Python, for the programs of the system and for Studio |
@@ -340,7 +341,7 @@ simulator, deletes them. Step Back cannot go behind the moment a snapshot was re
 | Editors | Notes, Paint, Sheet (12 × 32 cells with formulas), Cards (a small database), Music |
 | Utilities | Files, Calculator, Clock, Calendar, Units, Hex, Disk, Tasks, Device Tests, Benchmark, Pack (archives), Link (messages and files to a second computer), Assembler, Compiler |
 | Laboratory | Algorithm Lab (six ways to sort, shortest path, Game of Life), Physics Lab |
-| Games | Snake, Pong, Breakout, Blocks, Invaders, Muncher, Rocks, Lunar Lander, Frog, Maze, Minesweeper, Four in a Row, 2048, Chess |
+| Games | V16 Racing, Snake, Pong, Breakout, Blocks, Invaders, Muncher, Rocks, Lunar Lander, Frog, Maze, Minesweeper, Four in a Row, 2048, Chess |
 | Classic | Bounce, Lights, Music, Primes and Snake of the first V16 computer, unchanged |
 
 Every game is its own machine code with its own rules and stores its best score in a file. P pauses and Esc leaves.
@@ -406,7 +407,7 @@ A file that does not arrive whole is deleted.
 **Essential, finished:** self-test, kernel, files, loader, terminal, suspending, desktop, full screen, mouse, keyboard, sound, core
 applications, replay and Step Back, inspection in CPU Lab.
 
-**High value, finished:** 14 games with a library, Studio for own programs, snapshots, device tests, hex viewer, disk check,
+**High value, finished:** 15 games, one of them a 3D-style racing game, with a library, Studio for own programs, snapshots, device tests, hex viewer, disk check,
 benchmarks, process list, algorithm and physics laboratory.
 
 **Optional, finished:** two computers connected by a serial line, chess, an archive program, variables and aliases in the

@@ -8,7 +8,7 @@ import { useKeyboard } from "../computer/keys";
 import { Screen } from "../computer/Screen";
 import { useSound } from "../computer/sound";
 import { COMPUTER, type MachineControls } from "../useMachine";
-import { AppScreen } from "./AppScreen";
+import { Display, useDriving } from "./Display";
 import { around, cascade, hug, keepInside, zoomFor, type Place } from "./geometry";
 import { Icon, iconOf, Logo } from "./icons";
 import { StartMenu, type Tool } from "./StartMenu";
@@ -116,7 +116,8 @@ export function Desktop({ machine, visible, source, title, examine, stopAt, catc
         if (kept.some((w) => w.id === id)) continue;
         const a = areaNow.current, old = lookNow.current.places[key(id)];
         const zoom = Math.max(1, zoomFor(a.w * 0.66, a.h * 0.8, devicePixelRatio));
-        const size = old ? { w: old[2], h: old[3] } : around(zoom, devicePixelRatio);
+        const wide = fileOf(+id.split(":")[2])?.info?.icon === "racing", most = Math.min(a.w * 0.9, (a.h * 0.9 - 40) * 16 / 9);
+        const size = old ? { w: old[2], h: old[3] } : wide ? { w: most, h: most * 9 / 16 + 36 } : around(zoom, devicePixelRatio);
         const place = old && !kept.some((w) => Math.abs(w.place.x - old[0]) < 12 && Math.abs(w.place.y - old[1]) < 12)
           ? keepInside({ x: old[0], y: old[1], ...size }, a) : cascade(size, kept.length, a);
         kept.push({ id, place, dock: null, hidden: false });
@@ -235,7 +236,8 @@ export function Desktop({ machine, visible, source, title, examine, stopAt, catc
   const shownWins = wins.filter((w) => !w.hidden), top = shownWins.at(-1);
   const passive = !top || TOOLS.some((t) => t.id === top.id && t.passive) && front !== null;
   const typing = ready ? front !== null && !startOpen && !menu && !asking && (top?.id === frontId || passive) : on;
-  useKeyboard(visible && typing, machine.key, seen.kind === "system");
+  const driving = useDriving();                            // the program in front uses the SCENE device, so Shift and Esc are keys of its own
+  useKeyboard(visible && typing, machine.key, seen.kind === "system", driving);
 
   const bar = useMemo(() => {
     const pinned = look.pinned.slice(0, 5).filter((p) => files.some((f) => f.path === p));
@@ -252,7 +254,7 @@ export function Desktop({ machine, visible, source, title, examine, stopAt, catc
     else if (ready && e.ctrlKey && e.code === "Space") { done(); setStart(!startOpen); }
     else if (ready && e.altKey && e.key === "Enter" && top?.id.startsWith("app:")) { done(); setImmersed(immersed ? null : top.id); }
     else if (ready && e.altKey && /^[1-9]$/.test(e.key) && bar.open[+e.key - 1]) { done(); focus(bar.open[+e.key - 1]); }
-    else if (e.key === "Escape" && immersed) { done(); setImmersed(null); }
+    else if (e.key === "Escape" && immersed && !driving) { done(); setImmersed(null); }
   };
   useEffect(() => {
     const listen = (e: KeyboardEvent) => short.current(e);
@@ -365,13 +367,14 @@ export function Desktop({ machine, visible, source, title, examine, stopAt, catc
             <Window key={w.id} win={w} z={i + 10} active={active} area={area} title={titleOf(w.id)} icon={iconFor(w.id)}
                     note={!app ? undefined : child ? `runs ${child}` : mine ? (running ? undefined : "Processor stopped") : "Suspended"}
                     change={alter} focus={() => focus(w.id)} close={() => close(w.id)} minimise={() => minimise(w.id)} menu={(e) => windowMenu(w.id, e)}
-                    settle={app ? (p: Place) => hug(p, devicePixelRatio) : undefined} immersed={immersed === w.id}
+                    settle={app && iconFor(w.id) !== "racing" ? (p: Place) => hug(p, devicePixelRatio) : undefined} immersed={immersed === w.id}
                     buttons={app && <Round glyph="chip" label="Stop here and open in CPU Lab" act={() => void toLab(w.id)} />}>
-              {app ? <AppScreen surface={surface} shown={mine} active={active} machine={machine} cursor={iconFor(w.id) === "paint" ? "crosshair" : "default"} /> : body(w.id)}
+              {app ? <Display surface={surface} shown={mine} active={active} machine={machine} cursor={iconFor(w.id) === "paint" ? "crosshair" : "default"}
+                                sound={look.sound ? look.volume / 100 : 0} immersed={immersed === w.id} immerse={() => setImmersed(immersed ? null : w.id)} /> : body(w.id)}
             </Window>
           );
         })}
-        {immersed && <p className="leave" key={immersed}>Esc returns to the desktop</p>}
+        {immersed && <p className="leave" key={immersed}>{driving ? "Alt Enter returns" : "Esc returns"} to the desktop</p>}
       </div>
 
       {startOpen && <StartMenu files={files} tools={TOOLS} pinned={look.pinned} recent={look.recent} power={power} open={(f) => open(f)} tool={tool} pin={pin} close={() => setStart(false)} />}

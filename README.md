@@ -7,7 +7,7 @@ It has one processor and two workspaces:
 
 * **CPU Lab** shows how the processor works, down to single gates.
 * **V16 Computer** is the same processor as a small personal computer: a desktop with windows, files, a
-  terminal, editors, 14 games, an assembler and a compiler. The kernel and all these programs are V16
+  terminal, editors, 15 games including a 3D-style racing game, an assembler and a compiler. The kernel and all these programs are V16
   machine code. Pause any of them and look at the instruction it is executing.
 
 Switching between them never changes what is being executed.
@@ -43,6 +43,8 @@ Switching between them never changes what is being executed.
 | `docs/SYSTEM.md` | V16/OS: who does what, files, programs, services with examples, limits, tests |
 | `system/kernel.asm` | The kernel: self-test, files, loader, processes, services |
 | `docs/VC.md` | How to write programs, and the language VC |
+| `docs/RACING.md` | V16 Racing: what the V16 computes, what the laptop draws, the SCENE interface, benchmark, limits |
+| `apps/os/racing.vc`, `ui/src/race/` | The race on the V16, and the drawing of it on the laptop |
 | `v16/compiler.py`, `system/lib/` | VC to V16 assembly, and its libraries |
 | `apps/os/` | The programs of V16/OS |
 | `v16/system.py` | Builds the disk image, and reads the file system for tests and the desktop |

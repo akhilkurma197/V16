@@ -28,7 +28,7 @@ export interface CpuState {
 export interface Check { name: string; expected: number; actual: number; ok: boolean }
 export interface CacheLine { address: number; valid: boolean; dirty: boolean }
 
-export const UNITS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM", "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE"] as const;
+export const UNITS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM", "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE", "SCENE"] as const;
 export type Unit = (typeof UNITS)[number];
 
 /** Device registers as the engine holds them (engine/devices.hpp). */
@@ -41,6 +41,7 @@ export interface DeviceState {
   surface: number; show_row: number; draw_row: number; size: number; x: number; y: number; w: number; h: number; colour: number;
   requests: number[]; post: number; active: number; listen: number;
   line: number[]; line_count: number; line_lost: number; line_loop: number; line_cable: number; line_sent: number;
+  scene_shown: number; scene_kind: number;
 }
 
 /** One line of the kernel's table of processes. */
@@ -65,6 +66,9 @@ export type MouseEvents = [event: "move" | "press" | "release" | "wheel up" | "w
 /** What goes to the computer with the next stretch of time. */
 export interface Input { keys: [boolean, number][]; mouse: MouseEvents[]; requests: number[] }
 
+/** 256 words that a program shows together, and a table that changes rarely. Both as 16-bit words in base64. */
+export interface Scene { kind: number; shown: number; time: number; state: string; table: string | null }
+
 /** What somebody in front of the computer sees. */
 export interface Look {
   kind: "system" | "monitor" | "";  // what was booted, or "" for a single program from CPU Lab
@@ -73,6 +77,7 @@ export interface Look {
   video: string | null;             // 192 rows and 16 colours of the graphics controller, if they may have changed
   system: OsState | null;
   picture: string;                  // 1024 colours, one hexadecimal digit each
+  scene: Scene | null;              // what a program gave to the SCENE device
   text: string;                     // 512 cells, four hexadecimal digits each
   playing: number;                  // milliseconds of the note that are left
   devices: DeviceState;

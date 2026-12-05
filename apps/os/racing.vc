@@ -1,0 +1,1111 @@
+//! title: V16 Racing
+//! about: Race five rivals on three tracks, dry, wet or at night
+//! folder: /PROGRAMS/GAMES
+//! icon: racing
+//! kind: Racing
+//! keys: W A S D or arrows drive, Space handbrake, Shift and Q gears, C camera, R back to the road, P pauses, Esc leaves
+
+// Everything that decides the race happens here: forces, tyres, engine, gears, collisions, the other drivers, laps,
+// times and damage. The result of each thirtieth of a second goes to the SCENE device. What the laptop draws and
+// plays follows from that (docs/RACING.md).
+//
+// Units. Length: 1/16 m. Speed: 1/256 of that in each step of 1/30 s, so 1 m/s is 136.5. Acceleration: 1/16 of a
+// speed unit in each step, so 1 m/s2 is 72.8. Directions: 65536 is a full turn. Steering and slip: 1/1024 radian.
+
+use game;
+
+// ---------------------------------------------------------------- tables
+
+const CARS = 6, MOST = 400, HEAD = 32, RATE = 30, NONE = 0xFFFF;
+int car_names[] = "Falcon GT\0\0\0\0\0\0\0Brute V8\0\0\0\0\0\0\0\0Rallye 4\0\0\0\0\0\0\0\0Apex LM\0\0\0\0\0\0\0\0";
+// What makes the cars different. docs/RACING.md says how the numbers follow from mass, power, grip and lengths.
+const GRIP = 0, DOWN = 1, DRAG = 2, FRONT = 3, TURN_F = 4, TURN_R = 5, ARM_F = 6, ARM_R = 7, STOP = 8, BIAS = 9, PULL = 10, UP_AT = 11, RED_AT = 12, WET = 13;
+const CYLINDERS = 14, CURVE = 15, REVS = 16, DRIVE = 22, SPEC = 28;
+int specs[] = {
+    943, 131, 97, 128, 251, 251, 131, 131, 1036, 159, 0, 7900, 8200, 189, 8, 18, 177, 117, 86, 68, 54, 44, 1189, 786, 580, 453, 364, 297,
+    893, 82, 87, 136, 209, 236, 130, 147, 964, 159, 0, 6700, 7000, 179, 8, 0, 141, 94, 69, 54, 44, 36, 1081, 721, 534, 416, 339, 279,
+    929, 98, 100, 138, 215, 253, 116, 136, 1036, 154, 115, 7400, 7800, 215, 4, 0, 199, 132, 95, 73, 58, 47, 1350, 891, 645, 495, 391, 316,
+    886, 279, 124, 118, 250, 213, 147, 125, 1072, 148, 0, 8700, 9000, 195, 6, 18, 185, 124, 93, 73, 59, 49, 1282, 861, 641, 505, 411, 341};
+// Torque for each 512 revolutions, of 256: one engine for every speed, one for high speeds
+int torque[] = {90, 130, 165, 190, 212, 230, 244, 253, 256, 254, 249, 242, 233, 222, 208, 190, 168, 140,
+                60, 90, 118, 142, 164, 184, 201, 216, 229, 240, 248, 254, 256, 254, 249, 240, 226, 206};
+// Side force of a tyre for each 8 units of slip, of 256: it grows, is best at about 7 degrees, and falls
+int tyre[] = {0, 38, 74, 108, 138, 164, 186, 203, 218, 229, 238, 244, 249, 252, 254, 255, 256, 256, 255, 255, 254, 252, 251, 249, 248, 246, 244, 243, 241, 239, 238, 236, 234,
+              233, 231, 230, 228, 227, 225, 224, 223, 221, 220, 219, 218, 217, 215, 214, 213, 212, 211, 210, 209, 208, 207, 206, 205, 205, 204, 203, 202, 201, 201, 200, 199, 199};
+// What is left for the side when so many sixteenths of the grip already brake or push: a quarter of a circle
+int circle[] = {256, 255, 254, 251, 248, 243, 237, 230, 222, 212, 200, 186, 169, 149, 124, 89, 0};
+// How far the wheels turn at each 3.75 m/s
+int most_steer[] = {512, 512, 451, 280, 210, 174, 154, 141, 133, 127, 122, 119, 116, 114, 113, 111, 110, 110, 109, 108, 108, 107, 107, 106, 106, 106, 106, 106, 106, 106, 106, 106};
+int quarter16[] = {0, 1608, 3216, 4821, 6424, 8022, 9616, 11204, 12785, 14359, 15924, 17479, 19024, 20557, 22078, 23586, 25080, 26558, 28020, 29466, 30893, 32303, 33692,
+                   35062, 36410, 37736, 39040, 40320, 41576, 42806, 44011, 45190, 46341, 47464, 48559, 49624, 50660, 51665, 52639, 53581, 54491, 55368, 56212, 57022, 57798, 58538,
+                   59244, 59914, 60547, 61145, 61705, 62228, 62714, 63162, 63572, 63944, 64277, 64571, 64827, 65043, 65220, 65358, 65457, 65516, 65535, 65535};
+
+// ---------------------------------------------------------------- numbers
+
+// These are used so often that they are assembly. A signed product is put together from the high and the low byte:
+// a * b = (high byte of a) * 256 * b + (low byte of a) * b.
+int m8(int a, int b) {                                // a * b / 256, rounded; b between -256 and 256
+    asm "CMP  R1, 0;       JN   M8_MINUS"
+        "M8_PLUS: XOR R2, R0, 0x8000"
+        "SHR  R2, 8;       SUB  R2, R2, 128;  MUL  R2, R2, R1"
+        "AND  R0, R0, 255; MUL  R0, R0, R1;   ADD  R0, R0, 128;  SHR  R0, 8"
+        "ADD  R0, R0, R2;  RET"
+        "M8_MINUS: NEG R0"
+        "NEG  R1;          JMP  M8_PLUS";
+}
+int by_sin(int a) {                                   // a * sine / 65536 of the direction that was given to face()
+    asm "LOAD R2, [G_SIN_HIGH]; LOAD R3, [G_SIN_LOW]; LOAD R1, [G_SIN_MINUS]; JMP BY_BOTH";
+}
+int by_cos(int a) {
+    asm "LOAD R2, [G_COS_HIGH]; LOAD R3, [G_COS_LOW]; LOAD R1, [G_COS_MINUS]"
+        "BY_BOTH: CMP R1, 0"
+        "JZ   BY_PLUS;      NEG  R0"
+        "BY_PLUS: XOR R1, R0, 0x8000"
+        "SHR  R1, 8;        SUB  R1, R1, 128;  AND  R0, R0, 255"
+        "MUL  R0, R0, R2;   ADD  R0, R0, 128;  SHR  R0, 8"
+        "MUL  R2, R2, R1;   ADD  R0, R0, R2"
+        "MUL  R3, R3, R1;   XOR  R3, R3, 0x8000;  SHR R3, 8;  SUB R3, R3, 128"
+        "ADD  R0, R0, R3;   RET";
+}
+int under(int a, int b) {                             // without signs
+    asm "CMP R0, R1; LOADI R0, 1; JC UNDER; LOADI R0, 0" "UNDER: RET";
+}
+int amount(int a) { asm "CMP R0, 0; JN AMOUNT; RET" "AMOUNT: NEG R0" "RET"; }
+// Divided with a sign, rounded down
+int half(int a) { asm "XOR R0, R0, 0x8000; SHR R0, 1; SUB R0, R0, 0x4000; RET"; }
+int sixteenth(int a) { asm "XOR R0, R0, 0x8000; SHR R0, 4; SUB R0, R0, 0x0800; RET"; }
+int high(int a) { asm "XOR R0, R0, 0x8000; SHR R0, 8; SUB R0, R0, 128; RET"; }
+
+int limit(int v, int most) {                          // between -most and most
+    asm "ADD  R2, R0, R1;  SHL  R3, R2, 1;  JC   LIMIT_LOW"
+        "SUB  R2, R1, R0;  SHL  R2, 1;      JC   LIMIT_HIGH; RET"
+        "LIMIT_LOW: NEG R1"
+        "LIMIT_HIGH: MOV R0, R1"
+        "RET";
+}
+int toward(int v, int to, int step) { return v < to - step ? v + step : v > to + step ? v - step : to; }
+int root(int n) {                                     // of a number without sign
+    int r, bit;
+    r = 0;
+    for (bit = 0x4000; bit; bit = bit >> 2) {
+        if (!under(n, r + bit)) { n -= r + bit; r = (r >> 1) + bit; }
+        else r = r >> 1;
+    }
+    return r;
+}
+int faced = 1, sin_high, sin_low, sin_minus, cos_high, cos_low, cos_minus;
+int size_of(int h) {
+    int i, f;
+    h = h & 0x7FFF;
+    if (h & 0x4000) h = 0x8000 - h;
+    i = quarter16 + (h >> 8) * 2; f = h & 255;
+    return *i + ((i[1] - *i >> 3) * f >> 5);
+}
+void face(int h) {                                    // the direction for by_sin() and by_cos()
+    int s;
+    if (h == faced) return;
+    faced = h;
+    s = size_of(h); sin_high = s >> 8; sin_low = s & 255; sin_minus = h & 0x8000;
+    h += 0x4000;
+    s = size_of(h); cos_high = s >> 8; cos_low = s & 255; cos_minus = h & 0x8000;
+}
+
+// ---------------------------------------------------------------- the track
+
+// A point of the table every 8 m: place, height, direction, half the width, distance of both barriers, what stands there
+const PX = 0, PY = 1, PZ = 2, PH = 3, HALF = 4, LEFT = 5, RIGHT = 6, POINT = 8;
+int track[3232];                                      // the file: 32 words of head, then the points
+int tx[400], ty[400];                                 // its direction at each point, 256 is 1
+int path[400], pace[400];                             // the fastest line, to the left of the centre, and how fast it can be driven
+int lx[400], ly[400];                                 // the places of that line
+int points, loaded, line_ready, wet, track_names[51];
+int files[] = "/DATA/HARBOUR.TRK\0/DATA/NIGHT.TRK\0/DATA/ALPINE.TRK\0";
+
+int nth(int s, int n) { while (n) { if (!*s) n--; s += 2; } return s; }
+int point(int i) { asm "SHL R0, 4; ADD R0, R0, G_TRACK+64; RET"; }
+int round_to(int i) { return i >= points ? i - points : i < 0 ? i + points : i; }
+
+int load_track(int n) {
+    int i, p;
+    if (loaded == n + 1) return 1;
+    i = load_file(nth(files, n), track, 3232);
+    if (i == FAILED || track[0] != 0x5452 || track[1] > MOST) return 0;
+    points = track[1]; loaded = n + 1; line_ready = 0;
+    p = point(0);
+    for (i = 0; i < points; i++) {
+        face(p[PH]);
+        tx[i] = by_cos(257); ty[i] = by_sin(257);
+        lx[i] = p[PX]; ly[i] = p[PY]; path[i] = 0; pace[i] = 4000;
+        p += 2 * POINT;
+    }
+    return 1;
+}
+// The fastest line bends as little as the road allows. Each point moves to where the bend of its neighbours would
+// go on evenly, first with far neighbours, then with near ones.
+void smooth(int k) {
+    int i, a, b, c, d, dx, dy, o, p;
+    p = point(0);
+    a = points - 2 * k; b = points - k; c = k; d = 2 * k;
+    for (i = 0; i < points; i++) {
+        dx = (lx[b] - p[PX] + lx[c] - p[PX]) * 4 - (lx[a] - p[PX]) - (lx[d] - p[PX]);
+        dy = (ly[b] - p[PY] + ly[c] - p[PY]) * 4 - (ly[a] - p[PY]) - (ly[d] - p[PY]);
+        o = m8(dy, tx[i]) - m8(dx, ty[i]);
+        o = limit((o ^ 0x8000) / 6 - 5461, p[HALF] - 22);
+        path[i] = o;
+        lx[i] = p[PX] - m8(o, ty[i]); ly[i] = p[PY] + m8(o, tx[i]);
+        a++; b++; c++; d++;
+        if (a == points) a = 0;
+        if (b == points) b = 0;
+        if (c == points) c = 0;
+        if (d == points) d = 0;
+        p += 2 * POINT;
+    }
+}
+// How fast each bend can be taken with this grip and downforce, and from where the driver must brake for it.
+void find_pace(int s) {
+    int i, a, b, bend, v, grip_now, q, turn, slow;
+    grip_now = wet ? m8(s[GRIP], s[WET]) : s[GRIP];
+    grip_now -= (grip_now >> 3) + (grip_now >> 4);
+    for (i = 0; i < points; i++) {
+        a = round_to(i - 3); b = round_to(i + 3);
+        bend = m8(lx[i] - lx[a], half(ly[b] - ly[i])) - m8(ly[i] - ly[a], half(lx[b] - lx[i]));
+        bend = amount(bend) * 2 + 2;                // the sine of the bend, 576 would be 90 degrees
+        v = 4000;
+        for (turn = 0; turn < 2; turn++) {
+            q = (v >> 6) * (v >> 6) >> 6;
+            q = (grip_now + m8(q, s[DOWN])) * 16 / bend;
+            v = under(q, 256) ? root(q << 8) * 118 >> 2 : under(q, 900) ? 470 * root(q) : 14000;
+            if (v < 0 || v > 14000) v = 14000;
+        }
+        pace[i] = v;
+    }
+    slow = (grip_now >> 1) + (grip_now >> 3);                           // the square of the speed grows by so much in 8 m of braking
+    for (turn = 0; turn < 2; turn++) for (i = points - 1; i >= 0; i--) {
+        v = pace[i + 1 == points ? 0 : i + 1] >> 6;
+        v = root(v * v + slow) << 6;
+        if (v < pace[i]) pace[i] = v;
+    }
+}
+
+// ---------------------------------------------------------------- a car
+
+const X = 0, FX = 1, Y = 2, FY = 3, Z = 4, H = 5, U = 6, V = 7, R = 8, STEER = 9, RPM = 10, GEAR = 11, GAS = 12, BRAKE = 13, HAND = 14, HURT = 15;
+const PUSH = 16, SIDE = 17, SLIP_F = 18, SLIP_R = 19, LAP = 20, PLACE = 21, AT = 22, OFF = 23, ALONG = 24, FIN = 26, FIN_PART = 27, FLAGS = 28, CRASH = 29;
+const TYPE = 30, VX = 31, VY = 32, RX = 33, RY = 34, RR = 35, NEXT = 36, DONE = 37, SHIFT = 38, PASS = 39, STUCK = 40, SKILL = 41, SINCE = 42, SINCE_PART = 43;
+const FAST = 44, FAST_PART = 45, LAST = 46, LAST_PART = 47, CAR = 50;
+const BRAKING = 1, SPINNING = 2, LOCKED = 4, GRASS = 8, KERB = 16, WRONG = 32, OUT = 64, FINISHED = 128;
+int cars[300];
+int steps, going, assists, manual;                    // steps since the lights went green
+int lat, held_back;                                   // results of grip()
+
+int car_at(int i) { return cars + 100 * i; }
+
+// What one axle does with the force along the car that is asked of it. The same grip must also hold the car to the
+// side: `lat` is the part of 256 that is left for that.
+// With `help`, the computer of the car gives less gas or brake, so that enough is left for the angle the tyre has.
+int grip(int most, int along, int help, int angle) {
+    int a;
+    a = amount(along);
+    held_back = 0;
+    if (help) {
+        angle = amount(angle);
+        help = angle < 20 ? most - (most >> 3) : angle < 50 ? (most >> 1) + (most >> 3) : most >> 2;
+        if (a > help) { a = help; held_back = 1; along = along < 0 ? -a : a; }
+    } else if (a * 8 > most * 7) {                    // the wheels slide or spin
+        held_back = 1; lat = 70;
+        a = most - (most >> 2);
+        return along < 0 ? -a : a;
+    }
+    lat = circle[a * 16 / (most + 1)];
+    return along;
+}
+int slip(int w, int u) {                              // the angle between where a wheel points and where it goes
+    asm "SHR  R1, 6;        MOV  R2, R0;      CMP  R0, 0;   JN   SLIP_MINUS"
+        "SLIP_SIZE: CMP R2, 4096"
+        "JC   SLIP_1;       LOADI R2, 4095"
+        "SLIP_1: SHL R2, 4"
+        "DIV  R2, R2, R1;   CMP  R2, 1024;    JC   SLIP_2;  LOADI R2, 1023"
+        "SLIP_2: CMP R0, 0"
+        "MOV  R0, R2;       JN   SLIP_BACK;   RET"
+        "SLIP_BACK: NEG R0"
+        "RET"
+        "SLIP_MINUS: NEG R2"
+        "JMP  SLIP_SIZE";
+}
+int hold(int angle, int most) {                       // the side force of an axle against this slip
+    int a, t;
+    a = amount(angle);
+    if (a > 511) a = 511;
+    t = tyre + 2 * (a >> 3);
+    a = *t + (((t[1] - *t) * (a & 7) ^ 0x8000) >> 3) - 4096;
+    a = m8(most, a);
+    return angle < 0 ? a : -a;
+}
+
+void shift_gears(int c, int s, int u) {
+    int r, g;
+    g = c[GEAR];
+    r = m8(u, s[REVS + g]) * 4;
+    if (c[SHIFT]) c[SHIFT]--;
+    else if (!(manual && c == cars && !(c[FLAGS] & FINISHED))) {
+        if (r > s[UP_AT] && g < 5 && c[GAS] > 40) { c[GEAR] = g + 1; c[SHIFT] = 4; }
+        else if (g && m8(u, s[REVS - 1 + g]) * 4 < s[UP_AT] - 2100 + (c[GAS] >> 1)) { c[GEAR] = g - 1; c[SHIFT] = 2; }
+        r = m8(u, s[REVS + c[GEAR]]) * 4;
+    }
+    g = 900;                                          // the clutch slips until the wheels are fast enough
+    if (!going) g = 900 + c[GAS] * 21;
+    else if (!c[GEAR] && u < 1400) g = 900 + c[GAS] * 12;
+    if (r < g) r = g;
+    if (c[FLAGS] & SPINNING) r += 900;
+    if (r > s[RED_AT]) r = s[RED_AT];
+    c[RPM] = c[RPM] + half(r - c[RPM]);
+}
+
+// One step of a thirtieth of a second for one car.
+void drive(int c) {
+    int s, u, v, q, most, front, rear, f, r, help, ax, ay, slope, side_f, side_r, d, t, p, a;
+    s = specs + 2 * SPEC * c[TYPE];
+    p = point(c[AT]);
+    face(c[H]);
+    u = by_cos(c[VX]) + by_sin(c[VY]);
+    v = by_cos(c[VY]) - by_sin(c[VX]);
+    shift_gears(c, s, amount(u));
+    c[FLAGS] = c[FLAGS] & (WRONG | OUT | FINISHED);
+    help = assists || c != cars;
+
+    // grip: tyres, downforce, water, the ground
+    q = amount(u) >> 6;
+    q = q * q >> 6;
+    most = s[GRIP] + m8(q, s[DOWN]);
+    a = amount(c[OFF]);
+    if (wet) most = m8(most, s[WET]);
+    if (a > p[HALF] + 20) { most = m8(most, wet ? 120 : 148); c[FLAGS] |= GRASS; }
+    else if (a > p[HALF] - 10) { most = m8(most, wet ? 215 : 244); c[FLAGS] |= KERB; }
+    if (c[HURT] > 64) most -= most >> 4;
+    front = s[FRONT] - m8(c[PUSH], 10);               // braking presses the front wheels down
+    if (front > 200) front = 200;
+    if (front < 70) front = 70;
+    front = m8(most, front); rear = most - front;
+    front -= front >> 4;                              // the rear tyres are wider, so it rather slides over the front wheels
+
+    // the engine and the brakes
+    t = m8(s[DRIVE + c[GEAR]], torque[s[CURVE] + (c[RPM] >> 9)]);
+    t = m8(t, c[GAS]);
+    if (c[SHIFT] || c[RPM] >= s[RED_AT] - 40 || c[FLAGS] & OUT) t = 0;
+    t -= m8(t, c[HURT] >> 1);
+    if (!c[GAS] && u > 300) t = -(s[DRIVE + c[GEAR]] >> 4);
+    d = m8(s[STOP], c[BRAKE]);
+    if (d) {
+        c[FLAGS] |= BRAKING;
+        if (u < 60 && !c[GAS]) { t = u > -1300 ? -240 : 0; d = 0; }   // it goes backwards
+    }
+    if (u < 0 && c[GAS]) t = 500;
+    f = m8(d, s[BIAS]); r = d - f;
+    if (u < 0) { f = -f; r = -r; }
+    d = m8(t, s[PULL]);
+    f = grip(front, d - f, help, c[SLIP_F]); front = m8(front, lat);
+    if (held_back) c[FLAGS] |= LOCKED;
+    r = t - d - r;
+    if (c[HAND] && u > 100) { r = -(rear >> 1); rear = m8(rear, 84); c[FLAGS] |= LOCKED; }
+    else {
+        r = grip(rear, r, help, c[SLIP_R]); rear = m8(rear, lat);
+        if (held_back) c[FLAGS] |= t > 400 ? SPINNING : LOCKED;
+    }
+
+    // along the car: push, air, rolling, hill
+    ax = f + r;
+    a = m8(q, s[DRAG]) + 11;
+    if (c[FLAGS] & GRASS) a += 190;
+    slope = point(c[AT] + 1 == points ? 0 : c[AT] + 1);
+    slope = (slope[PZ] - p[PZ]) * 6;
+    if (c[FLAGS] & WRONG) slope = -slope;
+    if (u > 40) ax -= a + slope; else if (u < -40) ax += a - slope; else if (!c[GAS] && !c[BRAKE]) ax = -u * 8;
+    c[PUSH] = ax;
+
+    // to the side: the tyres push against their slip
+    if (u > 1000) {
+        a = slip(v + m8(c[R], s[ARM_F]), u) - c[STEER];
+        c[SLIP_F] = a;
+        side_f = hold(a, front);
+        a = slip(v - m8(c[R], s[ARM_R]), u);
+        c[SLIP_R] = a;
+        side_r = hold(a, rear);
+        ay = side_f + side_r;
+        ax -= m8(amount(side_f), amount(c[STEER]) >> 2);          // turned wheels also slow it down
+        c[RR] = c[RR] + m8(side_f * 2, s[TURN_F]) - m8(side_r * 2, s[TURN_R]);
+        c[R] = limit(c[R] + sixteenth(c[RR]), 2600); c[RR] = c[RR] & 15;
+    } else {                                          // slowly the wheels roll where they point
+        a = (amount(u) >> 2) * (amount(c[STEER]) >> 1) / 130;
+        if ((u ^ c[STEER]) < 0) a = -a;
+        c[R] = toward(c[R], a, 90); c[RR] = 0;
+        a = m8(c[R], s[ARM_R]);                       // the rear axle does not move to the side
+        c[SLIP_F] = 0; c[SLIP_R] = amount(v) > 250 ? 200 : 0;
+        ay = limit(limit(a - v, 4000) * 8, front + rear);
+    }
+    c[SIDE] = ay;
+
+    // forces change the speed, the speed changes the place
+    a = c[RX] + by_cos(ax) - by_sin(ay); c[VX] = c[VX] + sixteenth(a); c[RX] = a & 15;
+    a = c[RY] + by_sin(ax) + by_cos(ay); c[VY] = c[VY] + sixteenth(a); c[RY] = a & 15;
+    if (u < 60 && u > -60 && !c[GAS] && !c[BRAKE]) { c[VX] = 0; c[VY] = 0; c[R] = 0; }
+    c[U] = u; c[V] = v;
+    c[H] += c[R];
+    a = c[FX] + (c[VX] & 255); c[X] = c[X] + high(c[VX]) + (a >> 8); c[FX] = a & 255;
+    a = c[FY] + (c[VY] & 255); c[Y] = c[Y] + high(c[VY]) + (a >> 8); c[FY] = a & 255;
+}
+
+void hit(int c, int hard) {
+    if (hard > c[CRASH]) c[CRASH] = hard;
+    if (hard > 350) c[HURT] = smaller(256, c[HURT] + (hard - 250 >> 5));
+}
+
+// Where on the track the car is: nearest point, how far past it, how far left of the centre. Then the barriers.
+void locate(int c) {
+    int i, p, dx, dy, turns, e, n, v;
+    i = c[AT]; e = 0;
+    for (turns = 0; turns < 4; turns++) {
+        p = point(i);
+        dx = c[X] - p[PX]; dy = c[Y] - p[PY];
+        e = m8(dx, tx[i]) + m8(dy, ty[i]);
+        if (e > 64) { i++; c[DONE] = c[DONE] + 1; if (i == points) i = 0; passed(c, i, e - 128); }
+        else if (e < -64) { i--; c[DONE] = c[DONE] - 1; if (i < 0) i = points - 1; }
+        else break;
+    }
+    p = point(i);
+    n = m8(c[Y] - p[PY], tx[i]) - m8(c[X] - p[PX], ty[i]);
+    c[AT] = i; c[ALONG] = limit(e, 64);
+    e = m8(c[VX], tx[i]) + m8(c[VY], ty[i]);
+    if (e < -300) c[FLAGS] |= WRONG; else if (e > 100) c[FLAGS] = c[FLAGS] & ~WRONG;
+    v = 0;
+    if (n > p[LEFT] - 18) v = n - p[LEFT] + 18;
+    else if (n < 18 - p[RIGHT]) v = n + p[RIGHT] - 18;
+    if (v) {                                          // it touches a barrier: back inside, and the speed into it is lost
+        c[X] = c[X] + m8(v, ty[i]); c[Y] = c[Y] - m8(v, tx[i]);
+        n -= v;
+        e = m8(c[VY], tx[i]) - m8(c[VX], ty[i]);
+        if ((e ^ v) >= 0) {
+            c[VX] = c[VX] - sixteenth(half(c[VX])); c[VY] = c[VY] - sixteenth(half(c[VY]));
+            dx = e + half(half(e));                   // a quarter of it comes back
+            c[VX] = c[VX] + m8(dx, ty[i]); c[VY] = c[VY] - m8(dx, tx[i]);
+            c[R] = limit(half(c[R]), 500) - limit(sixteenth(e), 160);
+            hit(c, amount(e));
+        }
+    }
+    c[OFF] = n;
+    v = point(i + 1 == points ? 0 : i + 1);
+    c[Z] = p[PZ] + m8(v[PZ] - p[PZ], c[ALONG] * 2);
+}
+
+// Two cars that overlap are moved apart and exchange the speed with which they meet.
+void shove(int c, int by, int side) {
+    if (side) { c[X] = c[X] - by_sin(by); c[Y] = c[Y] + by_cos(by); }
+    else { c[X] = c[X] + by_cos(by); c[Y] = c[Y] + by_sin(by); }
+}
+void touch(int a, int b) {
+    int dx, dy, f, w, over_f, over_w, v;
+    dx = b[X] - a[X]; dy = b[Y] - a[Y];
+    if (dx > 80 || dx < -80 || dy > 80 || dy < -80) return;
+    face(a[H]);
+    f = by_cos(dx) + by_sin(dy); w = by_cos(dy) - by_sin(dx);
+    over_f = 74 - amount(f); over_w = 31 - amount(w);
+    if (over_f <= 0 || over_w <= 0) return;
+    dx = b[VX] - a[VX]; dy = b[VY] - a[VY];
+    if (over_w < over_f) {                            // side by side
+        v = by_cos(dy) - by_sin(dx);
+        over_w = (over_w >> 1) + 1;
+        if (w < 0) over_w = -over_w;
+        shove(a, -over_w, 1); shove(b, over_w, 1);
+        if ((v ^ w) >= 0) return;                     // they already move apart
+        v = m8(v, 154);
+        a[VX] = a[VX] - by_sin(v); a[VY] = a[VY] + by_cos(v);
+        b[VX] = b[VX] + by_sin(v); b[VY] = b[VY] - by_cos(v);
+        dx = limit(sixteenth(v), 90);
+        if (f < 0) dx = -dx;
+        a[R] += dx; b[R] += dx;
+    } else {
+        v = by_cos(dx) + by_sin(dy);
+        over_f = (over_f >> 1) + 1;
+        if (f < 0) over_f = -over_f;
+        shove(a, -over_f, 0); shove(b, over_f, 0);
+        if ((v ^ f) >= 0) return;
+        v = m8(v, 154);
+        a[VX] = a[VX] + by_cos(v); a[VY] = a[VY] + by_sin(v);
+        b[VX] = b[VX] - by_cos(v); b[VY] = b[VY] - by_sin(v);
+    }
+    hit(a, amount(v)); hit(b, amount(v));
+}
+
+void put_on_road(int c, int i, int off) {
+    int p, j;
+    p = point(i);
+    c[AT] = i; c[ALONG] = 0; c[OFF] = off;
+    c[X] = p[PX] - m8(off, ty[i]); c[Y] = p[PY] + m8(off, tx[i]); c[Z] = p[PZ];
+    c[H] = p[PH];
+    for (j = VX; j <= RR; j++) c[j] = 0;
+    c[U] = 0; c[V] = 0; c[R] = 0; c[CRASH] = 0; c[FX] = 0; c[FY] = 0; c[STEER] = 0; c[GEAR] = 0; c[STUCK] = 0; c[PASS] = 0; c[RPM] = 900;
+    c[FLAGS] = c[FLAGS] & ~WRONG;
+}
+
+// ---------------------------------------------------------------- the rules of the race
+
+const CIRCUIT = 0, TRIAL = 1, RUSH = 2;               // modes
+const SAY_GO = 1, SAY_LAP = 2, SAY_LAST = 3, SAY_CHECK = 4, SAY_BEST = 5, SAY_DONE = 6, SAY_LATE = 7, SAY_RESET = 8, SAY_SECTOR = 9;
+int mode, which, model, laps, weather, hour;          // what was chosen. weather: 0 dry, 1 rain. hour: 0 day, 1 evening, 2 night
+int many, count_down, say, said, left, allowed[3], order[6], split, over_at, award;
+int sector_best[3], sector_start;
+
+void speak(int what) { say = what; said = steps; }
+
+// The car reached point i, `past` beyond the point before it. Checkpoints count only in their order.
+void passed(int c, int i, int past) {
+    int n, v, part;
+    n = c[NEXT];
+    if (i != (n ? track[1 + n] : 0) || !going || c[FLAGS] & (FINISHED | OUT)) return;
+    part = (past + 64 << 8) / ((amount(c[U]) >> 8) + 1);            // how much of this step was after the line
+    part = under(255, part) ? 0 : 255 - part;
+    c[NEXT] = n == 2 ? 0 : n + 1;
+    if (c == cars) {
+        v = steps - sector_start;
+        if (n || c[LAP]) {
+            n = n ? n - 1 : 2;
+            split = sector_best[n] ? v - sector_best[n] : 0;
+            if (!sector_best[n] || v < sector_best[n]) sector_best[n] = v;
+            if (mode == RUSH) { left += allowed[n == 2 ? 0 : n + 1]; speak(SAY_CHECK); } else speak(SAY_SECTOR);
+        }
+        sector_start = steps;
+    }
+    if (i) return;
+    if (c[LAP]) {                                     // a lap is complete
+        c[LAST] = steps - c[SINCE]; c[LAST_PART] = part - c[SINCE_PART];
+        if (c[LAST_PART] < 0) { c[LAST_PART] = c[LAST_PART] + 256; c[LAST]--; }
+        if (!c[FAST] || c[LAST] < c[FAST] || c[LAST] == c[FAST] && c[LAST_PART] < c[FAST_PART]) {
+            c[FAST] = c[LAST]; c[FAST_PART] = c[LAST_PART];
+            if (c == cars && mode == TRIAL) keep_ghost();
+        }
+    }
+    c[SINCE] = steps; c[SINCE_PART] = part;
+    c[LAP] = c[LAP] + 1;
+    if (c == cars) {
+        ghost_n = 0;
+        if (c[LAP] > 1 && c[LAP] <= laps && mode != RUSH) speak(c[LAP] == laps && mode != TRIAL ? SAY_LAST : SAY_LAP);
+        if (c[FAST]) record();
+    }
+    if (c[LAP] > laps && mode != TRIAL) {
+        c[FIN] = steps; c[FIN_PART] = part; c[FLAGS] |= FINISHED;
+        if (c == cars) { over_at = steps; speak(SAY_DONE); }
+    }
+}
+
+void rank() {                                         // who is where
+    int i, j, c, n, o;
+    c = cars;
+    for (i = 0; i < many; i++) {
+        n = 1; o = cars;
+        for (j = 0; j < many; j++) {
+            if (j != i)
+                if (c[FIN]) { if (o[FIN] && (o[FIN] < c[FIN] || o[FIN] == c[FIN] && (o[FIN_PART] < c[FIN_PART] || o[FIN_PART] == c[FIN_PART] && j < i))) n++; }
+                else if (o[FIN] || o[DONE] > c[DONE] || o[DONE] == c[DONE] && (o[ALONG] > c[ALONG] || o[ALONG] == c[ALONG] && j < i)) n++;
+            o += 2 * CAR;
+        }
+        c[PLACE] = n;
+        order[n - 1] = i;
+        c += 2 * CAR;
+    }
+}
+
+// ---------------------------------------------------------------- the other drivers
+
+int level;                                            // 0 easy to 2 hard
+int bend_of[] = {226, 240, 252};
+void rival(int c) {
+    int u, j, p, o, i, gap, near, other, dx, dy, f, w, aim, want, a;
+    u = c[U];
+    want = m8(pace[round_to(c[AT] + 1 + (amount(u) >> 12))], c[SKILL]);
+    if (c[FLAGS] & FINISHED) want = want >> 1;
+
+    // who is in front, and is there room beside them?
+    near = 0x7FFF; other = 0; aim = path[c[AT]];             // a car ahead counts from further away the faster we close in
+    p = point(c[AT]);
+    p = p[HALF] - 22;
+    o = cars - 2 * CAR;
+    for (i = 0; i < many; i++) {
+        o += 2 * CAR;
+        if (o == c) continue;
+        gap = o[DONE] - c[DONE];
+        while (gap > points >> 1) gap -= points;      // somebody who is a lap behind or ahead is in the way too
+        while (gap < -(points >> 1)) gap += points;
+        if (gap < -1 || gap > 10) continue;
+        gap = gap * 128 + o[ALONG] - c[ALONG];
+        a = o[OFF] - c[OFF];
+        if (gap > -84 && gap < 84) {                  // beside: do not turn into them
+            if (a > 0) { if (aim > o[OFF] - 42) aim = o[OFF] - 42; }
+            else if (aim < o[OFF] + 42) aim = o[OFF] + 42;
+        } else {
+            dx = u - o[U];
+            if (gap > 0 && gap < near && dx > -60 && gap < 480 + (dx > 0 ? dx >> 2 : 0)) { near = gap; other = o; }
+        }
+    }
+    if (other) {
+        a = other[OFF];
+        if (amount(a - aim) < 42) aim = a > 0 ? a - 46 : a + 46;      // past them, where there is more road
+        dx = u - other[U];
+        if (near < 190 + (dx > 0 ? dx >> 2 : 0) && amount(a - c[OFF]) < 34) want = smaller(want, other[U] - 40);
+    }
+    aim = limit(aim, p) - path[c[AT]];
+    if (amount(aim) > 40) want -= want >> 4;
+    c[PASS] = toward(c[PASS], aim, 10);
+
+    // steer at a point of the line ahead
+    j = round_to(c[AT] + 2 + (amount(u) >> 11));
+    p = point(j);
+    a = limit(path[j] + c[PASS], p[HALF] - 22);
+    dx = p[PX] - m8(a, ty[j]) - c[X]; dy = p[PY] + m8(a, tx[j]) - c[Y];
+    face(c[H]);
+    f = by_cos(dx) + by_sin(dy); w = by_cos(dy) - by_sin(dx);
+    a = amount(w);
+    if (f < 64) a = 400;                              // it looks the wrong way
+    else {
+        if (a > 900) a = 900;
+        a = a * 64 / f;
+        a = (a > 60 ? 60 : a) * 1000 / (f >> 1);
+    }
+    if (w < 0) a = -a;
+    a = limit(a, most_steer[amount(u) >> 9]);
+    if (u > 1000) a += m8(slip(c[V] + m8(c[R], 130), u), 190);        // into the slide
+    c[STEER] = toward(c[STEER], limit(a, 512), 110);
+
+    // gas and brake
+    a = want - u;
+    c[HAND] = 0;
+    if (a > 0) { c[GAS] = a > 100 ? 256 : 56 + a * 2; c[BRAKE] = 0; }
+    else { c[GAS] = 0; c[BRAKE] = a < -128 ? 256 : a < -30 ? -a * 2 : 0; }
+    if (amount(c[SLIP_R]) > 110) c[GAS] = c[GAS] >> 2;
+    if (u < 300 && !(c[FLAGS] & FINISHED)) { c[STUCK]++; if (c[STUCK] > 45) put_on_road(c, c[AT], 0); }
+    else c[STUCK] = 0;
+}
+
+// ---------------------------------------------------------------- the driver in front of the screen
+
+// Forward, brake, left, right, handbrake, gear up, gear down, camera, back to the road, look back. 14 is the Shift key.
+int bound[] = {'w', 's', 'a', 'd', ' ', 14, 'q', 'c', 'r', 'b'};
+int camera, stick, show_line, behind, paused;
+int asked(int i) { return held(bound[i]) || held(i + 1); }            // the arrows have codes 1 to 4
+
+void driver(int c) {
+    int s, a;
+    s = 0;
+    if (asked(2)) s = 256;
+    if (asked(3)) s -= 256;
+    if (stick && !s) {
+        s = 128 - mouse_x();
+        s = amount(s) < 6 ? 0 : limit(s * 2 + half(s), 256);
+    }
+    c[GAS] = toward(c[GAS], asked(0) ? 256 : 0, 52);
+    c[BRAKE] = toward(c[BRAKE], asked(1) ? 256 : 0, 64);
+    c[HAND] = held(bound[4]);
+    behind = held(bound[9]);
+    a = m8(most_steer[amount(c[U]) >> 9], s);
+    if (c[U] > 1000) a += m8(slip(c[V] + m8(c[R], 130), c[U]), assists ? 190 : 110);          // the wheels turn into a slide by themselves
+    a = limit(a, 512);
+    c[STEER] = toward(c[STEER], a, (amount(a - c[STEER]) >> 2) + 8);
+}
+void change_gear(int by) {
+    int c, g;
+    c = cars; g = c[GEAR] + by;
+    if (!manual || g < 0 || g > 5) return;
+    if (by < 0 && m8(amount(c[U]), specs[SPEC * c[TYPE] + REVS + g]) * 4 > specs[SPEC * c[TYPE] + RED_AT] + 300) return;       // the engine would break
+    c[GEAR] = g; c[SHIFT] = 3;
+}
+
+// ---------------------------------------------------------------- best laps, choices and the ghost
+
+const GHOST = 400;                                    // samples, three in a second
+int ghost_now[1200], ghost_best[1200];
+int ghost_n, ghost_length, ghost_of, ghost_x, ghost_y, ghost_h;
+int kept[48];                                         // 0 version, 2 to 13 best laps: steps, part, car, spare. 14 points. 16 what was chosen
+int kept_file[] = "/DATA/RACING.HI";
+
+void keep() {
+    int i;
+    kept[0] = 2;
+    kept[16] = mode; kept[17] = which; kept[18] = model; kept[19] = laps; kept[20] = level; kept[21] = weather; kept[22] = hour;
+    kept[23] = assists; kept[24] = manual; kept[25] = stick; kept[26] = camera; kept[27] = show_line;
+    for (i = 0; i < 10; i++) kept[28 + i] = bound[i];
+    save_file(kept_file, kept, 48);
+}
+void remember() {
+    int i;
+    mode = 0; which = 0; model = 0; laps = 3; level = 1; assists = 1; show_line = 1;
+    i = load_file(kept_file, kept, 48);
+    if (i != 48 || kept[0] != 2) { clear(kept, 48); return; }
+    mode = kept[16] % 3; which = kept[17] % 3; model = kept[18] & 3; laps = kept[19] & 15; level = kept[20] % 3; weather = kept[21] & 1; hour = kept[22] % 3;
+    assists = kept[23]; manual = kept[24]; stick = kept[25]; camera = kept[26] & 3; show_line = kept[27];
+    for (i = 0; i < 10; i++) bound[i] = kept[28 + i];
+}
+void record() {
+    int k, c;
+    c = cars;
+    k = kept + 4 + 8 * which;
+    if (*k && (*k < c[FAST] || *k == c[FAST] && k[1] <= c[FAST_PART])) return;
+    *k = c[FAST]; k[1] = c[FAST_PART]; k[2] = model;
+    speak(SAY_BEST);
+}
+void keep_ghost() {
+    if (ghost_n >= GHOST) return;
+    move_words(ghost_best, ghost_now, ghost_n * 3);
+    ghost_length = ghost_n; ghost_of = which;
+}
+int between(int d, int part) { return d < 0 ? -(-d * part / 10) : d * part / 10; }
+void ghost() {                                        // it drives the best lap once more beside you
+    int i, part, g;
+    ghost_x = 0x7FFF;
+    if (!cars[LAP]) return;
+    i = steps - cars[SINCE];
+    part = i % 10; i = i / 10;
+    if (!part && ghost_n == i && i < GHOST) {
+        g = ghost_now + 6 * i;
+        *g = cars[X]; g[1] = cars[Y]; g[2] = cars[H];
+        ghost_n = i + 1;
+    }
+    if (i + 1 >= ghost_length || ghost_of != which) return;
+    g = ghost_best + 6 * i;
+    ghost_x = *g + between(g[3] - *g, part); ghost_y = g[1] + between(g[4] - g[1], part); ghost_h = g[2] + between(g[5] - g[2], part);
+}
+
+// ---------------------------------------------------------------- the scene device
+
+// 256 words that change together, then a table. The laptop draws and plays what it finds there, and nothing else.
+// SCENE_KIND F8D0, SCENE_AT F8D2, SCENE_DATA F8D4, SCENE_SHOW F8D6, SCENE_MARK F8D8
+const MENU = 0, KEYS = 1, WORKING = 2, RACE = 3, RESULT = 4;          // screens
+int mine;                                             // if SCENE_MARK is another number, another program wrote its table
+int screen, row, ready, waiting, voices[12], table_wanted;
+
+void send(int from, int words) { while (words) { *0xF8D4 = *from; from += 2; words--; } }
+void put(int v) { *0xF8D4 = v; }
+void send_table() {                                   // what stays the same during a race
+    int i;
+    *0xF8D8 = 0;                                      // nobody may read the table while it changes
+    *0xF8D2 = 256;
+    send(track, HEAD + points * POINT);
+    *0xF8D2 = 3488;
+    send(car_names, 64);
+    send(specs, 4 * SPEC);
+    *0xF8D2 = 3664;
+    for (i = 0; i < points; i++) *0xF8D4 = path[i] << 8 | pace[i] >> 7;
+    *0xF8D8 = mine;
+    table_wanted = 0;
+}
+// Sounds follow from the state of the cars: a pitch or a loudness for each of twelve voices.
+void hear() {
+    int c, a, i, o, d, near, p, s;
+    if (steps & 1) return;
+    c = cars; s = specs + 2 * SPEC * c[TYPE];
+    voices[0] = c[RPM] / 120 * s[CYLINDERS] + c[RPM] % 120 * s[CYLINDERS] / 120;       // ignitions in a second
+    voices[1] = 70 + (c[GAS] * 11 >> 4);
+    a = larger(amount(c[SLIP_F]), amount(c[SLIP_R])) - 70;
+    if (a < 0) a = 0;
+    if (c[FLAGS] & (LOCKED | SPINNING) && amount(c[U]) + amount(c[V]) > 300) a += 90;
+    if (c[FLAGS] & GRASS) a = 0;
+    voices[2] = smaller(255, a * 2);
+    voices[3] = c[FLAGS] & BRAKING && c[U] > 500 ? c[BRAKE] >> 1 : 0;
+    voices[4] = smaller(255, amount(c[U]) >> 6);
+    voices[5] = c[FLAGS] & (GRASS | KERB) ? smaller(255, amount(c[U]) >> 4) : 0;
+    voices[6] = smaller(255, c[CRASH] >> 3);
+    voices[7] = wet ? 150 : 0;
+    near = 1600; p = 0;
+    for (i = 1; i < many; i++) {                      // the nearest other engine
+        o = car_at(i);
+        d = amount(o[X] - c[X]); a = amount(o[Y] - c[Y]);
+        d = d > a ? d + (a >> 1) : a + (d >> 1);
+        if (d >= 0 && d < near) { near = d; p = o; }
+    }
+    voices[8] = 0; voices[9] = 0; voices[10] = 0;
+    if (p) {
+        voices[8] = p[RPM] / 120 * specs[SPEC * p[TYPE] + CYLINDERS];
+        voices[9] = 255 - near / 7;
+        face(c[H]);
+        voices[10] = limit(by_cos(p[Y] - c[Y]) - by_sin(p[X] - c[X]), 127);
+    }
+    voices[11] = going && steps < 22 ? 880 : 0;       // the lights
+    if (count_down && count_down < 92 && count_down % 30 > 20) voices[11] = 440;
+}
+void show() {
+    int i, c, k;
+    if (table_wanted || *0xF8D8 != mine) send_table();
+    *0xF8D2 = 0;
+    *0xF8D4 = 1; *0xF8D4 = screen; *0xF8D4 = steps; *0xF8D4 = row; *0xF8D4 = mode; *0xF8D4 = which; *0xF8D4 = model; *0xF8D4 = laps;
+    *0xF8D4 = level; *0xF8D4 = weather; *0xF8D4 = hour; *0xF8D4 = count_down; *0xF8D4 = camera | behind << 3; *0xF8D4 = many;
+    *0xF8D4 = paused | assists << 1 | manual << 2 | stick << 3 | show_line << 4 | going << 5;
+    *0xF8D4 = ready; *0xF8D4 = kept[14]; send(cars + 2 * SINCE, 2); send(cars + 2 * LAST, 2); send(cars + 2 * FAST, 2);
+    send(kept + 4 + 8 * which, 3);
+    *0xF8D4 = left; *0xF8D4 = say; *0xF8D4 = said; *0xF8D4 = split; *0xF8D4 = award; *0xF8D4 = waiting;
+    *0xF8D4 = mode == TRIAL && going ? ghost_x : 0x7FFF; *0xF8D4 = ghost_y; *0xF8D4 = ghost_h; *0xF8D4 = over_at;
+    send(order, 6); send(bound, 10); send(voices, 12);
+    *0xF8D2 = 72;
+    c = cars;
+    for (i = 0; i < many; i++) {
+        *0xF8D4 = *c; *0xF8D4 = c[FX] | c[FY] << 8; *0xF8D4 = c[Y]; *0xF8D4 = c[Z]; *0xF8D4 = c[H]; *0xF8D4 = c[U]; *0xF8D4 = c[V]; *0xF8D4 = c[R];
+        *0xF8D4 = c[STEER]; *0xF8D4 = c[RPM]; *0xF8D4 = c[GEAR] | c[FLAGS] << 8; *0xF8D4 = c[GAS]; *0xF8D4 = c[BRAKE]; *0xF8D4 = c[HURT];
+        *0xF8D4 = c[PUSH]; *0xF8D4 = c[SIDE]; *0xF8D4 = c[SLIP_R]; *0xF8D4 = c[LAP]; *0xF8D4 = c[PLACE]; *0xF8D4 = c[AT]; *0xF8D4 = c[OFF];
+        *0xF8D4 = c[TYPE] | c[HAND] << 8; *0xF8D4 = c[FIN]; *0xF8D4 = c[FIN_PART];
+        c += 2 * CAR;
+    }
+    *0xF8D6 = 1;
+}
+
+// ---------------------------------------------------------------- the V16's own picture
+
+// The laptop draws the race in three dimensions. The V16 draws what it can in time: its menus, and a map with numbers.
+int old_x[6], old_y[6], old_at[6];
+int map_x(int x) { return ((x ^ 0x8000) >> 7) - 168; }
+int map_y(int y) { return 366 - ((y ^ 0x8000) >> 7); }
+void a_time(int x, int y, int ticks, int part, int colour) {          // 1:23.456
+    int ms;
+    ms = ticks % RATE * 33 + ticks % RATE / 3 + (part >> 3);
+    ticks = ticks / RATE;
+    number_at(x, y, ticks / 60, 1, colour);
+    letter(x + 6, y, ':', colour);
+    number_at(x + 12, y, ticks % 60, 2, colour);
+    letter(x + 24, y, '.', colour);
+    number_at(x + 30, y, ms, 3, colour);
+}
+void road_dot(int i) {
+    int p;
+    p = point(round_to(i));
+    fill(map_x(*p), map_y(p[PY]), 2, 2, GREY);
+}
+void draw_map() {
+    int i;
+    fill(0, 0, 256, 192, BLACK);
+    for (i = 0; i < points; i++) road_dot(i);
+    for (i = 0; i < CARS; i++) old_at[i] = NONE;
+    fill(map_x(track[HEAD + PX]), map_y(track[HEAD + PY]) - 2, 2, 6, WHITE);
+    text(4, 4, track_names + 34 * which, WHITE + CLEAR);
+    text(190, 40, "km/h", GREY + CLEAR);
+    text(190, 58, "Gear", GREY + CLEAR); text(190, 76, "Place", GREY + CLEAR); text(190, 94, "Lap", GREY + CLEAR);
+    text(190, 112, "Time", GREY + CLEAR); text(190, 142, "Damage", GREY + CLEAR);
+}
+void draw_race() {                                    // a part of it in each step
+    int c, i, x, y;
+    i = steps + count_down & 7;
+    if (i < many) {
+        c = car_at(i);
+        if (old_at[i] != NONE) {
+            fill(old_x[i], old_y[i], 3, 3, BLACK);
+            x = old_at[i];
+            road_dot(x - 1); road_dot(x); road_dot(x + 1);
+        }
+        x = map_x(*c); y = map_y(c[Y]);
+        old_x[i] = x; old_y[i] = y; old_at[i] = c[AT];
+        fill(x, y, 3, 3, i ? RED : YELLOW);
+    } else if (i == 6) {
+        letters(2);
+        number_at(190, 22, m8(amount(cars[U]), 7) - (amount(cars[U]) >> 10), 3, WHITE);
+        letters(1);
+        letter(226, 58, '1' + cars[GEAR], WHITE); letter(226, 76, '0' + cars[PLACE], YELLOW); number_at(226, 94, cars[LAP], 1, WHITE);
+    } else if (i == 7) {
+        a_time(190, 124, steps - cars[SINCE], 0, WHITE);
+        number_at(190, 154, cars[HURT] * 100 >> 8, 3, cars[HURT] > 128 ? RED : SILVER);
+    }
+}
+
+int modes[] = "Circuit race\0Time trial\0Checkpoint rush\0";
+int levels[] = "Easy\0Normal\0Hard\0";
+int skies[] = "Dry\0Rain\0";
+int hours_of[] = "Day\0Evening\0Night\0";
+int offs[] = "Off\0On\0";
+int gears_of[] = "Automatic\0By hand\0";
+int sticks[] = "Keys\0Mouse or stick\0";
+int menu_words[] = "START\0Mode\0Track\0Car\0Laps\0Rivals\0Weather\0Light\0Controls\0";
+int key_words[] = "Accelerate\0Brake, reverse\0Left\0Right\0Handbrake\0Gear up\0Gear down\0Camera\0Back to the road\0Look back\0Assists\0Gears\0Steering\0Racing line\0Back\0";
+int key_text[2];
+int key_name(int k) {
+    if (k == ' ') return "Space";
+    if (k == 14) return "Shift";
+    if (k == KEY_ENTER) return "Enter";
+    if (k == KEY_TAB) return "Tab";
+    if (k <= 4) return nth("Up\0Down\0Left\0Right\0", k - 1);
+    key_text[0] = upper(k); key_text[1] = 0;
+    return key_text;
+}
+void menu_row(int i) {
+    int y, colour, s;
+    y = 34 + 14 * i; colour = i == row ? BLACK + 16 * YELLOW : SILVER;
+    fill(20, y - 2, 216, 12, i == row ? YELLOW : BLACK);
+    text(28, y, nth(menu_words, i), colour);
+    s = 0;
+    if (i == 1) s = nth(modes, mode);
+    if (i == 2) s = track_names + 34 * which;
+    if (i == 3) s = car_names + 32 * model;
+    if (i == 4) number_at(120, y, laps, 1, colour);
+    if (i == 5) s = nth(levels, level);
+    if (i == 6) s = nth(skies, weather);
+    if (i == 7) s = nth(hours_of, hour);
+    if (s) text(120, y, s, colour);
+}
+void key_row(int i) {
+    int y, colour, s;
+    y = 22 + 11 * i; colour = i == row ? BLACK + 16 * YELLOW : SILVER;
+    fill(20, y - 1, 216, 10, i == row ? YELLOW : BLACK);
+    text(28, y, nth(key_words, i), colour);
+    s = 0;
+    if (i < 10) s = waiting == i + 1 ? "Press a key" : key_name(bound[i]);
+    if (i == 10) s = nth(offs, assists);
+    if (i == 11) s = nth(gears_of, manual);
+    if (i == 12) s = nth(sticks, stick);
+    if (i == 13) s = nth(offs, show_line);
+    if (s) text(140, y, s, colour);
+}
+void draw_menu() {
+    int i;
+    fill(0, 0, 256, 192, BLACK);
+    if (screen == KEYS) { centred(8, "CONTROLS", YELLOW + CLEAR); for (i = 0; i < 15; i++) key_row(i); return; }
+    letters(2); centred(6, "V16 RACING", YELLOW + CLEAR); letters(1);
+    for (i = 0; i < 9; i++) menu_row(i);
+    centred(170, "Arrows choose, Enter starts, Esc leaves", GREY + CLEAR);
+}
+
+// ---------------------------------------------------------------- menus
+
+int step_at, spare;                                   // `spare`: pictures that were not needed, which shows the load
+void next_step() {                                    // waits for the next thirtieth of a second
+    if (*0xF804 - step_at >= 2) { step_at = *0xF804; return; }        // too late: time goes on from here
+    while (*0xF804 - step_at < 2) { spare++; frame(); }
+    step_at += 2;
+}
+
+int laps_of[] = {2, 3, 5, 8};
+void show_car() {                                     // the chosen car stands on the start of the chosen track
+    clear(cars, CAR);
+    cars[TYPE] = model; cars[PLACE] = 1;
+    put_on_road(cars, 0, 0);
+    clear(voices, 12);
+}
+void adjust(int by) {                                 // the chosen line gets its next value
+    int i;
+    if (row == 1) mode = (mode + by + 3) % 3;
+    if (row == 2) { which = (which + by + 3) % 3; load_track(which); table_wanted = 1; }
+    if (row == 3) model = model + by & 3;
+    if (row == 4) { i = 0; while (i < 3 && laps_of[i] != laps) i++; laps = laps_of[i + by & 3]; }
+    if (row == 5) level = (level + by + 3) % 3;
+    if (row == 6) weather = !weather;
+    if (row == 7) hour = (hour + by + 3) % 3;
+    menu_row(row);
+    show_car();
+}
+int menu() {                                          // 1 starts a race, 0 leaves
+    int e, k, rows, old, i;
+    screen = MENU; row = 0; waiting = 0; many = 1; going = 0; count_down = 0; paused = 0; behind = 0;
+    draw_menu();
+    show_car();
+    while (1) {
+        show();
+        e = event();
+        if (!e) { next_step(); continue; }
+        rows = screen == KEYS ? 15 : 9; old = row;
+        k = e == KEY ? ev_key : 0;
+        if (waiting) {                                // the next key is for this
+            if (!k) continue;
+            if (k < 127 && k != KEY_ESC) {
+                if (k >= 'A' && k <= 'Z') k += 32;
+                for (i = 0; i < 10; i++) if (bound[i] == k) bound[i] = bound[waiting - 1];
+                bound[waiting - 1] = k;
+            }
+            waiting = 0; draw_menu(); keep();
+            continue;
+        }
+        if (e == PRESS && ev_y > 21) {
+            i = screen == KEYS ? (ev_y - 21) / 11 : (ev_y - 32) / 14;
+            if (i < rows && (screen == KEYS || ev_y > 31)) { row = i; k = screen == KEYS || i == 0 || i == 8 ? KEY_ENTER : ev_x < 112 ? KEY_LEFT : KEY_RIGHT; }
+        }
+        if (k == KEY_ESC) { if (screen == MENU) return 0; k = KEY_ENTER; row = 14; }
+        if (k == KEY_UP || k == 'w' || e == WHEEL_UP) row = row ? row - 1 : rows - 1;
+        if (k == KEY_DOWN || k == 's' || e == WHEEL_DOWN) row = row + 1 == rows ? 0 : row + 1;
+        i = k == KEY_LEFT || k == 'a' ? -1 : k == KEY_RIGHT || k == 'd' ? 1 : 0;
+        if (k == KEY_ENTER || k == ' ') {
+            if (screen == MENU) {
+                if (!row) return 1;
+                if (row == 8) { screen = KEYS; row = 0; draw_menu(); continue; }
+            } else {
+                if (row == 14) { screen = MENU; row = 8; keep(); draw_menu(); continue; }
+                if (row < 10) { waiting = row + 1; key_row(row); }
+            }
+            i = 1;
+        }
+        if (old != row) { if (screen == KEYS) { key_row(old); key_row(row); } else { menu_row(old); menu_row(row); } }
+        if (screen == MENU) {
+            if (k >= '1' && k <= '3') { level = k - '1'; menu_row(5); }
+            if (i) adjust(i);
+        } else if (i && row > 9) {
+            if (row == 10) assists = !assists;
+            if (row == 11) manual = !manual;
+            if (row == 12) stick = !stick;
+            if (row == 13) show_line = !show_line;
+            key_row(row);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- a race
+
+void prepare() {
+    int i, c, k;
+    screen = WORKING; wet = weather; many = mode == TRIAL ? 1 : CARS; table_wanted = 1; paused = 0; going = 0; say = 0; ready = 0;
+    steps = 0; split = 0; over_at = 0; left = 0; award = 0; behind = 0; sector_start = 0; count_down = 0; ghost_n = 0;
+    clear(sector_best, 3);
+    clear(cars, CARS * CAR);
+    clear(voices, 12);
+    fill(0, 0, 256, 192, BLACK);
+    if (!line_ready) {
+        centred(84, "Finding the fastest line", SILVER + CLEAR);
+        k = 12;
+        while (k) {                                   // with neighbours at 12, 6, 3, 2 and 1 points
+            for (i = 0; i < 5; i++) { smooth(k); ready += 4; fill(78, 100, ready, 6, YELLOW); many = 1; show(); }
+            k = k > 3 ? k >> 1 : k - 1;
+        }
+        many = mode == TRIAL ? 1 : CARS;
+        line_ready = 1;
+    }
+    find_pace(specs + 2 * SPEC * model);
+    if (mode == RUSH) {                               // from the pace follows how long each part may take
+        c = 0; k = 0;
+        for (i = 0; i < points; i++) {
+            k += 0x8000 / (pace[i] >> 3);             // eighths of a step for 8 m
+            if (i + 1 == track[2 + c] || i + 1 == points) { allowed[c] = (k >> 3) + (k >> (level == 2 ? 6 : 5)) + (level ? 30 : 90); k = 0; c++; }
+        }
+        left = allowed[0] + 120;
+    }
+    for (i = 0; i < many; i++) {
+        c = car_at(i);
+        c[TYPE] = model + i & 3;
+        c[SKILL] = bend_of[level] - i * 2;
+        if (mode == RUSH && i) {                      // slower traffic on the way
+            k = i * 42;
+            put_on_road(c, k, i & 1 ? 40 : -40);
+            c[SKILL] = 150; c[LAP] = 1; c[NEXT] = k < track[2] ? 1 : k < track[3] ? 2 : 0;
+        } else put_on_road(c, points - 2 - (mode == CIRCUIT ? i ? i - 1 : many - 1 : 0), i & 1 ? 42 : -42);       // you start last
+    }
+    for (i = 0; i < many; i++) { c = car_at(i); c[DONE] = c[AT] + (c[LAP] ? points : 0); }
+    rank();
+    count_down = 105;
+    screen = RACE; table_wanted = 1;
+    draw_map();
+    while (key()) ;
+}
+
+void simulate() {
+    int i, j, c, o;
+    if (count_down) {
+        count_down--;
+        cars[GAS] = toward(cars[GAS], asked(0) ? 256 : 0, 52);
+        for (i = 0; i < many; i++) {
+            c = car_at(i);
+            if (i) c[GAS] = 120 + (count_down * (i + 3) & 63);
+            shift_gears(c, specs + 2 * SPEC * c[TYPE], 0);
+        }
+        if (count_down) return;
+        going = 1; speak(SAY_GO);
+    }
+    steps++;
+    c = cars;
+    for (i = 0; i < many; i++) {
+        c[CRASH] = 0;
+        if (i || c[FLAGS] & FINISHED) { if (steps + i & 1) rival(c); }            // they look and decide 15 times a second
+        else if (!(c[FLAGS] & OUT)) driver(c);
+        else { c[GAS] = 0; c[BRAKE] = c[U] > 100 ? 100 : 0; }
+        drive(c);
+        c += 2 * CAR;
+    }
+    c = cars;
+    for (i = 0; i < many; i++) {
+        o = c;
+        for (j = many - i; j > 1; j--) {
+            o += 2 * CAR;
+            if (under(c[AT] - o[AT] + 1, 3) || !c[AT] || !o[AT]) touch(c, o);
+        }
+        locate(c);
+        c += 2 * CAR;
+    }
+    if (!(steps & 3) || over_at) rank();
+    if (mode == TRIAL) ghost();
+    if (mode == RUSH && !over_at) {
+        left--;
+        if (left <= 0) { left = 0; over_at = steps; cars[FLAGS] |= OUT; speak(SAY_LATE); }
+    }
+}
+
+int race() {                                          // 0: to the menu, 1: again, 2: it is over
+    int k;
+    prepare();
+    while (1) {
+        k = *0xF800 ? key() : 0;
+        while (k) {
+            if (k >= 'A' && k <= 'Z') k += 32;
+            if (k == KEY_ESC) return 0;
+            if (k == 'p') {
+                paused = !paused;
+                fill(0, 4, 180, 8, BLACK);
+                text(4, 4, paused ? "PAUSED   Enter: start again" : track_names + 34 * which, paused ? YELLOW : WHITE);
+            }
+            if (k == KEY_ENTER || k == ' ') { if (paused && k == KEY_ENTER) return 1; if (over_at && steps > over_at + 60) return 2; }
+            if (k == bound[7]) camera = camera + 1 & 3;
+            if (k == bound[5]) change_gear(1);
+            if (k == bound[6]) change_gear(-1);
+            if (k == bound[8] && going && !over_at && !paused) { put_on_road(cars, cars[AT], 0); speak(SAY_RESET); }
+            k = key();
+        }
+        if (paused) { clear(voices, 12); show(); next_step(); continue; }
+        simulate();
+        hear();
+        show();
+        draw_race();
+        if (over_at && steps > over_at + 360) return 2;
+        next_step();
+    }
+}
+
+int prizes[] = {10, 8, 6, 4, 2, 1};
+int result() {                                        // 1: again
+    int i, c, k, y;
+    screen = RESULT;
+    clear(voices, 12);
+    award = mode == CIRCUIT ? prizes[cars[PLACE] - 1] * (level + 1) : mode == RUSH && cars[FIN] ? (left / RATE + 5) * (level + 1) : 0;
+    kept[14] += award;
+    keep();
+    fill(0, 0, 256, 192, BLACK);
+    letters(2); centred(8, mode == RUSH && !cars[FIN] ? "OUT OF TIME" : "RESULT", YELLOW + CLEAR); letters(1);
+    for (i = 0; i < many; i++) {
+        c = car_at(order[i]); y = 40 + 16 * i; k = order[i] ? SILVER : YELLOW;
+        number_at(24, y, i + 1, 1, k);
+        text(40, y, car_names + 32 * c[TYPE], k);
+        if (c[FIN]) a_time(130, y, c[FIN], c[FIN_PART], k); else text(130, y, "on the way", GREY);
+        if (c[FAST]) a_time(196, y, c[FAST], c[FAST_PART], k);
+    }
+    text(24, 144, "Points", GREY); number_at(70, 144, award, 3, WHITE);
+    centred(172, "Enter: again   Esc: menu", SILVER + CLEAR);
+    while (1) {
+        show();
+        k = event();
+        if (k == PRESS || k == KEY && ev_key == KEY_ENTER) return 1;
+        if (k == KEY && ev_key == KEY_ESC) return 0;
+        next_step();
+    }
+}
+
+void main() {
+    int i;
+    *0xF8D0 = 1; mine = *0xF850 | 1;
+    remember();
+    for (i = 2; i >= 0; i--) { load_file(nth(files, i), track, HEAD); track[24] = 0; copy(track_names + 34 * i, track + 16); }
+    if (!load_track(which)) { centred(90, "The track files are missing", RED + CLEAR); wait_key(); return; }
+    table_wanted = 1;
+    while (menu()) {
+        i = 1;
+        while (i) {
+            i = race();
+            if (i == 2) i = result();
+        }
+        keep();
+    }
+    keep();
+}

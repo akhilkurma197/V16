@@ -175,6 +175,17 @@ first. All others have a fixed word. In assembly a function is called `F_name` a
 VC code is about two to three times as long as careful assembly. The inner loops of the kernel and the terminal are assembly for that
 reason, and drawing is left to the blitter.
 
+A function can be written in assembly inside a VC program. Its body is only `asm` and strings of instructions.
+A `;` inside a string separates two instructions, and a label ends with `:`. The values arrive in R0 to R3, and the
+result is left in R0. Only R0 to R3 may be changed. Global variables are reached as `G_name`. The function must end with `RET`.
+
+```
+int amount(int a) { asm "CMP R0, 0; JN AMOUNT; RET" "AMOUNT: NEG R0" "RET"; }
+```
+
+Labels belong to the whole program, so give them names of their own. V16 Racing uses this for its multiplications and
+sines. Only the translator on the laptop knows `asm`. `CC` on the V16 does not.
+
 ## Libraries
 
 **core** — always there

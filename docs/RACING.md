@@ -1,0 +1,238 @@
+# V16 Racing
+
+A 3D-style racing game for the V16 computer. The game itself is `apps/os/racing.vc`, compiled into
+`/PROGRAMS/GAMES/RACING.APP`. Everything that decides the race is V16 machine code. The laptop draws and plays what
+the program publishes through the SCENE device (docs/COMPUTER.md, `0xF8D0`), and nothing else.
+
+The V16 does **not** render 3D graphics. A 16-bit processor at 2.4 MHz cannot draw a 3D picture 60 times a second,
+and this game does not pretend that it does. The V16 works out where every car is, 30 times a second. The laptop's
+graphics card turns those numbers into a picture.
+
+## 1. Who does what
+
+| On the V16 (machine code, `racing.vc`) | On the laptop (`ui/src/race`) |
+|---|---|
+| Engine, gears, clutch, RPM, torque curve | Drawing the track, cars, sky, rain, lights and shadows with WebGL (three.js) |
+| Tyre forces, grip, slip, understeer and oversteer, drifting, handbrake | Placing the picture between two V16 states (interpolation) |
+| Brakes, assists (traction control and ABS) | Cameras: chase, far, bonnet, cockpit, and the views of the menu and the finish |
+| Air drag, downforce, rolling resistance, hills, grass, kerbs, rain | Smoke, skid marks and spray, sized from the slip and flags the V16 published |
+| Barriers, car-to-car contact, damage | Head-up display, menus, controls page, results, drawn from the published words |
+| Laps, checkpoints, sectors, timing, positions, results, points | Sound synthesis (WebAudio) from the 12 voice words the V16 published |
+| Countdown, false start lights, rush timer | Mapping a controller onto the keys the V16 bound, and the mouse |
+| The other five drivers: line, braking, overtaking, recovery | Quality settings, full screen, the frame rate counter |
+| Fastest line and corner speeds, worked out from the track | |
+| Best laps, the ghost, saved choices (`/DATA/RACING.HI`) | |
+| Menus and controls page (the V16 also draws them in its own picture) | |
+
+The laptop never writes the scene and never changes the V16's memory. It sends key presses and mouse events, exactly
+as for every other program. A test checks this (section 9): every access to the SCENE device is a `LOAD` or `STORE` of
+the racing program, and the car words the laptop reads are the words in the V16's memory.
+
+The laptop may *interpolate*. It draws about 60 pictures a second from 30 states, so it shows each car somewhere
+between the last two states (`History.sample` in `ui/src/race/scene.ts`). It also springs the car body, spins the
+wheels and moves the camera smoothly. None of that goes back to the V16 or changes the race.
+
+The track files (`apps/tracks/*.txt`) are turned into tables by `v16/track.py` when the disk is made. The tables hold
+the shape of the road: points every 8 m, width, barriers and the kind of scenery. The fastest line, the corner speeds
+and the braking points are worked out by the V16 when a race starts ("Finding the fastest line").
+
+## 2. Time
+
+One state every 80,000 cycles: 30 a second at 2.4 MHz. `next_step()` waits for two pictures of the `FRAME` counter.
+If a step takes too long, time goes on from the late step. The test `test_no_step_of_a_full_race_is_late` and the
+benchmark below show that this does not happen.
+
+Benchmark (engine at 2.4 MHz, `test_a_full_race_keeps_up_with_real_time` and the same run on every track): 900 steps
+(30 s) from the start, six cars, hard rivals, the test driver racing with them.
+
+| Track | Dry: pictures free in each step, of 2 | Dry: behind real time after 30 s | Rain: free | Rain: behind |
+|---|---|---|---|---|
+| Harbour Ring | 0.70 | 0 | 0.47 | 2 pictures (33 ms) |
+| Neon City | 0.77 | 0 | 0.55 | 3 pictures (50 ms) |
+| Alpine Pass | 0.58 | 0 | 0.50 | 2 pictures (33 ms) |
+
+So the V16 is busy for about 65–75 % of the time on average. When the six cars are close together, it needs all of
+its time. Sampling the program counter over such a stretch (Neon City in rain, steps 150–450) found no idle time at all:
+the car physics 21 %, the multiplication `m8` 15 %, the other drivers 9 %, the sines 9 %, finding the cars on the track
+6 %, publishing the scene 6 %. A few steps then end more than a picture late, and the race falls behind the clock by
+up to 50 ms in 30 s. Nothing is skipped: the late step is completed and the next one starts at once. Lap times count
+steps, so the results are not changed. They are measured in V16 time, which can be up to about 0.2 % slower than the
+laptop's clock. This is also why there are six cars and not more.
+
+The laptop (Intel Arc, Edge, ANGLE on Direct3D 11) drew 60 pictures a second at 1536 px width, with 0.3 to 1.2 million
+triangles, on all three tracks, day, evening and night, dry and rain. Building a track's world takes about 1 s and
+happens only when the track, the light or the weather changes. A slower graphics card gets lower quality settings
+(`auto` steps down by itself) but the same race.
+
+## 3. Units
+
+| Quantity | Unit | |
+|---|---|---|
+| Length | 1/16 m | positions are signed 16-bit, so a track fits in ±2 km |
+| Speed | 1/256 of a length unit per step | 1 m/s is 136.5 |
+| Acceleration | 1/16 of a speed unit per step | 1 m/s² is 72.8 |
+| Direction | 65536 for a full turn | |
+| Steering, slip | 1/1024 radian | |
+| Fractions | of 256 | `m8(a, b)` is a·b/256 |
+
+All arithmetic is 16-bit integer. Products use the hardware `MUL`, sines come from a quarter table, square roots
+from a short loop. The hot functions (`m8`, `by_sin`, `by_cos`, `slip`) are `asm` bodies inside the VC source.
+
+## 4. The physics, one step of one car (`drive()`)
+
+1. **Speed in the car's frame.** `u` along the car, `v` to the side, from the world velocity.
+2. **Gears** (`shift_gears`). The automatic box shifts up at `UP_AT` rpm with the gas pressed, and down when the
+   lower gear would stay below `UP_AT − 2100`. The clutch slips at the start. The limiter cuts the drive at `RED_AT`.
+   With gears by hand, Shift and Q change gear. A downshift that would turn the engine past the red line by more than
+   300 rpm is refused.
+3. **Grip.** The tyres' grip plus downforce (∝ speed²), times the wet factor in rain, less on kerbs, much less on
+   grass, less with heavy damage. Braking moves load to the front axle.
+4. **Engine and brakes.** Drive force = gear drive × torque curve(rpm) × gas, less with damage. Brake force =
+   brakes × pedal, split front and rear by `BIAS`. Four-wheel drive (`PULL`) splits the drive.
+5. **Friction circle.** What an axle uses for driving or braking it cannot use to the side (`circle[]`). Without
+   assists, a tyre asked for more than 7/8 of its grip spins or locks and keeps only 3/4. With assists, the car's
+   computer gives less gas or brake, more so when the tyre is at an angle. These are the flags `SPINNING` and `LOCKED`.
+6. **Side forces.** The slip angle of each axle (`slip()`) goes through a tyre curve (`tyre[]`): it grows, is best at
+   about 7°, and falls. The rear axle has a little more grip than the front, so the cars understeer at the limit. Power
+   or the handbrake at the rear breaks the rear loose, so they oversteer and can be drifted. The steering turns into a
+   slide by itself a little (more with assists).
+7. **Along the car.** Air drag (∝ speed²), rolling resistance, grass, and the slope of the road.
+8. **Turning.** The two side forces, times their arms, turn the car (`TURN_F`, `TURN_R`). Then the velocity and
+   position are integrated, with a 1/256 fraction carried in `FX`/`FY`.
+
+After all cars moved, `touch()` pushes overlapping cars apart and exchanges the speed with which they meet. `locate()`
+finds each car's point on the track, its offset, checkpoint and lap, and keeps it inside the barriers. It removes the
+speed into the barrier (a quarter comes back), and turns the car. A hit harder than about 2.5 m/s adds damage. Damage
+costs power and grip. R puts the car back on the road.
+
+## 5. The cars
+
+Each car is 28 words in the table `specs` of `racing.vc`. They follow from measures a person can check:
+
+| | Falcon GT | Brute V8 | Rallye 4 | Apex LM |
+|---|---|---|---|---|
+| Mass | 1,250 kg | 1,480 kg | 1,150 kg | 930 kg |
+| Power | 380 kW | 470 kW | 310 kW | 350 kW |
+| Peak torque | 560 Nm | 760 Nm | 520 Nm | 430 Nm |
+| Red line | 8,200 | 7,000 | 7,800 | 9,000 |
+| Drive | rear | rear | four wheels, 45 % front | rear |
+| Grip | 1.32 g | 1.25 g | 1.30 g | 1.24 g |
+| Downforce at 320 km/h | 0.40 g | 0.25 g | 0.30 g | 0.85 g |
+| Brakes | 1.45 g | 1.35 g | 1.45 g | 1.50 g |
+| Grip in rain | 74 % | 70 % | 84 % | 76 % |
+| Top speed (top gear at red line) | 312 km/h | 325 km/h | 282 km/h | 308 km/h |
+
+The formulas are in `tests/racing.py` (`spec_words`) and the test `test_the_table_of_the_cars_follows_from_their_measures`
+compares them with the table in the program. For example: grip word = grip × 9.81 × 72.8, and the drive of a gear =
+torque × ratio × 0.92 / (0.33 m × mass) in acceleration units, where the ratio follows from the speed at the red line.
+
+Measured on the V16 (time trial, assists on, a test driver steering): 0–100 km/h Rallye 4 3.1 s, Apex LM 4.7 s,
+Falcon GT 4.7 s, Brute V8 5.4 s. 100–0 km/h about 33–36 m in the dry.
+
+## 6. The race
+
+* **Modes.** Circuit race (six cars, you start last), time trial (alone, with a ghost of your best lap), and checkpoint
+  rush (time is added at each checkpoint; slower traffic on the road).
+* **Laps and checkpoints.** Every track has two checkpoints at a third and two thirds of its length. A checkpoint or
+  the line counts only when the one before it was passed, so short cuts and driving backwards do not count. Times are
+  kept to 1/256 of a step, from where the car crossed the line inside the step.
+* **Positions** from laps and distance, every four steps. Finished cars by their finishing time.
+* **Points.** 10, 8, 6, 4, 2, 1 for the places, times (level + 1). In a rush: seconds left + 5, times (level + 1).
+* **Before the start** the V16 works out the fastest line: 4.1 to 4.9 s of V16 time, measured, once for each track until another is chosen. Keys pressed meanwhile are dropped.
+* **Saved** in `/DATA/RACING.HI` (48 words): word 0 the version (2), words 2–13 the best lap of each track (steps,
+  1/256, car, spare), word 14 the points, words 16–27 the choices of the menu, words 28–37 the key bindings.
+
+## 7. The other drivers (`rival()`)
+
+Each rival decides 15 times a second, on the V16:
+
+* **Line and pace.** Before the race the V16 smooths the centre line into a fastest line (`smooth()`), then works out
+  how fast each point can be taken with the chosen car's grip and downforce, and from where it must brake (`find_pace()`).
+  A rival aims at a point of the line ahead, further at higher speed, and wants the pace a little further ahead.
+  This is how it brakes for bends.
+* **Skill.** Easy, normal and hard take 226, 240 and 252 of 256 of the pace, each car a little less than the one
+  before it.
+* **Traffic.** A car beside it is not turned into. A slower car ahead is passed on the side with more room. If
+  there is no room, it slows down behind it. How far ahead it looks grows with the speed at which it closes in: about
+  30 m behind a car as fast as itself, up to 80 m for a car that is much slower or stands still. (Looking further cost
+  more processor time than the step has.)
+* **Trouble.** It counter-steers into slides and lifts when the rear slides. If it stands still for 3 s (a crash,
+  facing the wrong way), it puts itself back on the road.
+
+## 8. The SCENE interface
+
+The program writes 256 *state* words after each step, then `SCENE_SHOW`. The *table* is written when it changes
+(new track or car), between `SCENE_MARK = 0` and `SCENE_MARK = mine`. The laptop takes the table only when the mark is
+not 0, so it never reads half a table.
+
+State words:
+
+| Word | Meaning |
+|---|---|
+| 0 | 1: the layout of this table |
+| 1 | Screen: 0 menu, 1 controls, 2 working, 3 race, 4 result |
+| 2 | Steps since the start |
+| 3 | Chosen row of the menu |
+| 4–10 | Mode, track, car, laps, level, weather (0 dry, 1 rain), light (0 day, 1 evening, 2 night) |
+| 11 | Countdown, in steps |
+| 12 | Camera (bits 0–1), looking back (bit 3) |
+| 13 | Number of cars |
+| 14 | Bit 0 paused, 1 assists, 2 gears by hand, 3 mouse or stick steers, 4 racing line shown, 5 the race is on |
+| 15 | Progress of "Finding the fastest line" |
+| 16 | Points |
+| 17–18 | Start of the current lap (step, 1/256) |
+| 19–20 | Last lap |
+| 21–22 | Best lap of this race |
+| 23–25 | Record of the track: steps, 1/256, car |
+| 26 | Rush: steps left |
+| 27–28 | What to say (1 go, 2 lap, 3 last lap, 4 checkpoint, 5 best lap, 6 finished, 7 out of time, 8 back on the road, 9 sector) and when |
+| 29 | Last sector against the best sector, in steps |
+| 30 | Points of this race |
+| 31 | Key being bound on the controls page |
+| 32–34 | Ghost: x, y, direction (x = 0x7FFF: none) |
+| 35 | Step at which the race ended for you |
+| 36–41 | Cars in order of their places |
+| 42–51 | Keys bound: accelerate, brake, left, right, handbrake, gear up, gear down, camera, back to the road, look back |
+| 52–63 | Voices: engine firings a second, engine load, tyre squeal, brakes, wind, rumble of grass or kerbs, crash, rain, the nearest other engine's firings, its loudness, its side, the beep of the lights |
+| 72 + 24·i | Car i: x, fraction, y, height, direction, u, v, turning, steering, rpm, gear + flags·256, gas, brake, damage, push, side force, rear slip, lap, place, point, offset, car + handbrake·256, finish step, finish fraction |
+
+Car flags: 1 braking, 2 wheels spinning, 4 wheels locked, 8 on grass, 16 on a kerb, 32 wrong way, 64 out of the race,
+128 finished.
+
+Table words: 256 the track file (32 words of head, then 8 for each point: x, y, height, direction, half width,
+left barrier, right barrier, scenery), 3488 the names of the cars, 3552 their 28 words each, 3664 the fastest line
+(offset · 256 + pace / 128 for each point).
+
+## 9. Tests
+
+```
+python -m pytest -q tests/test_racing.py
+```
+
+`tests/racing.py` opens the program on the V16 computer with the choices already saved, presses keys and reads the
+published state. It includes a simple test driver that steers along the published line. Covered: the SCENE device
+registers (engine and gate-level hardware together), the monitor clearing the scene for another program, the car table
+against the formulas, acceleration, braking, rain, steering at speed, grass and barriers, car contact, damage,
+automatic and manual gears, checkpoints in order, a whole race to the result and the saved file, the ghost, the rush
+timeout, rivals following the line and braking, hard rivals faster than easy ones, rivals passing a car that stands on
+their line, a rival recovering, identical races from identical keys, a bare engine replaying the recorded input to the
+same memory and scene, Step Back over a race (memory, devices and scene), the gate-level hardware executing the race
+in lockstep, the execution audit, and keeping up with real time with six cars in rain (within 4 pictures in 30 s).
+
+Browser checks are done with headless Edge on the laptop's GPU (screenshots of the menu, grid, countdown, every camera,
+pause, results; the frame rate line).
+
+## 10. Limitations
+
+* The V16 runs the race at 30 states a second, not 60. The laptop interpolates between states for 60 pictures a second.
+  Input is read by the V16 once a step, so a key press can take up to 33 ms longer than in a PC game.
+* Six cars, and even with six the V16 can fall behind the clock by a few hundredths of a second when they are close
+  together in rain (section 2). More would not fit in a step, nor in the program's memory (20,160 of 20,480 words).
+* The physics is a two-axle ("bicycle") model with a simplified tyre curve, no suspension, no weight transfer to the
+  side, and 16-bit numbers. It is plausible, not a simulator of real cars.
+* Collisions are boxes, solved one pair at a time. Damage changes power and grip, and the laptop dents the body, but
+  parts do not fall off.
+* The rivals follow one fastest line and the rules above. They are good, not clever.
+* The laptop draws effects (smoke, spray, rain drops, the dented body) that follow from the published numbers, but
+  their exact shapes are made up by the laptop. They change nothing in the race.
+* The V16's own picture (the map and numbers it draws itself) is shown when WebGL is not available. It is a map, not 3D.

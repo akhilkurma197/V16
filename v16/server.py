@@ -120,6 +120,7 @@ class Session:
         self.given = 0                                       # bytes of the serial line that went into the cable
         self.computer = ""                                   # "system" V16/OS, "monitor", or "" for a single program
         self.sent: str | None = None                         # the picture the interface has
+        self.table = b""                                     # and the table of the SCENE device
         self.written = False                                 # the disk may be different from the kept one
         self.looked = 0.0
         self.version = 0                                     # changes when files change
@@ -200,7 +201,7 @@ class Session:
         """Switch on. `what` is "system" or "monitor", and stays what it was if it is not given."""
         self.saved.clear()
         self.forget()
-        self.sent = None
+        self.sent, self.table = None, b""
         was, self.computer = self.computer, what or self.computer or "monitor"
         seconds, day = clock()
         if self.computer == "monitor":
@@ -490,6 +491,7 @@ def look(session: Session, whole: bool = True, video: str | None = None) -> dict
         session.sent = video or session.sent
     return {
         "kind": session.computer,
+        "scene": scene(session, d, whole) if d["scene_kind"] else None,
         "kept": session.kept or session.computer != "system",
         "video": video,
         "system": {**system.processes(machine), "post": d["post"], "files": session.version} if session.computer == "system" else None,
@@ -498,6 +500,16 @@ def look(session: Session, whole: bool = True, video: str | None = None) -> dict
         "playing": max(0, d["tone_end"] - cycles) // 2400 if d["sounding"] else 0,
         "bus": bus,
     }
+
+
+def scene(session: Session, devices: dict, whole: bool) -> dict:
+    """What a program gave to the SCENE device: the state of its last SCENE_SHOW, and the table when it is another one."""
+    # While a program writes the table, SCENE_MARK is 0. Then the old one stays.
+    table = session.machine.scene(256, 3840) if devices["scene_mark"] else session.table
+    new = table and (whole or table != session.table)
+    session.table = table
+    return {"kind": devices["scene_kind"], "shown": devices["scene_shown"], "time": devices["scene_time"],
+            "state": base64.b64encode(session.machine.scene(0, 256)).decode(), "table": base64.b64encode(table).decode() if new else None}
 
 
 def panel(machine: Machine, devices: dict) -> dict:
@@ -1010,7 +1022,7 @@ def restore_snapshot(body: Number, session: Current) -> dict:
         session.saved.clear()
         session.forget()
         session.given = session.machine.devices()["line_sent"]
-        session.sent = None
+        session.sent, session.table = None, b""
         session.written = True
         session.keep(True)
         return snapshot(session, body)
