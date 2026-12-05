@@ -28,7 +28,7 @@ export interface CpuState {
 export interface Check { name: string; expected: number; actual: number; ok: boolean }
 export interface CacheLine { address: number; valid: boolean; dirty: boolean }
 
-export const UNITS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM", "MOUSE", "GRAPHICS", "BLITTER", "PANEL"] as const;
+export const UNITS = ["PICTURE", "TEXT", "KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM", "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE"] as const;
 export type Unit = (typeof UNITS)[number];
 
 /** Device registers as the engine holds them (engine/devices.hpp). */
@@ -40,6 +40,7 @@ export interface DeviceState {
   mouse_x: number; mouse_y: number; buttons: number; inside: number;
   surface: number; show_row: number; draw_row: number; size: number; x: number; y: number; w: number; h: number; colour: number;
   requests: number[]; post: number; active: number; listen: number;
+  line: number[]; line_count: number; line_lost: number; line_loop: number; line_cable: number; line_sent: number;
 }
 
 /** One line of the kernel's table of processes. */
@@ -146,6 +147,10 @@ export interface Diagnosis {
 
 const session = crypto.randomUUID();
 
+/** There are two V16 computers, each with its own disk: this one, and another in a second window. A serial line connects them. */
+export const COMPUTER_NUMBER = new URLSearchParams(location.search).get("computer") === "2" ? 2 : 1;
+if (COMPUTER_NUMBER === 2) document.title = "Second V16 Computer";
+
 async function call<T>(path: string, body?: unknown, text = false): Promise<T> {
   let reply: Response;
   try {
@@ -196,7 +201,7 @@ export const api = {
   diagnose: (memory: number, source: string, here: boolean) => call<Diagnosis>("diagnose", { memory, source, here, trace: true }),
   coverage: (source: string, here: boolean, part: number) =>
     call<{ tried: number; noticed: number; missed: [number, number][] }>("coverage", { source, here, part }),
-  boot: (memory: number, new_disk: boolean, what: "" | "system" | "monitor") => call<Snapshot>("boot", { memory, new_disk, what, trace: true }),
+  boot: (memory: number, new_disk: boolean, what: "" | "system" | "monitor") => call<Snapshot>("boot", { memory, new_disk, what, number: COMPUTER_NUMBER, trace: true }),
   frame: (cycles: number, input: Input, resume: boolean, watch: Unit[]) =>
     call<Frame>("frame", { cycles, ...input, resume, watch }),
   rewind: (memory: number, seconds: number) => call<Snapshot>("rewind", { memory, seconds, trace: true }),

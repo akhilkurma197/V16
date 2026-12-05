@@ -98,3 +98,9 @@ def test_a_damaged_file_does_no_harm():
     assert said(c, "echo $Y$X") == "ok"
     said(c, "set")
     assert c.running == "TERMINAL.APP"
+
+
+def test_an_argument_is_never_cut_off(c):
+    assert "39 characters" in said(c, "units " + "x" * 40)
+    c.command("units " + "x" * 39)
+    assert c.running == "UNITS.APP"

@@ -1,17 +1,19 @@
 // The smaller tools of the laptop around the V16: settings, snapshots, the game library, help.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, hex, type Frame, type OsFile, type SavedState } from "../api";
+import { api, COMPUTER_NUMBER, hex, type Frame, type OsFile, type SavedState } from "../api";
 import { Keyboard } from "../computer/Keyboard";
 import { paint, paintVideo } from "../computer/display";
 import type { MachineControls } from "../useMachine";
 import { Glyph, Icon, iconOf } from "./icons";
-import { ACCENTS, type Look } from "./state";
+import { ACCENTS, useSlowly, type Look } from "./state";
 import { Wallpaper, WALLPAPERS } from "./Wallpaper";
 
 // ---------------------------------------------------------------- settings
 
 export function Settings({ look, change, originalDisk }: { look: Look; change: (c: Partial<Look>) => void; originalDisk: () => void }) {
   const [sure, setSure] = useState(false);
+  const connected = !!useSlowly(500)?.devices.line_cable;
+  const other = 3 - COMPUTER_NUMBER;
   return (
     <div className="tool"><div className="page settings">
       <h3>Colours</h3>
@@ -27,6 +29,9 @@ export function Settings({ look, change, originalDisk }: { look: Look; change: (
       <h3>Sound</h3>
       <label><input type="checkbox" checked={look.sound} onChange={(e) => change({ sound: e.target.checked })} />Play the tones of the V16</label>
       <label>Volume of the laptop <input type="range" min="5" max="100" value={look.volume} disabled={!look.sound} onChange={(e) => change({ volume: +e.target.value })} /></label>
+      <h3>Second computer</h3>
+      <p className="quiet">This is computer {COMPUTER_NUMBER}. {connected ? `Computer ${other} is on, and a serial line connects the two. Open Link on both to send messages and files.` : `Computer ${other} is off or stands still. It opens in a window of its own and has its own processor and disk. Keep both windows in view: a browser stops a window that is covered.`}</p>
+      <button disabled={connected} onClick={() => window.open(`/?computer=${other}`, `v16-computer-${other}`, "popup,width=960,height=720")}>Switch on computer {other}</button>
       <h3>Disk</h3>
       <p className="quiet">The V16 disk stays as it is when the computer is off. The original disk has all programs and samples, and none of your files.</p>
       {sure

@@ -22,6 +22,7 @@ const INFO: Record<Unit, Info> = {
   GRAPHICS: { range: "F890–F89F", about: "Its own memory holds 8 pictures of 256 × 512 dots. Chooses one, and which rows are shown and drawn on.", facts: (f) => `Surface ${f.devices.surface}, shown from row ${f.devices.show_row}, drawn from row ${f.devices.draw_row}` },
   BLITTER: { range: "F8A0–F8AF", about: "Fills and copies rectangles of dots. The STORE that starts it takes longer for a bigger one.", facts: (f) => `Rectangle ${f.devices.w} × ${f.devices.h} at ${f.devices.x}, ${f.devices.y}` },
   PANEL: { range: "F8B0–F8BF", about: "The buttons outside the display: open, show and close programs. It interrupts the processor with vector 14.", facts: (f) => `Self-test code ${hex(f.devices.post, 2)}. ${f.devices.active ? `Process ${f.devices.active - 1} has the display` : "No program has the display"}` },
+  LINE: { range: "F8C0–F8CF", about: "A serial line to a second V16 computer, 3,840 bytes a second, one LOAD or STORE for each.", facts: (f) => `${["No other computer", "The other computer is full", "", "Connected"][f.devices.line_cable]}. ${plural(f.devices.line_count, "byte")} waiting, ${f.devices.line_sent.toLocaleString()} sent` },
 };
 
 interface Use { last: BusUse | null; rate: number; lit: boolean }

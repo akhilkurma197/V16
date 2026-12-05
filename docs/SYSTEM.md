@@ -2,7 +2,7 @@
 
 **One processor. One execution engine. One machine state. Many applications.**
 
-V16/OS is a kernel, a terminal and 35 programs in V16 machine code. The desktop of the laptop
+V16/OS is a kernel, a terminal and 40 programs in V16 machine code. The desktop of the laptop
 shows them as windows. The devices they use are specified in [COMPUTER.md](COMPUTER.md), the language
 most of them are written in is described in [VC.md](VC.md).
 
@@ -19,7 +19,8 @@ most of them are written in is described in [VC.md](VC.md).
 | Games | Rules, opponents, collisions, scores, levels | `RANDOM` | Nothing |
 | Terminal | Editing, history, completion, all commands | | Nothing |
 | Windows | The picture inside | | Frames, positions, taskbar, start menu, wallpaper |
-| Source to machine code | Nothing: the machine executes the result | | Assembler and VC translator, in Python |
+| Source to machine code | The programs `ASM` and `CC`, for texts on the V16 disk | | Assembler and VC translator in Python, for the programs of the system and for Studio |
+| Serial line | Packets, sums, repeating, files | Bytes, one every 625 cycles | Carries bytes between two windows, like a wire |
 
 Three things on the desktop are tools of the laptop and not V16 programs, and they say so: V16 Studio,
 Snapshots and the System Monitor. *System Monitor → Who does what* shows a table like this one.
@@ -35,7 +36,7 @@ list of everything the server can do, and that the interface contains no logic o
 |---|---|
 | `0x0000`–`0x001F` | Vector table |
 | `0x0020` | 1: a program may return to the system |
-| `0x0100`–`0x2FFF` | Kernel code, 2,272 lines of assembly |
+| `0x0100`–`0x2FFF` | Kernel code, 2,274 lines of assembly |
 | `0x3000`–`0x3FFF` | Kernel data. The table of processes is at `0x3000` |
 | `0x4000`–`0xDFFF` | The program: code first, then data. 20,480 words |
 | `0xE000`–`0xEBBF` | Not used |
@@ -104,6 +105,7 @@ that every block belongs to exactly one file, and repairs the table.
 
 ```
 /SYSTEM/BIN        the terminal
+/SYSTEM/LIB        the libraries of VC, for the compiler on the V16
 /PROGRAMS          your own programs, and folders for EDITORS, GAMES, UTILITIES, DEMOS and CLASSIC
 /PROGRAMS/SOURCE   source of programs written in V16 Studio
 /DOCUMENTS /DRAWINGS /MUSIC /DATA /TEMP
@@ -118,6 +120,7 @@ High scores and the notes of the calendar are files in `/DATA`. The history of t
 | `.PIC` | Picture of Paint |
 | `.TAB` | `0x5441`, then for each filled cell: row × 12 + column, length, characters |
 | `.REC` | `0x5245`, number of cards, then cards of 5 × 24 characters. Card 0 holds the names of the fields |
+| `.ARC` | Archive of Pack: `0x4152`, 1, then for each file the length of its name, the name, its length, the sum of its words, and parts of up to 2,048 words. A part begins with its length, plus `0x8000` if it is not packed. A length of 0 ends the archive |
 | `.SNG` | `0x534E`, tempo, wave, number of notes, then pitch × 256 + length in sixteenths. Pitch 0 is C3, 63 a rest |
 
 ## 5. Programs
@@ -188,7 +191,7 @@ stay as they are. `0xFFFF` means that it was not possible, unless the table says
 | 21 | FOLDER | | Number of the current folder |
 | 22 | PATH | R1 number of an entry, R2 address | Writes the whole path there |
 | 23 | RUN | R1 path, R2 argument or 0 | Result of a terminal program, else its process number. `0xFFFE` if it cannot start. A document is opened with its program |
-| 24 | ARG | R1 address for up to 40 words | Length of the argument |
+| 24 | ARG | R1 address for up to 40 words, so 39 characters | Length of the argument |
 | 25 | KILL | R1 process, not the own one | 0 |
 | 26 | FREE | | Free blocks |
 | 27 | PROCS | | Address of the table of processes |
@@ -299,7 +302,7 @@ HISTORY  MEM  CPU  FREE  SYSINFO  DUMP  DATE  ECHO  CLS  VER  ALIAS  SET  EXIT  
 `$WORK` is replaced by its text in every later command. Both are lines of `/SYSTEM/CONFIG/TERMINAL.TXT`.
 
 `HELP command` says more about one. A name that is no command is looked for as a program, here and in the folders
-of programs.
+of programs. At most 39 characters may follow the name of a program.
 
 ## 8. The desktop and the processor
 
@@ -333,15 +336,37 @@ the same instructions again. A snapshot is a copy of everything, up to twelve, k
 | Group | Programs |
 |---|---|
 | Editors | Notes, Paint, Sheet (12 × 32 cells with formulas), Cards (a small database), Music |
-| Utilities | Files, Calculator, Clock, Calendar, Units, Hex, Disk, Tasks, Device Tests, Benchmark |
+| Utilities | Files, Calculator, Clock, Calendar, Units, Hex, Disk, Tasks, Device Tests, Benchmark, Pack (archives), Link (messages and files to a second computer), Assembler, Compiler |
 | Laboratory | Algorithm Lab (six ways to sort, shortest path, Game of Life), Physics Lab |
-| Games | Snake, Pong, Breakout, Blocks, Invaders, Muncher, Rocks, Lunar Lander, Frog, Maze, Minesweeper, Four in a Row, 2048 |
+| Games | Snake, Pong, Breakout, Blocks, Invaders, Muncher, Rocks, Lunar Lander, Frog, Maze, Minesweeper, Four in a Row, 2048, Chess |
 | Classic | Bounce, Lights, Music, Primes and Snake of the first V16 computer, unchanged |
 
 Every game is its own machine code with its own rules and stores its best score in a file. P pauses and Esc leaves.
 
 Benchmark measures seven small programs with `CYCLES_LOW` and `CYCLES_HIGH`. These are cycles of the V16. They are the
 same on every laptop. How fast the laptop simulates them is another number, which the System Monitor shows separately.
+
+**Chess** knows all rules: castling, en passant, promotion, stalemate, repetition, fifty moves and too few pieces. It
+searches the moves ahead with alpha-beta and follows captures to their end: one move deep on Easy, two on Normal, up to 12
+seconds of thinking on Hard. It looks at about 170 to 200 positions a second.
+
+**Assembler and Compiler** translate on the V16 itself. [VC.md](VC.md) says how, and where they differ from the laptop's.
+
+**Pack** makes `.ARC` files in the terminal: `PACK folder name.ARC`, `PACK LIST name.ARC`, `PACK OUT name.ARC folder`.
+
+**Link** sends messages and files over the serial line. *Settings → Switch on computer 2* opens a second V16 in its own
+window, with its own processor, memory and disk (`storage/disk2.img`). Open Link on both. A file takes about a second for
+each 1,000 words and arrives in `/DOCUMENTS`, under a new name if there is one like it.
+
+| Packet | |
+|---|---|
+| Form | `7E`, kind, number, length (0 to 128), the bytes, and two sums of all that after `7E` |
+| `H` `C` | Hello after a start; a message |
+| `F` `D` `E` | A file begins: its words and its name; 64 words of it; its end with the sum of all words |
+| `A` `N` | Answer: arrived; refused, with the reason |
+
+Every packet waits for the answer to the one before it. Without an answer it is sent again after a second, eight times.
+A file that does not arrive whole is deleted.
 
 ## 10. Limits
 
@@ -354,8 +379,12 @@ same on every laptop. How fast the laptop simulates them is another number, whic
 * Whole numbers only. Programs that need fractions scale them.
 * The picture the laptop shows is taken 60 times a second. A program that erases and draws in the middle of a
   picture can be seen doing it, as on a real display. Most games use two pages.
-* All tabs of the browser have the same disk file. Each has its own machine, and the last one that writes wins.
-* Programs are translated on the laptop. The V16 has no compiler or assembler of its own.
+* All tabs of the browser have the same disk file. Each has its own machine, and the last one that writes wins. The second computer is different: it has a disk of its own.
+* A browser stops a window that is covered or minimised, and then that computer stands still. Two connected computers
+  must both be in view. After two seconds without time the other one sees an empty line.
+* Going back in time on one of two connected computers does not change the other. What it sent in its
+  old future has arrived there, and a message it sends next may be taken for that one and be missing.
+* The compiler and assembler on the V16 cannot translate the biggest programs, themselves included.
 * The insides of the devices are C++ and not gates. The address decoder and the interrupt unit are gates.
 * Everything needs the laptop. It simulates the processor and is not a separate computer.
 
@@ -363,7 +392,7 @@ same on every laptop. How fast the laptop simulates them is another number, whic
 
 | Wish | What was done, and why |
 |---|---|
-| No unnecessary change of the ISA | No instruction was added or changed. New are four register blocks, vector 14 for the panel, and a bigger disk. All earlier programs run and all earlier tests pass |
+| No unnecessary change of the ISA | No instruction was added or changed. New are five register blocks, vector 14 for the panel, and a bigger disk. All earlier programs run and all earlier tests pass |
 | Several applications at once | Suspended and resumed, and shown as suspended. Section 5 says why |
 | Applications in machine code | Yes. Most are written in VC and translated before. The kernel and the terminal are written in assembly by hand |
 | Desktop drawn by the V16 | No. 256 × 192 dots in 16 colours cannot show a modern desktop. The window frames belong to the laptop, the contents to the V16 |
@@ -373,11 +402,13 @@ same on every laptop. How fast the laptop simulates them is another number, whic
 **Essential, finished:** self-test, kernel, files, loader, terminal, suspending, desktop, full screen, mouse, keyboard, sound, core
 applications, replay and Step Back, inspection in CPU Lab.
 
-**High value, finished:** 13 games with a library, Studio for own programs, snapshots, device tests, hex viewer, disk check,
+**High value, finished:** 14 games with a library, Studio for own programs, snapshots, device tests, hex viewer, disk check,
 benchmarks, process list, algorithm and physics laboratory.
 
-**Optional, not built:** two computers connected by a serial line, chess, an archive program, variables and aliases in the
-terminal, a compiler that runs on the V16, memory protection. None of them is hinted at in the interface.
+**Optional, finished:** two computers connected by a serial line, chess, an archive program, variables and aliases in the
+terminal, an assembler and a compiler that run on the V16.
+
+**Not built:** memory protection between a program and the kernel. It needs two privilege levels, and so a change of the ISA.
 
 ## 12. Which tests prove it
 
@@ -392,4 +423,8 @@ terminal, a compiler that runs on the V16, memory protection. None of them is hi
 | Changing the workspace changes nothing | `test_looking_from_the_other_workspace_changes_nothing` |
 | The laptop has no way around | `test_the_laptop_has_no_way_to_write_into_the_running_machine`, `test_the_interface_knows_nothing_about_games_and_applications` |
 | Games can be won and lost by their rules | Scripted players in `test_games.py`, which only press keys |
+| The assembler on the V16 is right | `test_asm.py`: word for word the same files as the laptop's assembler, for all forms, random programs and the classic programs |
+| The compiler on the V16 is right | `test_cc.py`: programs behave as those of the laptop's compiler, and random expressions as Python says |
+| Chess knows the rules | `test_chess.py`: the number of positions after 1 to 4 moves equals the published numbers for six positions |
+| Nothing is lost on the serial line | `test_line.py`: files arrive unchanged although bytes are damaged and lost; two windows on the server; going back in time |
 | Results are right | Sheet, Calculator, Units, Cards and the six sorts against Python |

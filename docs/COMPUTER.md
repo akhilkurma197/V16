@@ -54,8 +54,8 @@ With the maintenance monitor. [SYSTEM.md](SYSTEM.md) has the map of V16/OS; from
 | `0x6000`–`0xEBBF` | Free for applications |
 | `0xEC00`–`0xEFFF` | Stack |
 | `0xF000`–`0xF7FF` | Picture memory, 32 × 32 words |
-| `0xF800`–`0xF8BF` | Device registers, twelve blocks of eight registers |
-| `0xF8C0`–`0xFBFF` | Nothing. Reads give 0, writes are lost |
+| `0xF800`–`0xF8CF` | Device registers, thirteen blocks of eight registers |
+| `0xF8D0`–`0xFBFF` | Nothing. Reads give 0, writes are lost |
 | `0xFC00`–`0xFFFF` | Text memory, 32 columns × 16 rows |
 
 Address bits select the device:
@@ -64,7 +64,7 @@ Address bits select the device:
 A15 A14 A13 A12 = 1111           a device, not main memory
 A11 = 0                          PICTURE
 A11 = 1, A10 = 1                 TEXT
-A11 = 1, A10 = 0, A9 A8 = 00     register block A7 A6 A5 A4, 0 to 11
+A11 = 1, A10 = 0, A9 A8 = 00     register block A7 A6 A5 A4, 0 to 12
                                  A3 A2 A1 choose the register inside the block
 ```
 
@@ -163,7 +163,7 @@ Colours: 0 black, 1 navy, 2 green, 3 teal, 4 maroon, 5 purple, 6 brown, 7 light 
 | Address | Name | | Meaning |
 |---|---|---|---|
 | `F870` | `MACHINE` | R | `0x5616` |
-| `F872` | `DEVICES` | R | Devices present, one bit for each block 0–11 |
+| `F872` | `DEVICES` | R | Devices present, one bit for each block 0–12: `0x1FFF` |
 | `F874` | `CODE_BASE` | RW | Program window: first address |
 | `F876` | `CODE_END` | RW | Program window: address after the last. Empty if not above `CODE_BASE` |
 | `F878` | `CYCLES_LOW` | R | Clock cycles since reset, bits 15–0 |
@@ -233,14 +233,34 @@ The front panel carries the wishes of the desktop to the kernel. The laptop can 
 | `F8B6` | `PANEL_POST` | RW | Two digits of a self-test display |
 | `F8B8` | `PANEL_ACTIVE` | RW | Lamp: the program that is running |
 
+### LINE `0xF8C0`
+
+A serial line to a second V16 computer. It carries bytes in both directions at the same time.
+
+| Address | Name | | Meaning |
+|---|---|---|---|
+| `F8C0` | `LINE_STATUS` | R | Bit 0: a byte has arrived. Bit 1: a byte may be sent. Bit 2: there is another computer. Bit 3: a byte was lost; reading clears it |
+| `F8C2` | `LINE_DATA` | RW | Reading takes the oldest byte that arrived, 0 if there is none. Writing sends bits 7–0 |
+| `F8C4` | `LINE_LOOP` | RW | 1: what is sent arrives here again at once, and nothing leaves. For tests, also without a second computer |
+| `F8C6` | `LINE_COUNT` | R | Bytes that have arrived and wait, 64 at most |
+
+* A byte takes 625 cycles, so 3,840 go through in a second.
+* Bit 1 is 0 while a byte is on its way, without a second computer, and while the other end has no room. A byte that is written
+  then is lost and sets bit 3. So does one that arrives when 64 are waiting.
+* The line does not interrupt. Programs look at `LINE_STATUS`.
+* `LINE_LOOP` is saved with a suspended program. The bytes that wait are not: they belong to the computer.
+
+The laptop is only the wire. It hands the bytes over in their order, up to 60 times a second, and can hold some that the
+other end has no room for yet. It may be late but changes nothing. What protects a message from being lost is the work of the programs at both ends.
+
 ## 6. Time, and why everything can be replayed
 
 Devices know one kind of time: the number of processor cycles since reset, taken when the current
 instruction began. There is no other clock. The same program with the same key presses therefore
 does the same thing every time, at any speed.
 
-Key presses are the only input from outside (with the time of day, once, at power on). The machine
-keeps a list of them with the instruction number at which each arrived. Because of this:
+Input from outside is key presses, mouse events, requests of the front panel, the time and date, and the bytes and
+the state of the serial line. The machine keeps a list of all of it with the instruction number at which each arrived. Because of this:
 
 * **Step back** undoes device changes. The device registers are part of the state saved before each
   instruction; picture, text and storage writes are undone like any memory write.
@@ -253,6 +273,9 @@ keeps a list of them with the instruction number at which each arrived. Because 
 computer runs, the server keeps a copy of the machine for each second of its time, up to 90. Going
 back takes the last copy before that moment and executes forward to it, delivering the same keys at
 the same instructions. The result is the same state, not a recording of the screen.
+
+**Two computers.** Each has its own time and list, and each can be replayed alone. While one lives its past again, it gets the
+recorded bytes, the cable brings nothing new, and what it sends is not sent twice.
 
 **Stopping at a device.** The engine can stop after the first instruction that uses a chosen device.
 Nothing about the execution changes; only the run ends there.

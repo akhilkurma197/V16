@@ -1573,7 +1573,19 @@ PRG5:   LOADI R1, WORD
         JMP   WRONG
 
 ; START: run the program at path R1 with the argument at R5, and report how it went.
-START:  LOADI R0, NOTES
+START:  MOV   R2, R5                    ; the kernel keeps 39 characters. The rest would be lost without a word
+        CMP   R2, 0
+        JZ    STR0
+        ADD   R4, R5, 80
+STR7:   LOAD  R0, [R2]
+        CMP   R0, 0
+        JZ    STR0
+        ADD   R2, R2, 2
+        CMP   R2, R4
+        JNZ   STR7
+        LOADI R1, T_LONGARG
+        JMP   WRONG
+STR0:   LOADI R0, NOTES
         INT   15
         MOV   R4, R0
         LOAD  R6, [R4]                  ; crashes so far
@@ -2511,6 +2523,7 @@ T_DEFFULL: .string "There is no more room. Take one away"
 T_NODEF: .string "There is none with this name"
 T_UNKNOWN: .string ": no such command or program"
 T_CANNOT: .string "This is not a program, or 8 are open"
+T_LONGARG: .string "At most 39 characters may follow the\nname of a program"
 T_CRASH: .string "The program "
 T_AT:   .string "\nat address "
 T_HELP2: .string "\nHELP command says more.\nAny other word starts a program: try\nGAMES, then for example TETRIS\n"

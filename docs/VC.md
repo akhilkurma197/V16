@@ -2,7 +2,7 @@
 
 A program is written in **V16 assembly** ([ISA.md](ISA.md)) or in **VC**, a small language that looks like C.
 `v16/compiler.py` translates VC to V16 assembly, and the assembler makes machine code of that. Both run on the
-laptop. What the V16 executes is the machine code and nothing else. There is no interpreter.
+laptop. Two V16 programs do the same on the V16 itself, see below. What the V16 executes is the machine code and nothing else. There is no interpreter.
 
 The kernel and the terminal are written in assembly by hand. The other applications are written in VC. *V16 Studio* shows
 the assembly of every program, with each line of VC as a comment above its instructions, and CPU Lab steps through it.
@@ -18,6 +18,31 @@ the assembly of every program, with each line of VC as a comment above its instr
 5. To remove it, delete it in Files, or type `DEL /PROGRAMS/NAME.APP` in the terminal.
 
 Programs of the system are protected. A copy gets a name that begins with `MY`.
+
+## Without the laptop
+
+The V16 can translate its own programs. In the terminal:
+
+```
+EDIT /PROGRAMS/HELLO.VC         write it in Notes, Ctrl+S, close the window
+CC /PROGRAMS/HELLO.VC           makes /PROGRAMS/HELLO.APP
+HELLO
+```
+
+`CC` reads the text twice, writes assembly to `/TEMP/CC.ASM` and starts `ASM` on it. `ASM name.ASM` also works alone. Mistakes
+are shown with their lines. A second name says where the program goes. The first program on this page takes about 9 seconds, games 14 to 46.
+
+| | On the laptop | On the V16 |
+|---|---|---|
+| Assembly | All | No `.org` and `.vector`, which programs of V16/OS cannot use. The file is the same, word for word |
+| Size of a program | What fits into 40 KB | 6,144 words of machine code and data, 760 names in assembly, 300 names in VC |
+| Variables of a function | The four most used are in registers | All are in memory, so the code is 25 to 30 % longer |
+| `a = b = 3` | Allowed | Write two statements |
+| A variable without a value | Is reported | Is not noticed |
+| Characters in texts | | Only those of the keyboard, 500 in a text |
+
+Of the 33 VC programs that were there before it, `CC` translates 29. The others need more names than it has room for, and so does `CC` itself.
+In Notes a text has a limit too, so longer programs are easier to write in Studio.
 
 ## The smallest programs
 

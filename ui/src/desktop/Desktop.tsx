@@ -1,7 +1,7 @@
 // The desktop of the V16 computer. The laptop draws the windows, the taskbar and the menus. What is inside a
 // window of a program, and which programs exist, comes from the V16 alone (docs/SYSTEM.md).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { hex, type OsFile, type Unit } from "../api";
+import { COMPUTER_NUMBER, hex, type OsFile, type Unit } from "../api";
 import { Devices } from "../computer/Devices";
 import { frames } from "../computer/display";
 import { useKeyboard } from "../computer/keys";
@@ -304,7 +304,7 @@ export function Desktop({ machine, visible, source, title, examine, stopAt, catc
   if (!on) return (
     <main className={`${frame} off-screen`} hidden={!visible} style={style}>
       <button className="power-button" onClick={() => start()} aria-label="Switch on"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 8v16M15.500 13.500a14 14 0 1 0 17 0" /></svg></button>
-      <h2><Logo size={22} />V16</h2>
+      <h2><Logo size={22} />V16{COMPUTER_NUMBER === 2 && " second computer"}</h2>
       <p>{off ? "The computer is off. Its disk keeps your files." : "A 16-bit computer that runs its own machine code."}</p>
     </main>
   );

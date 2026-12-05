@@ -324,10 +324,10 @@ def test_device_tests_pass_on_a_good_machine():
     c = Open(U + "DEVICES.APP")
     c.type("a")
     c.run(16_000)
-    assert c.array("result", 11) == [1] * 9 + [0, 0]
+    assert c.array("result", 12) == [1] * 10 + [0, 0]
     c.type("<down><enter>", 60); c.type("x"); c.run(200)
     c.type("<down><enter>", 60); c.click(30, 40)
-    assert c.array("result", 11) == [1] * 11
+    assert c.array("result", 12) == [1] * 12
 
 
 def test_disk_check_finds_and_repairs_lost_blocks():

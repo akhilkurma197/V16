@@ -126,7 +126,7 @@ with the gates.
 
 ### Address decoder
 
-Every data access passes through `make_address_decoder` (57 gates). Instruction fetches do not:
+Every data access passes through `make_address_decoder` (56 gates). Instruction fetches do not:
 code always comes from main memory.
 
 | Output | Equation |
@@ -137,11 +137,11 @@ code always comes from main memory.
 | `PICTURE` | `IO·¬A11` |
 | `TEXT` | `IO·A11·A10` |
 | `REGISTERS` | `IO·A11·¬A10·¬(A9 + A8)·¬A7` |
-| `REGISTERS2` | `IO·A11·¬A10·¬(A9 + A8)·A7·¬A6` |
+| `REGISTERS2` | `IO·A11·¬A10·¬(A9 + A8)·A7` |
 | blocks 0 to 7 | `REGISTERS·Yk`, where a 3-to-8 decoder makes `Yk` from A6 A5 A4 |
-| blocks 8 to 11 | `REGISTERS2·Yk`, k = 0 to 3, with the same decoder |
+| blocks 8 to 12 | `REGISTERS2·Yk`, k = 0 to 4, with the same decoder |
 
-At most one of the 15 select lines, main memory included, is 1. Device accesses do not use the cache and take 2 cycles.
+At most one of the 16 select lines, main memory included, is 1. Device accesses do not use the cache and take 2 cycles.
 
 ### Interrupt unit
 

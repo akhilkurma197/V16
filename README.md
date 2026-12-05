@@ -7,7 +7,7 @@ It has one processor and two workspaces:
 
 * **CPU Lab** shows how the processor works, down to single gates.
 * **V16 Computer** is the same processor as a small personal computer: a desktop with windows, files, a
-  terminal, editors, 13 games and tools to write your own programs. The kernel and all these programs are V16
+  terminal, editors, 14 games, an assembler and a compiler. The kernel and all these programs are V16
   machine code. Pause any of them and look at the instruction it is executing.
 
 Switching between them never changes what is being executed.
@@ -85,6 +85,9 @@ for long calculations.
 6. *V16 Studio* translates your own program, puts it on the V16 disk and runs it. *Debug* stops at its first
    instruction.
 7. *Snapshots* keeps the whole machine under a name. *System Monitor* shows who does what.
+8. The V16 can also translate programs itself: `CC /PROGRAMS/SOURCE/HELLO.VC /TEMP/H.APP` in the terminal, then `/TEMP/H.APP`.
+9. *Settings → Switch on computer 2* opens a second V16 in another window. Put the windows side by side and open
+   *Link* on both to send messages and files through the serial line.
 
 | Key | |
 |---|---|
@@ -92,7 +95,7 @@ for long calculations.
 | Alt+Enter | One program fills the screen; Esc returns |
 | Alt+1 to Alt+9 | Window 1 to 9 |
 
-Files stay on the V16 disk, which is the file `storage/disk.img`. *Settings* can put back the original one.
+Files stay on the V16 disk, which is the file `storage/disk.img` (`disk2.img` for the second computer). *Settings* can put back the original one.
 
 ### Looking inside
 
@@ -152,13 +155,15 @@ transfer, or a timing model.
    `STORE` of it. Follow the value from the register through the address decoder, press *Step* until the `STORE` to
    `F8AE`, which draws, then go back and keep playing. (The snake must be moving: when it has crashed nothing is drawn.)
 8. In *V16 Studio*, change a word of the first program, press *Debug*, and step through its first instructions.
-9. On that same `STORE`, open *Logic analyser*: the address bus, the data bus and `MemWrite` in one
+9. Step to a `STORE`, then open *Logic analyser*: the address bus, the data bus and `MemWrite` in one
    clock cycle. Drag back to see where the program calculated the address.
 10. **Arithmetic and the ALU** again: open the ALU, the adder and full adder 3, break `S3`, then
    *Find the first error*. Repair it, and compare *Try every fault* with **ALU self-test**.
 11. *Circuit builder*: draw a full adder, or take *With a mistake* from the examples, install it and
     find the first error. Then *Adder comparison*, *Longest carry*.
-12. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
+12. Two computers: switch on computer 2 in *Settings*, open *Link* on both, send a message, then
+    *Send a file*, for example `/PROGRAMS/GAMES/SNAKE.APP`. Start it on the other one from `/DOCUMENTS`.
+13. Type an instruction the evaluator chooses, clock it, then *Check whole program*.
 
 ## Development
 

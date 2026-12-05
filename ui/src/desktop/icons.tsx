@@ -57,6 +57,7 @@ const ICONS: Record<string, [Tile, ReactNode]> = {
   bench: [T.clay, <>{L("M6 22a10 10 0 0 1 20 0", 2.400)}{L("M16 22l5-7", 2.400, "#20242d")}<circle cx="16" cy="22" r="2" fill="#20242d" /></>],
   disk: [T.slate, <><rect x="6" y="6" width="20" height="20" rx="1.500" fill={D} /><rect x="11" y="6" width="10" height="7" fill={W} /><rect x="9" y="16" width="14" height="10" fill="#e5e2d8" />{L("M12 19h8M12 22h6", 1.200, "#6b7280")}</>],
   calendar: [T.paper, <><path d="M5 6h22v6H5z" fill="#e0775c" />{[0, 1, 2].flatMap((y) => [0, 1, 2, 3].map((x) => <rect key={`${x}${y}`} x={7.500 + x * 4.500} y={15 + y * 4} width="2.800" height="2.400" fill={x + y === 3 ? "#e0775c" : "#9aa0ab"} />))}</>],
+  link: [T.teal, <><rect x="4" y="9" width="10" height="8" rx="1" fill={W} /><rect x="18" y="9" width="10" height="8" rx="1" fill={W} />{L("M9 17v6h14v-6", 2, "#efb657")}</>],
   units: [T.amber, <>{L("M7 12h16l-4-4M25 20H9l4 4", 2.400)}</>],
   hex: [T.ink, <Dots rows={["## ## ##", "# ##  # ", "## ## ##", "#  # ###"]} at={[8, 10]} colours={{ "#": "#74b3f5" }} />],
   lights: [T.ink, <Dots rows={["yy yy", "yy yy", "     ", "yy ##", "yy ##"]} at={[8.500, 8.500]} size={3} colours={{ "#": "#4b5365" }} />],

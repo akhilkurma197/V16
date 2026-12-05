@@ -6,25 +6,25 @@
 
 use ui;
 
-const N = 11, TOP = 16;
-int names[] = {"Memory", "Timer", "Clock", "Random", "Graphics", "Blitter", "Sound", "Disk", "Files", "Keyboard", "Mouse"};
-int where[] = {0x4000, 0xF820, 0xF826, 0xF850, 0xF890, 0xF8A0, 0xF830, 0xF840, 0, 0xF800, 0xF880};
+const N = 12, TOP = 16;
+int names[] = {"Memory", "Timer", "Clock", "Random", "Graphics", "Blitter", "Sound", "Disk", "Files", "Serial", "Keyboard", "Mouse"};
+int where[] = {0x4000, 0xF820, 0xF826, 0xF850, 0xF890, 0xF8A0, 0xF830, 0xF840, 0, 0xF8C0, 0xF800, 0xF880};
 int hints[] = {"Patterns into 4,096 words and back", "One second against the cycle counter", "Runs, and shows a possible time", "Every bit changes about half of the time",
                "Dots written and read back", "Fills and copies, checked dot by dot", "Plays a note and waits for its end", "Reads a block twice",
-               "Writes a file, reads it and deletes it", "Press a key", "Press a button of the mouse"};
-int result[11], detail[11], chosen;                   // result: 0 not yet, 1 good, 2 bad
+               "Writes a file, reads it and deletes it", "Sends 64 bytes to itself at 3,840 a second", "Press a key", "Press a button of the mouse"};
+int result[12], detail[12], chosen;                   // result: 0 not yet, 1 good, 2 bad
 int space[4096], small[64];
 
 void row(int i) {
     int y;
-    y = TOP + i * 14;
-    fill(0, y, 256, 13, i == chosen ? BLUE : i & 1 ? BLACK : NAVY);
+    y = TOP + i * 13;
+    fill(0, y, 256, 12, i == chosen ? BLUE : i & 1 ? BLACK : NAVY);
     text(4, y + 3, where[i] ? hexadecimal(where[i]) : "INT", SILVER + CLEAR);
     text(36, y + 3, names[i], WHITE + CLEAR);
     if (result[i]) text(104, y + 3, result[i] == 1 ? "works" : "FAILS", (result[i] == 1 ? LIME : RED) + CLEAR);
     if (result[i]) { text(150, y + 3, signed_number(detail[i]), SILVER + CLEAR); }
 }
-int units[] = {"words", "ms", "o'clock", "of 1024", "dots", "dots", "ms", "words", "words", "", ""};
+int units[] = {"words", "ms", "o'clock", "of 1024", "dots", "dots", "ms", "words", "words", "bytes", "", ""};
 
 int memory() {
     int i, p, pass;
@@ -117,14 +117,30 @@ int files() {
     detail[8] = good;
     return f == 700 && good == 700 && load_file("/TEMP/DEVTEST.DAT", space, 10) == FAILED;
 }
+int serial_line() {                                   // its own end, so without a second computer
+    int i, from, v, good, ms;
+    *0xF8C4 = 1;
+    good = 0;
+    from = ticks();
+    for (i = 0; i < 64; i++) {
+        while (!(*0xF8C0 & 2)) if (ticks() - from > 1000) { *0xF8C4 = 0; return 0; }
+        while (*0xF8C0 & 1) v = *0xF8C2;
+        *0xF8C2 = i * 37;
+        if (*0xF8C2 == (i * 37 & 255)) good++;
+    }
+    ms = ticks() - from;
+    *0xF8C4 = 0;
+    detail[9] = good;
+    return good == 64 && ms >= 16 && ms < 25;
+}
 int person(int which) {                               // waits ten seconds for the person in front of it
     int from, e;
     from = ticks();
     while (ticks() - from < 10000) {
         e = event();
-        if (e == KEY && which == 9) { detail[9] = ev_key; return 1; }
+        if (e == KEY && which == 10) { detail[10] = ev_key; return 1; }
         if (e == KEY && ev_key == KEY_ESC) return 0;
-        if (e == PRESS && which == 10) { detail[10] = ev_x; return ev_x < 256 && ev_y < 192; }
+        if (e == PRESS && which == 11) { detail[11] = ev_x; return ev_x < 256 && ev_y < 192; }
         if (!e) frame();
     }
     return 0;
@@ -133,14 +149,14 @@ void test(int i) {
     int good, old;
     old = chosen; chosen = i; row(old);
     result[i] = 0; row(i);
-    text(104, TOP + i * 14 + 3, "...", YELLOW + CLEAR);
+    text(104, TOP + i * 13 + 3, "...", YELLOW + CLEAR);
     status(hints[i]);
     frame();
     good = i == 0 ? memory() : i == 1 ? timer() : i == 2 ? time_of_day() : i == 3 ? chance() : i == 4 ? dots() : i == 5 ? blocks()
-         : i == 6 ? sound() : i == 7 ? disk() : i == 8 ? files() : person(i);
+         : i == 6 ? sound() : i == 7 ? disk() : i == 8 ? files() : i == 9 ? serial_line() : person(i);
     result[i] = good ? 1 : 2;
     row(i);
-    text(192, TOP + i * 14 + 3, units[i], SILVER + CLEAR);
+    text(192, TOP + i * 13 + 3, units[i], SILVER + CLEAR);
     status("Enter tests this one, A tests all");
 }
 void main() {
@@ -152,12 +168,12 @@ void main() {
     while (1) {
         e = wait_event();
         old = chosen;
-        if (e == PRESS && ev_y >= TOP && ev_y < TOP + N * 14) test((ev_y - TOP) / 14);
+        if (e == PRESS && ev_y >= TOP && ev_y < TOP + N * 13) test((ev_y - TOP) / 13);
         if (e != KEY) continue;
         if (ev_key == KEY_ESC) return;
         if (ev_key == KEY_UP && chosen) { chosen--; row(old); row(chosen); }
         if (ev_key == KEY_DOWN && chosen < N - 1) { chosen++; row(old); row(chosen); }
         if (ev_key == KEY_ENTER || ev_key == ' ') test(chosen);
-        if (ev_key == 'a' || ev_key == 'A') for (i = 0; i < 9; i++) test(i);
+        if (ev_key == 'a' || ev_key == 'A') for (i = 0; i < 10; i++) test(i);
     }
 }

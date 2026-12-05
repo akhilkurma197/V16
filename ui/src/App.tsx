@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, hex, type AdderChoice, type Assembly, type ComputerFile, type Sample, type Unit } from "./api";
+import { COMPUTER_NUMBER, api, hex, type AdderChoice, type Assembly, type ComputerFile, type Sample, type Unit } from "./api";
 import { Analysis, TABS, type Tab } from "./Analysis";
 import { CpuWorkspace } from "./CpuWorkspace";
 import { Editor } from "./Editor";
@@ -33,7 +33,7 @@ export function App() {
   const [model, setModel] = useState<Model | null>(null);
   const [left, setLeft] = useState<"Program" | "Machine code">("Program");
   const [drawer, setDrawer] = useState<Tab | null>(null);
-  const [space, setSpace] = useState<Workspace>("lab");
+  const [space, setSpace] = useState<Workspace>(COMPUTER_NUMBER === 2 ? "computer" : "lab");
   const [view, setView] = useState<LabView>("board");
   const [inside, setInside] = useState(false);            // show the adder of the ALU first
   // The monitor and the programs of its disk. While they execute, CPU Lab shows them.
