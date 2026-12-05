@@ -760,6 +760,11 @@ CRASH:  LOADI R2, 0
         LOAD  R1, [CURRENT]
         CMP   R1, 0xFFFF
         JZ    POSTBAD                   ; the kernel itself
+        LOADI R2, CRASH2                ; the program's stack is not needed. After an overflow it has no room left
+        STORE R2, [EMPTIED]             ; for a CALL, and the next trap would stop the whole computer
+CRASH1: POP   R2
+        JMP   CRASH1
+CRASH2: LOAD  R1, [CURRENT]
         CALL  PROC
         LOAD  R2, [R6+P_FILE]
         STORE R2, [NOTE_FILE]
