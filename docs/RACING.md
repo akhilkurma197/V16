@@ -103,6 +103,25 @@ machine no cycles for the time it spent fetching the side panel every 400 ms, ab
 at about 2.33 MHz instead of 2.4. The desktop now gives that time to the machine in the next frame (each frame is
 still limited to 100 ms), and it runs at 2.40 MHz.
 
+**120 pictures a second.** The page has no frame cap: it draws on every `requestAnimationFrame`, so on a 120 Hz
+display it draws 120 pictures a second if a picture costs less than 8.3 ms. Measured (headless Edge, Neon City, hard
+rivals, rain, 30 s, the work of each animation frame on the main thread): median 1.7 ms, 99 % below 4.8 ms, longest
+6.5 ms. The graphics card's own time is not in that number; the Arc drew 440,000 triangles at 60 a second with time
+to spare. These are pictures, not states: the race itself still changes 30 times a second (below).
+
+**Why the race runs at 30 states a second and not 120.** A step of six cars takes about 76,000 of its 80,000 cycles
+(section 2). 120 authoritative steps a second would need 4 × 76,000 = 304,000 cycles in each 1/30 s, about
+9.1 MHz instead of 2.4 MHz. Drawing more pictures between the same states would only look smoother; it would not
+make the physics react faster, so it is not done in the name of 120 Hz physics. The ways to get there all change
+the published machine and need a decision first:
+
+| Way | What it costs |
+|---|---|
+| A faster clock (9.6 MHz, 4 ×) | A change of the published machine: everything that counts cycles as time would run 4 × faster. The engine itself would keep up: it ran a race at 105 million cycles a second on this laptop (measured) |
+| An instruction for the upper 16 bits of a product | ISA change. `m8` is 11 instructions on the positive path (13 with a negative factor); it would be about 3. Not measured how much of a step that is; it cannot be 4 × |
+| Fewer cars or simpler rivals at 60 or 120 Hz | Changes the race |
+| `drive()` in assembly | No change to the machine. If it were 2.5 × shorter (the ratio above), a step would take about 52,000 cycles: free time, but not even 60 Hz, which needs 40,000 |
+
 ## 3. Units
 
 | Quantity | Unit | |
@@ -135,14 +154,56 @@ from a short loop. The hot functions (`m8`, `by_sin`, `by_cos`, `slip`) are `asm
    about 7°, and falls. The rear axle has a little more grip than the front, so the cars understeer at the limit. Power
    or the handbrake at the rear breaks the rear loose, so they oversteer and can be drifted. The steering turns into a
    slide by itself a little (more with assists).
-7. **Along the car.** Air drag (∝ speed²), rolling resistance, grass, and the slope of the road.
+7. **Along the car.** Air drag (∝ speed²), rolling resistance, grass, and the slope of the road. Grass holds a car
+   that runs onto it fast (2.6 m/s², above 10 m/s) but little one that drives off it slowly (0.7 m/s²).
 8. **Turning.** The two side forces, times their arms, turn the car (`TURN_F`, `TURN_R`). Then the velocity and
    position are integrated, with a 1/256 fraction carried in `FX`/`FY`.
 
-After all cars moved, `touch()` pushes overlapping cars apart and exchanges the speed with which they meet. `locate()`
-finds each car's point on the track, its offset, checkpoint and lap, and keeps it inside the barriers. It removes the
-speed into the barrier (a quarter comes back), and turns the car. A hit harder than about 2.5 m/s adds damage. Damage
-costs power and grip. R puts the car back on the road.
+After all cars moved, `touch()` checks every pair that is near: each car is a box of 4.6 × 1.95 m, turned as it is.
+They touch only if the boxes overlap along all four axes of both cars (the separating axis test); they are pushed
+apart along the axis where they overlap least, and exchange the speed with which they meet, 1.2 times it shared by mass
+(1,250, 1,480, 1,150 and 930 kg), so a light car is pushed harder than a heavy one.
+
+`locate()` finds each car's point on the track, its offset, checkpoint and lap. Near a barrier `barrier()` measures as
+the laptop draws the road: on the curve through the points (the centre lies bend × e² / 2 to the side of the straight
+line of the nearest point), with the barriers' distances between the two points, and with the corner of the car that
+reaches farthest to the side (19 + 37 × sin of its angle to the road, in sixteenths of a metre). So no corner goes into
+a drawn barrier; measured: at most 0.14 m on the sharpest bends, where a parabola is not quite the drawn curve.
+When a corner touches:
+* the car is put back against the barrier, and the speed into it is lost. A hit (above 2.2 m/s) gives a quarter back;
+  pressing against it only stops.
+* rubbing along it costs speed by friction, a quarter of the push.
+* the barrier pushes at that corner, not at the centre, so it turns the car as a body with 1.3 m radius of gyration
+  does (with the mass that turning adds). A hit turns it faster and adds damage; pressing turns it about the corner.
+  The old way halved the turning while a car pressed against the barrier and turned it by a fixed amount that did not
+  depend on where the car touched; a car could stay pinned.
+
+The direction table `tx[]`/`ty[]` holds at most 256 (it held up to 258). `m8()` needs that: `m8(-1, -258)` was −257,
+which moved a car 16 m sideways when the barrier pushed it back by one unit.
+
+The exact measure runs only when a corner can reach a barrier: within 26 + angle/256 of it (a corner reaches 19 +
+angle/282, the bend adds up to 6). Two cars are compared only closer than 80.2 (two half diagonals); `simulate()` checks
+the square around that before it calls `touch()`, so far pairs cost no call.
+
+What it costs, worst case (`tests/bench_racing.py`, six hard cars, the test driver in the pack, 900 steps), before
+(commit 20c0e5e) and now:
+
+| Track, weather | Mean busy before | Now | Longest step now | Behind, before | Behind, now |
+|---|---|---|---|---|---|
+| Harbour Ring, dry | 75,082 | 76,737 | 84,198 | 0.6 ms | 1.9 ms |
+| Harbour Ring, rain | 75,484 | 77,407 | 85,215 | 1.6 ms | 18.6 ms |
+| Neon City, dry | 75,298 | 76,619 | 82,690 | 0.6 ms | 1.3 ms |
+| Neon City, rain | 75,664 | 76,812 | 85,995 | 1.6 ms | 12.3 ms |
+| Alpine Pass, dry | 75,139 | 76,614 | 82,481 | 1.1 ms | 0.7 ms |
+| Alpine Pass, rain | 75,509 | 76,729 | 83,050 | 1.0 ms | 1.5 ms |
+
+About 1,300 cycles more a step, for barriers measured where they are drawn and cars as turned boxes. Two things keep
+that from making the race late: the V16's own map (`draw_race()`, about 2,000 cycles, seen only when the laptop
+cannot draw in 3D) is skipped in a step that has already used its 80,000 cycles, which changes nothing in the race
+(every car's motion is bit for bit the same with and without it); and sound (`hear()`) is no longer `fast`, which
+freed the program memory for the rest. In Harbour Ring in rain the race is once 18.6 ms behind, a little more than one
+picture, for a moment; the browser holds about 33 ms of states in hand (section 2), so that is not seen. Damage costs power and
+grip. R puts the car back on the road.
 
 ## 5. The cars
 
@@ -195,8 +256,11 @@ Each rival decides 15 times a second, on the V16:
   there is no room, it slows down behind it. How far ahead it looks grows with the speed at which it closes in: about
   30 m behind a car as fast as itself, up to 80 m for a car that is much slower or stands still. (Looking further cost
   more processor time than the step has.)
-* **Trouble.** It counter-steers into slides and lifts when the rear slides. If it stands still for 3 s (a crash,
-  facing the wrong way), it puts itself back on the road.
+* **Trouble.** It counter-steers into slides and lifts when the rear slides. It lets go of the brake while the car
+  slides sideways faster than 3 m/s, and turns the wheels against a slide up to 0.7 of full lock in a step (it was
+  0.43): before, hard rivals braked into the long bends of Harbour Ring with the rear stepping out and spun alone, three
+  of five in 40 s. Now one of five, and none on the other tracks (`tests/test_racing.py`, hard against easy). If it
+  stands still for 3 s (a crash, facing the wrong way), it puts itself back on the road.
 
 ## 8. The SCENE interface
 
@@ -245,8 +309,14 @@ left barrier, right barrier, scenery), 3488 the names of the cars, 3552 their 28
 ## 9. Tests
 
 ```
-python -m pytest -q tests/test_racing.py
+python -m pytest -q tests/test_racing.py tests/test_collisions.py
 ```
+
+`tests/test_collisions.py` measures against the barriers as the laptop draws them (the same Catmull-Rom curve as
+`slices()` in `ui/src/race/track.ts`) and the cars as turned boxes. On all three tracks, into the sharpest bends and a
+straight at 10°, 30° and 60° and 15 to 45 m/s with full gas and steering into the barrier: no corner beyond a barrier,
+and from exactly where it ended the car can always drive away (forwards or backwards, one lock or the other, at least
+1 m in 1.5 s). Cars crossways and at 45° on each other are pushed apart, and in 20 s of racing no two overlap.
 
 `tests/racing.py` opens the program on the V16 computer with the choices already saved, presses keys and reads the
 published state. It includes a simple test driver that steers along the published line. Covered: the SCENE device
@@ -269,12 +339,13 @@ pause, results; the frame rate line).
 
 * The V16 runs the race at 30 states a second, not 60. The laptop interpolates between states for 60 pictures a second.
   Input is read by the V16 once a step, so a key press can take up to 33 ms longer than in a PC game.
-* Six cars. With six in a pack in rain the V16 is busy about 94 % of the time, and about one step in twenty takes
-  up to 5 % longer than its 80,000 cycles; the next one catches up, so the race is never more than 2 ms behind the
-  clock (section 2). There is no meaningful spare capacity in that worst case. More would not fit in a step, nor in the program's memory (21,602 of 21,984 words).
+* Six cars. With six in a pack in rain the V16 is busy about 96 % of the time, and about one step in six takes up to
+  7 % longer than its 80,000 cycles; the next ones catch up. The race is at most 18.6 ms behind the clock, once, in
+  the worst case (section 4). There is no spare capacity in that worst case. More would not fit in a step, nor in the
+  program's memory (21,978 of 21,984 words).
 * The physics is a two-axle ("bicycle") model with a simplified tyre curve, no suspension, no weight transfer to the
   side, and 16-bit numbers. It is plausible, not a simulator of real cars.
-* Collisions are boxes, solved one pair at a time. Damage changes power and grip, and the laptop dents the body, but
+* Collisions are turned boxes, solved one pair at a time; a car against a barrier touches it at one corner. Damage changes power and grip, and the laptop dents the body, but
   parts do not fall off.
 * The rivals follow one fastest line and the rules above. They are good, not clever.
 * The laptop draws effects (smoke, spray, rain drops, the dented body) that follow from the published numbers, but

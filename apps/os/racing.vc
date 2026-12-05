@@ -142,7 +142,8 @@ int load_track(int n) {
     p = point(0);
     for (i = 0; i < points; i++) {
         face(p[PH]);
-        tx[i] = by_cos(257); ty[i] = by_sin(257);
+        tx[i] = by_cos(256); ty[i] = by_sin(256);         // never more than 256: m8() needs that (257 gave 258,
+                                                      // and m8(-1, -258) was -257: a car moved 16 m)
         lx[i] = p[PX]; ly[i] = p[PY]; path[i] = 0; pace[i] = 4000;
         p += 2 * POINT;
     }
@@ -323,7 +324,7 @@ fast void drive(int c) {
     // along the car: push, air, rolling, hill
     ax = f + r;
     a = m8(q, s[DRAG]) + 11;
-    if (c[FLAGS] & GRASS) a += 190;
+    if (c[FLAGS] & GRASS) a += amount(u) > 1400 ? 190 : 50;   // deep grass holds a fast car, not one that drives off it
     slope = point(c[AT] + 1 == points ? 0 : c[AT] + 1);
     slope = (slope[PZ] - p[PZ]) * 6;
     if (c[FLAGS] & WRONG) slope = -slope;
@@ -368,6 +369,56 @@ fast void hit(int c, int hard) {
 }
 
 // Where on the track the car is: nearest point, how far past it, how far left of the centre. Then the barriers.
+// Near the edge it is measured as the laptop draws the road: on the curve through the points (it lies bend * e * e / 2 to
+// the side of the straight line of the nearest point), with the barriers as far as between the two points, and with the
+// corner of the car that reaches farthest to the side.
+// Near the edge: where the car is on the curve, and its farthest corner against the barriers. Gives the new distance
+// from the centre.
+int barrier(int c, int i, int p, int n) {
+    int q, a, e, v, left, right, dx, dy, k;
+    e = c[ALONG];
+    q = point(i ? i - 1 : points - 1);
+    a = point(i + 1 == points ? 0 : i + 1);
+    n -= high(m8(m8(a[PH] - q[PH], e * e >> 4), 51));     // the bend over 16 m, 65536 a full turn
+    if (e > 0) q = a; else e = -e;                         // the neighbour on the side of the car
+    left = p[LEFT] + m8(q[LEFT] - p[LEFT], e * 2);
+    right = p[RIGHT] + m8(q[RIGHT] - p[RIGHT], e * 2);
+    face(c[H]);
+    dx = by_cos(256); dy = by_sin(256);
+    a = m8(dy, tx[i]) - m8(dx, ty[i]);                    // sine and cosine of the angle to the road
+    q = m8(dx, tx[i]) + m8(dy, ty[i]);
+    e = 3 + m8(16, amount(q)) + m8(37, amount(a));
+    k = m8(a < 0 ? -37 : 37, q) - m8(q < 0 ? -16 : 16, a);  // how far ahead of the centre that corner is, along the road
+    v = 0;
+    if (n > left - e) v = n - left + e;
+    else if (n < e - right) v = n + right - e;
+    if (!v) return n;
+    c[X] = c[X] + m8(v, ty[i]); c[Y] = c[Y] - m8(v, tx[i]);  // a corner touches a barrier: back to it
+    e = m8(c[VY], tx[i]) - m8(c[VX], ty[i]);
+    if ((e ^ v) >= 0) {                                    // and the speed into it is lost
+        a = amount(e);
+        dx = a > 300 ? e + half(half(e)) : e;              // a hit gives a quarter back; pressing against it only stops
+        c[VX] = c[VX] + m8(dx, ty[i]); c[VY] = c[VY] - m8(dx, tx[i]);
+        dy = m8(c[VX], tx[i]) + m8(c[VY], ty[i]);          // rubbing along it: friction of a quarter of the push
+        dx = half(half(a));
+        dy = dy > dx ? -dx : dy < -dx ? dx : -dy;
+        c[VX] = c[VX] + m8(dy, tx[i]); c[VY] = c[VY] + m8(dy, ty[i]);
+        // The barrier pushes at the corner, not at the centre: the car turns towards it, as a body of 1.3 m radius
+        // of gyration does (21 sixteenths of a metre; 65536 / 2 pi / 256 / 21 / 21 is about 24 / 256).
+        dx = -m8(m8(m8(a, k), 24), 28224 / (441 + k * k) * 4);   // with the mass that the turning adds
+        if (a > 300) {                                     // a real hit: it also turns faster, and hurts
+            c[R] = limit(half(c[R]) + dx, 600);
+            hit(c, a);
+        } else {                                           // pressing against it: it turns about that corner
+            dx = limit(dx, 400);
+            c[H] += dx;
+            dx = m8(dx, k) / 41;                           // so the centre moves: 65536 / 2 pi / 256 is about 41
+            c[X] = c[X] + m8(dx, ty[i]); c[Y] = c[Y] - m8(dx, tx[i]);
+            n -= dx;
+        }
+    }
+    return n - v;
+}
 fast void locate(int c) {
     int i, p, dx, dy, turns, e, n, v;
     i = c[AT]; e = 0;
@@ -384,21 +435,9 @@ fast void locate(int c) {
     c[AT] = i; c[ALONG] = limit(e, 64);
     e = m8(c[VX], tx[i]) + m8(c[VY], ty[i]);
     if (e < -300) c[FLAGS] |= WRONG; else if (e > 100) c[FLAGS] = c[FLAGS] & ~WRONG;
-    v = 0;
-    if (n > p[LEFT] - 18) v = n - p[LEFT] + 18;
-    else if (n < 18 - p[RIGHT]) v = n + p[RIGHT] - 18;
-    if (v) {                                          // it touches a barrier: back inside, and the speed into it is lost
-        c[X] = c[X] + m8(v, ty[i]); c[Y] = c[Y] - m8(v, tx[i]);
-        n -= v;
-        e = m8(c[VY], tx[i]) - m8(c[VX], ty[i]);
-        if ((e ^ v) >= 0) {
-            c[VX] = c[VX] - sixteenth(half(c[VX])); c[VY] = c[VY] - sixteenth(half(c[VY]));
-            dx = e + half(half(e));                   // a quarter of it comes back
-            c[VX] = c[VX] + m8(dx, ty[i]); c[VY] = c[VY] - m8(dx, tx[i]);
-            c[R] = limit(half(c[R]), 500) - limit(sixteenth(e), 160);
-            hit(c, amount(e));
-        }
-    }
+    v = c[H] - p[PH];                                 // a corner reaches about 19 + 37 sin(angle to the road), and the
+    v = 26 + (amount(v) >> 8);                        // curve may add 6: only then is it worth measuring exactly
+    if (n > p[LEFT] - v || n < v - p[RIGHT]) n = barrier(c, i, p, n);
     c[OFF] = n;
     v = point(i + 1 == points ? 0 : i + 1);
     c[Z] = p[PZ] + m8(v[PZ] - p[PZ], c[ALONG] * 2);
@@ -409,14 +448,32 @@ fast void shove(int c, int by, int side) {
     if (side) { c[X] = c[X] - by_sin(by); c[Y] = c[Y] + by_cos(by); }
     else { c[X] = c[X] + by_cos(by); c[Y] = c[Y] + by_sin(by); }
 }
-fast void touch(int a, int b) {
-    int dx, dy, f, w, over_f, over_w, v;
+// Each car is a box of 74 by 31. Seen along the axes of one car, the other reaches as far as its turned box does, and the
+// same holds along the axes of the other car. They touch only if they overlap along all four; they are pushed apart along
+// the one where they overlap least. What they exchange depends on their masses.
+int mass[] = {62, 74, 57, 46};                        // of 20 kg: Falcon GT, Brute V8, Rallye 4, Apex LM
+void touch(int a, int b) {
+    int dx, dy, f, w, over_f, over_w, v, reach_f, reach_w, cs, sn, f2, w2, ka;
     dx = b[X] - a[X]; dy = b[Y] - a[Y];
-    if (dx > 80 || dx < -80 || dy > 80 || dy < -80) return;
+    if (dx * dx + dy * dy > 6480) return;             // two boxes of 74 by 31 can touch only closer than 80.2
+    face(b[H] - a[H]);
+    cs = amount(by_cos(256)); sn = amount(by_sin(256));
+    reach_f = 37 + m8(37, cs) + m8(16, sn);
+    reach_w = 15 + m8(37, sn) + m8(16, cs);
     face(a[H]);
     f = by_cos(dx) + by_sin(dy); w = by_cos(dy) - by_sin(dx);
-    over_f = 74 - amount(f); over_w = 31 - amount(w);
+    over_f = reach_f - amount(f); over_w = reach_w - amount(w);
     if (over_f <= 0 || over_w <= 0) return;
+    if (sn > 6) {                                     // turned to each other: also along the axes of b
+        face(b[H]);
+        f2 = by_cos(dx) + by_sin(dy); w2 = by_cos(dy) - by_sin(dx);
+        cs = reach_f - amount(f2); sn = reach_w - amount(w2);
+        if (cs <= 0 || sn <= 0) return;
+        if (smaller(cs, sn) < smaller(over_f, over_w)) { f = f2; w = w2; over_f = cs; over_w = sn; }
+        else face(a[H]);
+    }
+    ka = mass[b[TYPE] & 255] * 256 / (mass[a[TYPE] & 255] + mass[b[TYPE] & 255]);
+    ka += m8(ka, 51);                                 // the part of the exchange that a gets: 1.2 shared by mass
     dx = b[VX] - a[VX]; dy = b[VY] - a[VY];
     if (over_w < over_f) {                            // side by side
         v = by_cos(dy) - by_sin(dx);
@@ -424,9 +481,10 @@ fast void touch(int a, int b) {
         if (w < 0) over_w = -over_w;
         shove(a, -over_w, 1); shove(b, over_w, 1);
         if ((v ^ w) >= 0) return;                     // they already move apart
-        v = m8(v, 154);
-        a[VX] = a[VX] - by_sin(v); a[VY] = a[VY] + by_cos(v);
+        f2 = m8(v, ka); v = m8(v, 307 - ka);
+        a[VX] = a[VX] - by_sin(f2); a[VY] = a[VY] + by_cos(f2);
         b[VX] = b[VX] + by_sin(v); b[VY] = b[VY] - by_cos(v);
+        v = half(v + f2);
         dx = limit(sixteenth(v), 90);
         if (f < 0) dx = -dx;
         a[R] += dx; b[R] += dx;
@@ -436,9 +494,10 @@ fast void touch(int a, int b) {
         if (f < 0) over_f = -over_f;
         shove(a, -over_f, 0); shove(b, over_f, 0);
         if ((v ^ f) >= 0) return;
-        v = m8(v, 154);
-        a[VX] = a[VX] + by_cos(v); a[VY] = a[VY] + by_sin(v);
+        f2 = m8(v, ka); v = m8(v, 307 - ka);
+        a[VX] = a[VX] + by_cos(f2); a[VY] = a[VY] + by_sin(f2);
         b[VX] = b[VX] - by_cos(v); b[VY] = b[VY] - by_sin(v);
+        v = half(v + f2);
     }
     hit(a, amount(v)); hit(b, amount(v));
 }
@@ -465,7 +524,7 @@ int sector_best[3], sector_start;
 void speak(int what) { say = what; said = steps; }
 
 // The car reached point i, `past` beyond the point before it. Checkpoints count only in their order.
-fast void passed(int c, int i, int past) {
+void passed(int c, int i, int past) {
     int n, v, part;
     n = c[NEXT];
     if (i != (n ? track[1 + n] : 0) || !going || c[FLAGS] & (FINISHED | OUT)) return;
@@ -580,7 +639,7 @@ fast void rival(int c) {
     if (w < 0) a = -a;
     a = limit(a, most_steer[amount(u) >> 9]);
     if (u > 1000) a += m8(slip(c[V] + m8(c[R], 130), u), 190);        // into the slide
-    c[STEER] = toward(c[STEER], limit(a, 512), 110);
+    c[STEER] = toward(c[STEER], limit(a, 512), 180);
 
     // gas and brake
     a = want - u;
@@ -588,6 +647,7 @@ fast void rival(int c) {
     if (a > 0) { c[GAS] = a > 100 ? 256 : 56 + a * 2; c[BRAKE] = 0; }
     else { c[GAS] = 0; c[BRAKE] = a < -128 ? 256 : a < -30 ? -a * 2 : 0; }
     if (amount(c[SLIP_R]) > 110) c[GAS] = c[GAS] >> 2;
+    if (amount(c[V]) > 400) c[BRAKE] = 0;            // sliding sideways (3 m/s): braking would spin it, catch it first
     if (u < 300 && !(c[FLAGS] & FINISHED)) { c[STUCK]++; if (c[STUCK] > 45) put_on_road(c, c[AT], 0); }
     else c[STUCK] = 0;
 }
@@ -599,7 +659,7 @@ int bound[] = {'w', 's', 'a', 'd', ' ', 14, 'q', 'c', 'r', 'b'};
 int camera, stick, show_line, behind, paused;
 int asked(int i) { return held(bound[i]) || held(i + 1); }            // the arrows have codes 1 to 4
 
-fast void driver(int c) {
+void driver(int c) {                                // once a step, so the small functions are called, not copied
     int s, a;
     s = 0;
     if (asked(2)) s = 256;
@@ -704,7 +764,7 @@ void send_table() {                                   // what stays the same dur
     table_wanted = 0;
 }
 // Sounds follow from the state of the cars: a pitch or a loudness for each of twelve voices.
-fast void hear() {
+void hear() {                                         // not fast: it runs every other step, and the words it would take are needed
     int c, a, i, o, d, near, p, s;
     if (!(steps & 1)) return;                         // on the odd steps, where two rivals decide and not three
     c = cars; s = specs + 2 * SPEC * c[TYPE];
@@ -1029,7 +1089,8 @@ fast void simulate() {
         o = c;
         for (j = many - i; j > 1; j--) {
             o += 2 * CAR;
-            if (under(c[AT] - o[AT] + 1, 3) || !c[AT] || !o[AT]) touch(c, o);
+            if (!under(c[AT] - o[AT] + 1, 3) && c[AT] && o[AT]) continue;
+            if (under(o[X] - c[X] + 81, 163) && under(o[Y] - c[Y] + 81, 163)) touch(c, o);     // the call only if they can touch
         }
         locate(c);
         c += 2 * CAR;
@@ -1066,7 +1127,7 @@ int race() {                                          // 0: to the menu, 1: agai
         simulate();
         hear();
         show();
-        draw_race();
+        if (*0xF804 - step_at < 2) draw_race();         // the V16's own map waits a step when this one is already late
         if (over_at && steps > over_at + 360) return 2;
         next_step();
     }
