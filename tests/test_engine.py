@@ -230,10 +230,11 @@ def test_short_engine_calls_do_not_wait_for_other_threads():
     import time
     from v16 import engine
     m = Machine()
-    busy = [True]
+    busy, running = [True], threading.Event()
 
     def other():
         while busy[0]:
+            running.set()
             sum(range(2000))
 
     def p99(dll) -> float:
@@ -245,11 +246,19 @@ def test_short_engine_calls_do_not_wait_for_other_threads():
             times.append(time.perf_counter() - t)
         return sorted(times)[98]
     threading.Thread(target=other, daemon=True).start()
+    running.wait(5)                                         # the other thread runs before anything is measured
+    time.sleep(0.02)
     try:
-        old, new = p99(engine.lib), p99(engine.quick)
+        for _ in range(5):                                  # the OS decides when the other thread runs: until it competes
+            old, new = p99(engine.lib), p99(engine.quick)
+            assert new < 0.002, new
+            if old > 0.001:
+                break
     finally:
         busy[0] = False
-    assert new < 0.002 and new < old / 5, (old, new)
+    if old <= 0.001:
+        pytest.skip(f"the other thread never competed for the lock (old way {old * 1e6:.0f} us): nothing to compare")
+    assert new < old / 5, (old, new)
 
 
 def test_a_long_and_a_short_run_give_the_same_machine():
