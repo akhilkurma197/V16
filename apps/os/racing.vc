@@ -205,7 +205,7 @@ void find_pace(int s) {
 const X = 0, FX = 1, Y = 2, FY = 3, Z = 4, H = 5, U = 6, V = 7, R = 8, STEER = 9, RPM = 10, GEAR = 11, GAS = 12, BRAKE = 13, HAND = 14, HURT = 15;
 const PUSH = 16, SIDE = 17, SLIP_F = 18, SLIP_R = 19, LAP = 20, PLACE = 21, AT = 22, OFF = 23, ALONG = 24, FIN = 26, FIN_PART = 27, FLAGS = 28, CRASH = 29;
 const TYPE = 30, VX = 31, VY = 32, RX = 33, RY = 34, RR = 35, NEXT = 36, DONE = 37, SHIFT = 38, PASS = 39, STUCK = 40, SKILL = 41, SINCE = 42, SINCE_PART = 43;
-const FAST = 44, FAST_PART = 45, LAST = 46, LAST_PART = 47, CAR = 50;
+const FAST = 44, FAST_PART = 45, LAST = 46, LAST_PART = 47, UH = 25, UX = 48, UY = 49, CAR = 50;     // UH, UX, UY: unit() below
 const BRAKING = 1, SPINNING = 2, LOCKED = 4, GRASS = 8, KERB = 16, WRONG = 32, OUT = 64, FINISHED = 128;
 int cars[300];
 int steps, going, assists, manual;                    // steps since the lights went green
@@ -367,6 +367,20 @@ fast void drive(int c) {
     a = c[FY] + (c[VY] & 255); c[Y] = c[Y] + high(c[VY]) + (a >> 8); c[FY] = a & 255;
 }
 
+// The direction of a car as cosine and sine of 256 (ux, uy): 0.01 m at the size of a car, and each product is one m8(),
+// not a call of by_sin() with three multiplications. For contact, where a pile-up of six cars made the steps up to
+// 9,000 cycles longer (docs/RACING.md). Kept in the car (UH, UX, UY) while it keeps its direction.
+int ux, uy;
+void unit(int c) {                                    // of car c; kept in the car until its direction changes
+    int s, h;
+    h = c[H];
+    if (c[UH] == h && (c[UX] | c[UY])) { ux = c[UX]; uy = c[UY]; return; }
+    s = size_of(h); uy = (s >> 8) + (s >> 7 & 1); if (h & 0x8000) uy = -uy;
+    h += 0x4000;
+    s = size_of(h); ux = (s >> 8) + (s >> 7 & 1); if (h & 0x8000) ux = -ux;
+    c[UH] = c[H]; c[UX] = ux; c[UY] = uy;
+}
+
 fast void hit(int c, int hard) {
     if (hard > c[CRASH]) c[CRASH] = hard;
     if (hard > 350) c[HURT] = smaller(256, c[HURT] + (hard - 250 >> 5));
@@ -448,60 +462,61 @@ fast void locate(int c) {
     c[Z] = p[PZ] + m8(v[PZ] - p[PZ], c[ALONG] * 2);
 }
 
-// Two cars that overlap are moved apart and exchange the speed with which they meet.
-fast void shove(int c, int by, int side) {
-    if (side) { c[X] = c[X] - by_sin(by); c[Y] = c[Y] + by_cos(by); }
-    else { c[X] = c[X] + by_cos(by); c[Y] = c[Y] + by_sin(by); }
+// Two cars that overlap are moved apart and exchange the speed with which they meet. Directions are ux, uy of unit().
+void shove(int c, int by, int side) {
+    if (side) { c[X] = c[X] - m8(by, uy); c[Y] = c[Y] + m8(by, ux); }
+    else { c[X] = c[X] + m8(by, ux); c[Y] = c[Y] + m8(by, uy); }
 }
 // Each car is a box of 74 by 31. Seen along the axes of one car, the other reaches as far as its turned box does, and the
 // same holds along the axes of the other car. They touch only if they overlap along all four; they are pushed apart along
 // the one where they overlap least. What they exchange depends on their masses.
 int mass[] = {62, 74, 57, 46};                        // of 20 kg: Falcon GT, Brute V8, Rallye 4, Apex LM
-void touch(int a, int b) {
-    int dx, dy, f, w, over_f, over_w, v, reach_f, reach_w, cs, sn, f2, w2, ka;
+fast void touch(int a, int b) {
+    int dx, dy, f, w, over_f, over_w, v, reach_f, reach_w, cs, sn, f2, w2, ka, ax, ay;
     dx = b[X] - a[X]; dy = b[Y] - a[Y];
     if (dx * dx + dy * dy > 6480) return;             // two boxes of 74 by 31 can touch only closer than 80.2
     cs = b[H] - a[H];                                 // how far they are turned to each other, its sine and cosine of 256
     sn = size_of(cs) >> 8; cs = size_of(cs + 0x4000) >> 8;
     reach_f = 37 + m8(37, cs) + m8(16, sn);
     reach_w = 15 + m8(37, sn) + m8(16, cs);
-    face(a[H]);
-    f = by_cos(dx) + by_sin(dy); w = by_cos(dy) - by_sin(dx);
+    unit(a);
+    f = m8(dx, ux) + m8(dy, uy); w = m8(dy, ux) - m8(dx, uy);
     over_f = reach_f - amount(f); over_w = reach_w - amount(w);
     if (over_f <= 0 || over_w <= 0) return;
     if (sn > 6) {                                     // turned to each other: also along the axes of b
-        face(b[H]);
-        f2 = by_cos(dx) + by_sin(dy); w2 = by_cos(dy) - by_sin(dx);
+        ax = ux; ay = uy;
+        unit(b);
+        f2 = m8(dx, ux) + m8(dy, uy); w2 = m8(dy, ux) - m8(dx, uy);
         cs = reach_f - amount(f2); sn = reach_w - amount(w2);
         if (cs <= 0 || sn <= 0) return;
         if (smaller(cs, sn) < smaller(over_f, over_w)) { f = f2; w = w2; over_f = cs; over_w = sn; }
-        else face(a[H]);
+        else { ux = ax; uy = ay; }
     }
     ka = mass[b[TYPE] & 255] * 256 / (mass[a[TYPE] & 255] + mass[b[TYPE] & 255]);
     ka += m8(ka, 51);                                 // the part of the exchange that a gets: 1.2 shared by mass
     dx = b[VX] - a[VX]; dy = b[VY] - a[VY];
     if (over_w < over_f) {                            // side by side
-        v = by_cos(dy) - by_sin(dx);
+        v = m8(dy, ux) - m8(dx, uy);
         over_w = (over_w >> 1) + 1;
         if (w < 0) over_w = -over_w;
         shove(a, -over_w, 1); shove(b, over_w, 1);
         if ((v ^ w) >= 0) return;                     // they already move apart
         f2 = m8(v, ka); v = m8(v, 307 - ka);
-        a[VX] = a[VX] - by_sin(f2); a[VY] = a[VY] + by_cos(f2);
-        b[VX] = b[VX] + by_sin(v); b[VY] = b[VY] - by_cos(v);
+        a[VX] = a[VX] - m8(f2, uy); a[VY] = a[VY] + m8(f2, ux);
+        b[VX] = b[VX] + m8(v, uy); b[VY] = b[VY] - m8(v, ux);
         v = half(v + f2);
         dx = limit(sixteenth(v), 90);
         if (f < 0) dx = -dx;
         a[R] += dx; b[R] += dx;
     } else {
-        v = by_cos(dx) + by_sin(dy);
+        v = m8(dx, ux) + m8(dy, uy);
         over_f = (over_f >> 1) + 1;
         if (f < 0) over_f = -over_f;
         shove(a, -over_f, 0); shove(b, over_f, 0);
         if ((v ^ f) >= 0) return;
         f2 = m8(v, ka); v = m8(v, 307 - ka);
-        a[VX] = a[VX] + by_cos(f2); a[VY] = a[VY] + by_sin(f2);
-        b[VX] = b[VX] - by_cos(v); b[VY] = b[VY] - by_sin(v);
+        a[VX] = a[VX] + m8(f2, ux); a[VY] = a[VY] + m8(f2, uy);
+        b[VX] = b[VX] - m8(v, ux); b[VY] = b[VY] - m8(v, uy);
         v = half(v + f2);
     }
     hit(a, amount(v)); hit(b, amount(v));
@@ -1139,7 +1154,7 @@ int race() {                                          // 0: to the menu, 1: agai
         }
         if (paused) { clear(voices, 12); show(); next_step(); continue; }
         simulate();
-        hear();
+        if (*0xF804 - step_at < 2) hear();              // sound, like the map, waits a step when this one is already late
         show();
         if (*0xF804 - step_at < 2) draw_race();         // the V16's own map waits a step when this one is already late
         if (over_at && steps > over_at + 360) return 2;

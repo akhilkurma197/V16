@@ -47,7 +47,7 @@ program memory; it goes out through the SCENE device registers.
 A step is 80,000 cycles (30 Hz at 2.4 MHz). In the worst case (six hard cars in a pack, 900 steps, all tracks and
 weathers, `tests/bench_racing.py`) a step takes **76,600–77,300 cycles on average (96 %)**; 1 in 7 steps is longer
 than 80,000 and the next ones catch up. When the pack is in contact for seconds (Neon City, dry) the race falls up to
-59.5 ms behind, once.
+59.5 ms behind, once (before option A; section 10 has the numbers after it).
 
 Measured on the engine over 600 steps of six cars in rain (share of instructions executed):
 
@@ -84,7 +84,7 @@ that is not there.
 
 | Option | Words gained for Racing | Changes | Approval |
 |---|---|---|---|
-| **A. Extra memory at `0x2000`–`0x2FFF`** for one program at a time. *Built and tested on branch `extra-memory` (e53e6d1), not merged.* | **2,048** (the branch moves the racing line and one ghost there: 2,000 words free in program memory) | the published map (that range was "kernel code"; the kernel ends at `0x1BFE`, the build now refuses a kernel past `0x2000`), a program flag `extra`, the kernel refuses a second such program and clears the area. ISA, `.APP` layout, decoder, Step Back unchanged. | **yes** (published map) |
+| **A. Extra memory at `0x2000`–`0x2FFF`** for one program at a time. *Approved and merged (745272e); the kernel also clears it when its program ends (7cf4700).* | **2,048** (the branch moves the racing line and one ghost there: 2,000 words free in program memory) | the published map (that range was "kernel code"; the kernel ends at `0x1C1C`, the build now refuses a kernel past `0x2000`), a program flag `extra`, the kernel refuses a second such program and clears the area. ISA, `.APP` layout, decoder, Step Back unchanged. | **yes** (published map) |
 | B. Load programs lower / pack the kernel | about 3,400 | the load address of every `.APP`, the program window of COMPUTER.md, the map | yes |
 | C. **Banks**: a device register selects which 16 KB of a larger RAM appear in a window (for example `0x8000`–`0xBFFF`) | 8,192 per bank, as many banks as wanted (e.g. 64 KB = 4 banks) | memory system of the engine and the gate-level hardware, the decoder, Step Back, snapshots, the swap of each process; programs must switch banks (the compiler would need to know) | yes |
 | D. Wider addresses (24-bit) | up to 8 M words | the ISA, every instruction that addresses memory, the assembler and compiler | yes; not recommended |
@@ -94,8 +94,26 @@ that is not there.
 nothing for the laptop (the server uses about 200 MB, section 9). Swapping to the V16 disk already exists for
 processes. RAM on the laptop is not the limit; the V16's 16-bit address is.
 
-**What 2,000 words buy** (option A): cheaper car contact (the pile-up that falls 59.5 ms behind), per-car handling
-tables, and a ghost for every track without giving up anything.
+**What option A bought** (December 2026). Racing went from 21,984 of 21,984 words to 20,027 after the merge (the
+racing line and the best ghost moved; indexing them through an address costs 40 words of code), and to 20,842 with
+cheaper car contact (section 10): **1,142 words free**.
+
+**Per-car handling tables, investigated.** The steering limit (`most_steer[]`) is one table for all cars, worked out
+for 14 m/s² of side grip. What the cars can really hold, from the car table (grip + downforce at that speed, × the
+wet factor):
+
+| m/s² | 20 m/s | 35 m/s | 50 m/s | 70 m/s |
+|---|---|---|---|---|
+| Falcon GT, dry / rain | 13.1 / 9.7 | 13.6 / 10.0 | 14.2 / 10.5 | 15.4 / 11.4 |
+| Brute V8 | 12.4 / 8.7 | 12.6 / 8.8 | 13.0 / 9.1 | 13.8 / 9.6 |
+| Rallye 4 | 12.9 / 10.8 | 13.2 / 11.1 | 13.7 / 11.5 | 14.6 / 12.2 |
+| Apex LM | 12.6 / 9.6 | 13.5 / 10.2 | 14.8 / 11.2 | 17.3 / 13.2 |
+
+In the dry the shared table is 11 % too generous (Brute V8, slow) to 24 % too strict (Apex LM, fast, its downforce);
+in rain it asks 6–60 % more than the tyres hold. Four tables (128 words) would fix the dry and still be wrong in the
+rain. Better and smaller: `drive()` already knows the car's grip at this speed and in this weather every step, so the
+path part of the limit can be scaled by it (about 20 words, no table). That changes how every car steers, so it needs
+its own telemetry before and after (as in RACING.md section 4); it is proposed, not built.
 
 ## 4. Simulation frequency
 
@@ -136,7 +154,7 @@ Nothing else is needed. Sine and cosine are tables already; division is rare in 
 
 ## 7. Changes that need approval
 
-1. Merging `extra-memory` (option A): the published memory map.
+1. ~~Merging `extra-memory` (option A)~~: approved and done.
 2. Banks (C), lower load address (B), wider addresses (D).
 3. A `MULH` instruction.
 4. A larger default cache (a published timing).
@@ -147,8 +165,7 @@ Nothing else is needed. Sine and cosine are tables already; division is rare in 
 
 In order, each step useful alone, none a rewrite:
 
-1. **Merge `extra-memory`** (ready, tested). 2,000 words for Racing. Use them for cheaper contact first (the 59.5 ms
-   pile-up), then per-car handling.
+1. ~~**Merge `extra-memory`**~~: done (section 10). Next with its words: steering scaled by each car's grip (section 3).
 2. **Cache 1–2 KB and `MULH`**: about 25 % of the cycles (cache measured, `MULH` estimated). That makes the worst case
    fit with room and allows 8 cars or richer physics at 30 Hz. Both are small in hardware (a bigger cache array; one
    ALU operation) and good subjects for a digital-logic project.
@@ -195,3 +212,33 @@ outside the V16 numbers above but are in the "whole laptop" load, which was 22�
 this busy, measured the server at 25–36 % of a core idle and in apps, 32–52 % racing; the browser was not captured
 in that run. Headless Edge draws without showing the picture, so presentation to the screen is not included in the
 GPU figure.
+
+## 10. After option A: car contact (December 2026)
+
+Worst case, six hard cars, 900 steps (`tests/bench_racing.py`). Before: 2a64c01. Now: extra memory and cheaper contact
+(details in RACING.md section 4).
+
+| Track, weather | Mean busy | p99 | Longest | Steps over 80,000 | Behind |
+|---|---|---|---|---|---|
+| Harbour Ring, dry | 77,027 → 76,366 | 81,630 → 81,369 | 83,518 → 82,223 | 130 → 93 | 1.1 → 0.9 ms |
+| Harbour Ring, rain | 77,258 → 76,878 | 82,166 → 81,719 | 84,954 → 82,976 | 153 → 123 | 2.0 → 1.1 ms |
+| Neon City, dry | 77,079 → 76,509 | 86,071 → 81,571 | 89,891 → 83,799 | 136 → 100 | **59.5 → 3.8 ms** |
+| Neon City, rain | 76,728 → 76,818 | 81,582 → 85,556 | 82,104 → 92,258 | 106 → 140 | **0.8 → 56.0 ms** |
+| Alpine Pass, dry | 76,643 → 76,188 | 81,658 → 81,433 | 82,674 → 83,033 | 102 → 81 | 0.8 → 1.2 ms |
+| Alpine Pass, rain | 76,907 → 76,812 | 81,668 → 83,039 | 82,460 → 84,742 | 115 → 131 | 1.1 → 5.5 ms |
+
+The mean fell in five of six. The pile-up of Neon City dry is gone, but contact is computed a little differently, so
+the races differ, and in Neon City rain a new one forms (the pack against a barrier for about a second): 56 ms
+behind, once. Contact in such a step costs about 3,500 cycles less than before; what is left is that an ordinary step
+uses 96 % of the time. The next real gain needs the items of section 7.
+
+*Collisions.* `tests/test_collisions.py` (no corner past a drawn barrier on any track, bend, angle, speed or drift; cars
+pushed apart; a car pushed into the barrier by another inside neither; six 30 s races with no two cars inside each
+other more than two steps) and `tests/test_racing.py` pass.
+
+*Determinism.* Changes that should not move a car did not: three builds that differ only in `fast` and in sound
+waiting when late give the same motion fingerprint on every track. The full suite (859 tests) passes, including the
+gate-level hardware in lockstep with the race and Step Back over it.
+
+*Memory.* 20,842 of 21,984 words used, 1,142 free, plus 2,000 of 2,048 in the extra memory.
+

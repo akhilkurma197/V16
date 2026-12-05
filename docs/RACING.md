@@ -183,7 +183,10 @@ from a short loop. The hot functions (`m8`, `by_sin`, `by_cos`, `slip`) are `asm
 After all cars moved, `touch()` checks every pair that is near: each car is a box of 4.6 × 1.95 m, turned as it is.
 They touch only if the boxes overlap along all four axes of both cars (the separating axis test); they are pushed
 apart along the axis where they overlap least, and exchange the speed with which they meet, 1.2 times it shared by mass
-(1,250, 1,480, 1,150 and 930 kg), so a light car is pushed harder than a heavy one.
+(1,250, 1,480, 1,150 and 930 kg), so a light car is pushed harder than a heavy one. The directions of the two cars are
+cosine and sine of 256 (`unit()`), 0.01 m at the size of a car: each product is one `m8()` copied in place (`touch` is
+`fast`), not a call of `by_sin()` with three multiplications, and a car's direction is kept in its record (`UH`, `UX`,
+`UY`, words that were unused) until it turns, so a car in contact with three others computes it once, not three times.
 
 `locate()` finds each car's point on the track, its offset, checkpoint and lap. Near a barrier `barrier()` measures as
 the laptop draws the road: on the curve through the points (the centre lies bend × e² / 2 to the side of the straight
@@ -209,23 +212,32 @@ The exact measure runs only when a corner can reach a barrier: within 26 + angle
 angle/282, the bend adds up to 6). Two cars are compared only closer than 80.2 (two half diagonals); `simulate()` checks
 the square around that before it calls `touch()`, so far pairs cost no call.
 
-What it costs, worst case (`tests/bench_racing.py`, six hard cars, the test driver in the pack, 900 steps): before
-(commit 20c0e5e), with box collisions (c83e147), and now (steering limit, rival grip, bend margin):
+What it costs, worst case (`tests/bench_racing.py`, six hard cars, the test driver in the pack, 900 steps of 80,000
+cycles). Before: commit 2a64c01 (all of program memory used). Now: with the extra memory (SYSTEM.md section 2) and
+cheaper contact.
 
-| Track, weather | Mean busy 20c0e5e | c83e147 | Now | p99 now | Longest now | Behind 20c0e5e | c83e147 | Now |
-|---|---|---|---|---|---|---|---|---|
-| Harbour Ring, dry | 75,082 | 76,737 | 77,027 | 81,630 | 83,518 | 0.6 ms | 1.9 ms | 1.1 ms |
-| Harbour Ring, rain | 75,484 | 77,407 | 77,258 | 82,166 | 84,954 | 1.6 ms | 18.6 ms | 2.0 ms |
-| Neon City, dry | 75,298 | 76,619 | 77,079 | 86,071 | 89,891 | 0.6 ms | 1.3 ms | 59.5 ms |
-| Neon City, rain | 75,664 | 76,812 | 76,728 | 81,582 | 82,104 | 1.6 ms | 12.3 ms | 0.8 ms |
-| Alpine Pass, dry | 75,139 | 76,614 | 76,643 | 81,658 | 82,674 | 1.1 ms | 0.7 ms | 0.8 ms |
-| Alpine Pass, rain | 75,509 | 76,729 | 76,907 | 81,668 | 82,460 | 1.0 ms | 1.5 ms | 1.1 ms |
+| Track, weather | Mean busy, before | Now | p99 before | Now | Longest before | Now | Over 80,000 before | Now | Behind before | Now |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Harbour Ring, dry | 77,027 | 76,366 | 81,630 | 81,369 | 83,518 | 82,223 | 130 | 93 | 1.1 ms | 0.9 ms |
+| Harbour Ring, rain | 77,258 | 76,878 | 82,166 | 81,719 | 84,954 | 82,976 | 153 | 123 | 2.0 ms | 1.1 ms |
+| Neon City, dry | 77,079 | 76,509 | 86,071 | 81,571 | 89,891 | 83,799 | 136 | 100 | 59.5 ms | 3.8 ms |
+| Neon City, rain | 76,728 | 76,818 | 81,582 | 85,556 | 82,104 | 92,258 | 106 | 140 | 0.8 ms | 56.0 ms |
+| Alpine Pass, dry | 76,643 | 76,188 | 81,658 | 81,433 | 82,674 | 83,033 | 102 | 81 | 0.8 ms | 1.2 ms |
+| Alpine Pass, rain | 76,907 | 76,812 | 81,668 | 83,039 | 82,460 | 84,742 | 115 | 131 | 1.1 ms | 5.5 ms |
 
-The races differ from run to run of this list because the cars now drive differently. In Neon City dry the pack piles
-up in one bend and the cars stay in contact for seconds: then most steps are long (box contact is the costliest part
-of a step) and the race falls up to 59.5 ms behind, about two states, before it catches up. The browser holds about
-33 ms in hand, so in that moment the picture waits. There is no program memory left to make contact cheaper (0 of
-21,984 words free).
+Contact now costs about 3,500 cycles less in a step where a pack touches, and every step about 300–700 less. In Neon
+City dry the pile-up that put the race 59.5 ms behind now stays within 3.8 ms. But the cars' contact is computed a
+little differently (sine and cosine of 256 instead of 65,536), so the races are not the same races as before: in
+Neon City in rain the pack now piles up against a barrier in one bend for about a second (steps 619–646), and the
+race falls up to 56 ms behind, once, before it catches up. That is the limit of this processor at this rate: an
+ordinary step uses 96 % of its time, so a second of steps 5 % longer adds up. What would move it needs approval
+(RACING_ASSESSMENT.md: cache, `MULH`, clock). Sound, like the V16's own map, waits a step when a step is already late;
+neither moves a car (the motion fingerprints are the same with and without it).
+
+Tried and not kept: `barrier` as `fast` (647 words for about 1 % in a pile-up), the car's direction from `unit()` in
+`barrier` (it made ordinary steps longer: `face()` there was usually already done by `drive()`), `shift_gears` as `fast`
+again (no gain), and the places (`rank`) waiting for a step that is not late (it moved the work to other steps and made
+the first 20 s later).
 
 About 1,300 cycles more a step, for barriers measured where they are drawn and cars as turned boxes. Two things keep
 that from making the race late: the V16's own map (`draw_race()`, about 2,000 cycles, seen only when the laptop
@@ -375,9 +387,9 @@ pause, results; the frame rate line).
 * The V16 runs the race at 30 states a second, not 60. The laptop interpolates between states for 60 pictures a second.
   Input is read by the V16 once a step, so a key press can take up to 33 ms longer than in a PC game.
 * Six cars. With six in a pack in rain the V16 is busy about 96 % of the time, and about one step in six takes up to
-  7 % longer than its 80,000 cycles; the next ones catch up. When the whole pack is in contact for seconds (Neon City
-  dry, section 4) the race falls up to 59.5 ms behind, once. There is no spare capacity in that worst case. More would
-  not fit in a step, nor in the program's memory (21,984 of 21,984 words).
+  7 % longer than its 80,000 cycles; the next ones catch up. When the whole pack is in contact for a second (Neon City
+  in rain, section 4) the race falls up to 56 ms behind, once. There is no spare capacity in that worst case. More would
+  not fit in a step. The program's memory has room: 20,842 of 21,984 words, and 2,000 more in the extra memory.
 * The physics is a two-axle ("bicycle") model with a simplified tyre curve, no suspension, no weight transfer to the
   side, and 16-bit numbers. It is plausible, not a simulator of real cars.
 * Collisions are turned boxes, solved one pair at a time; a car against a barrier touches it at one corner. Damage changes power and grip, and the laptop dents the body, but
