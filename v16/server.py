@@ -124,6 +124,7 @@ class Session:
         self.looked = 0.0
         self.version = 0                                     # changes when files change
         self.mark = b""
+        self.kept = True                                     # what is saved here reaches the kept disk
         self.snapshots: dict[int, dict] = {}                 # named copies of the whole computer
         self.images = dict(disk.original_images())           # programs we can recognise in memory
         self.built: dict[str, system.App] = {}               # programs the user wrote for V16/OS, by path
@@ -207,8 +208,9 @@ class Session:
             return
         if new_disk:
             system.insert(self.machine, system.original())
-        elif was != "system":                                # the drive is part of the machine: only a new one is empty
+        elif was != "system" or not self.kept:               # the drive is part of the machine: only a new one is empty
             system.insert(self.machine, drives[self.number].load())
+        self.kept = True
         system.boot(self.machine, seconds, day)
         self.given = 0
         cable.plug(self)
@@ -231,11 +233,14 @@ class Session:
             return
         self.looked = time.monotonic()
         self.written = False
+        self.kept = owners.get(self.number) is self
         mark = hashlib.md5(self.machine.disk_bytes(system.DIRECTORY * 256, 32 * system.ENTRIES)).digest()
         if mark != self.mark:
             self.mark = mark
             self.version += 1
-        drives[self.number].save(self.machine)
+        with drives_lock:
+            if owners.get(self.number) is self:
+                drives[self.number].save(self.machine)
 
     def run(self, cycles: int, resume: bool) -> str:
         """Run, keeping a copy of the machine for every second of its time."""
@@ -293,6 +298,29 @@ def clock() -> tuple[int, int]:
     """Seconds since midnight, and days since 1 January 2000."""
     now = time.localtime()
     return now.tm_hour * 3600 + now.tm_min * 60 + now.tm_sec, (int(time.time()) + now.tm_gmtoff) // 86400 - system.EPOCH
+
+
+owners: dict[int, Session] = {}      # the session whose disk is the kept one, for each computer
+drives_lock = threading.Lock()
+
+
+def take_disk(session: Session, number: int) -> None:
+    """Each kept disk belongs to one session, the one that was switched on last. What the one before it has written is kept first.
+
+    Call it without holding the lock of the session: the other one's is needed, and two sessions may do this at once."""
+    before = owners.get(number)
+    if before is session:
+        return
+    if before:
+        with before.lock:
+            before.written = True
+            before.keep(True)
+            with drives_lock:
+                owners[number] = session
+            before.kept = False
+    else:
+        with drives_lock:
+            owners[number] = session
 
 
 _sessions: OrderedDict[str, Session] = OrderedDict()
@@ -462,6 +490,7 @@ def look(session: Session, whole: bool = True, video: str | None = None) -> dict
         session.sent = video or session.sent
     return {
         "kind": session.computer,
+        "kept": session.kept or session.computer != "system",
         "video": video,
         "system": {**system.processes(machine), "post": d["post"], "files": session.version} if session.computer == "system" else None,
         "program": session.program(),
@@ -636,6 +665,8 @@ def run(body: Run, session: Current) -> dict:
 
 @app.post("/api/reset")
 def reset(body: View, session: Current) -> dict:
+    if session.computer == "system":
+        take_disk(session, session.number)
     with session.lock:
         session.boot() if session.computer else session.machine.reset()
         session.forget()
@@ -654,6 +685,8 @@ def breakpoints(body: Breakpoints, session: Current) -> dict:
 
 @app.post("/api/cache")
 def cache(body: CacheShape, session: Current) -> dict:
+    if session.computer == "system":
+        take_disk(session, session.number)
     with session.lock:
         try:
             session.machine.configure_cache(body.lines, body.ways, body.line_bytes)
@@ -695,6 +728,8 @@ def settle(body: Settle, session: Current) -> dict:
 @app.post("/api/boot")
 def boot(body: Boot, session: Current) -> dict:
     """Switch the computer on."""
+    if (body.what or session.computer) == "system":
+        take_disk(session, body.number or session.number)
     with session.lock:
         if body.number and body.number != session.number:
             session.number, session.computer = body.number, ""       # another computer: with its own disk
@@ -792,6 +827,9 @@ def install(body: Install, session: Current) -> dict:
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         session.machine.write_disk(contents)
+        session.machine.enable_history()
+        session.forget()
+        session.saved.clear()
         session.images[file.name] = file.words[:code]
         session.sources[file.name] = body.source
     return {"name": file.name, "slot": slot, "words": len(words), "code": code}
@@ -926,6 +964,7 @@ def os_install(body: Install, session: Current) -> dict:
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         system.insert(session.machine, fs.words)
+        session.machine.enable_history()                     # Step Back does not go behind a change that was not the processor's
         session.built[path] = built
         session.forget()
         session.saved.clear()

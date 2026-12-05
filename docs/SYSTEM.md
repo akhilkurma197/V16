@@ -175,9 +175,9 @@ stay as they are. `0xFFFF` means that it was not possible, unless the table says
 | 5 | INK | R1 colour + 16 × colour behind | |
 | 6 | GOTO | R1 column 0–41, R2 line | |
 | 7 | KEY | | The next key, 0 if there is none |
-| 8 | WAITKEY | | The next key. Others may run meanwhile |
+| 8 | WAITKEY | | The next key. Waits for it: the processor repeats a short loop in the kernel. If the desktop asks for another program meanwhile, this one is suspended here and does not go on until it has the display again |
 | 9 | WHERE | | Line × 256 + column |
-| 10 | FRAME | | Waits for the next picture, 60 in a second. Returns its number |
+| 10 | FRAME | | Waits for the next picture, 60 in a second. Returns its number. Like WAITKEY, a place where the program may be suspended |
 | 11 | OPEN | R1 path, R2 0 read or 1 write a new file | Number of the open file |
 | 12 | READ | R1 file, R2 address, R3 words | Words read, 0 at the end |
 | 13 | WRITE | R1 file, R2 address, R3 words | Words written, fewer if the disk is full |
@@ -329,7 +329,9 @@ processor.
 
 **Step Back and replay** include the devices: the old value of every changed word of memory, video memory and
 disk is recorded, up to 8,192 instructions back. *Back 5 s* goes to an earlier checkpoint and gives the same input at
-the same instructions again. A snapshot is a copy of everything, up to twelve, kept until the simulator is closed.
+the same instructions again. A snapshot is a copy of everything: registers, memory, video memory, devices, the disk and the recorded
+input. Up to twelve are kept in the memory of the simulator, for this page only: closing or reloading the page, or stopping the
+simulator, deletes them. Step Back cannot go behind the moment a snapshot was restored, or behind a program written to the disk by Studio.
 
 ## 9. Programs
 
@@ -379,7 +381,9 @@ A file that does not arrive whole is deleted.
 * Whole numbers only. Programs that need fractions scale them.
 * The picture the laptop shows is taken 60 times a second. A program that erases and draws in the middle of a
   picture can be seen doing it, as on a real display. Most games use two pages.
-* All tabs of the browser have the same disk file. Each has its own machine, and the last one that writes wins. The second computer is different: it has a disk of its own.
+* Each tab of the browser has its own machine, but there is one kept disk for each computer. It belongs to the tab that
+  was switched on last. What the tab before had written is saved first. That tab can go on, but nothing more from it
+  is saved, and it says so and offers to restart with the kept disk. The second computer has a disk of its own.
 * A browser stops a window that is covered or minimised, and then that computer stands still. Two connected computers
   must both be in view. After two seconds without time the other one sees an empty line.
 * Going back in time on one of two connected computers does not change the other. What it sent in its

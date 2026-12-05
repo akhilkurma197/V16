@@ -206,7 +206,7 @@ def test_link_carries_messages_in_both_directions():
     w.run(400)
     assert b.string("get")[:18] == "Hi there, 16 bits?" and a.string("get")[:4] == "Yes!"
     assert a["waiting"] == b["waiting"] == 0 and not a.string("ready")
-    lit = [sum(1 for y in range(17, 167) for x in range(256) if c.dots()[y][x] == 15) for c in (a, b)]
+    lit = [sum(row.count(15) for row in c.dots()[17:167]) for c in (a, b)]
     assert lit[0] > 30 and lit[1] > 100                        # in white: what the other one wrote
 
 
@@ -329,7 +329,8 @@ def test_two_windows_are_connected_and_keep_their_own_disks():
     given = server._sessions["one"].given
     while server._sessions["one"].machine.ahead:
         frames(1, "one", "two")
-        assert server._sessions["one"].given == given          # nothing is sent twice
+        if server._sessions["one"].machine.ahead:              # otherwise it is in its new future already
+            assert server._sessions["one"].given == given      # nothing is sent twice
     frames(30, "one", "two")
     assert variable("one", "known") == variable("two", "known") == 1
     assert before[1] <= len(server._sessions["two"].machine.inputs)

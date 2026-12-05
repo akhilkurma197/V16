@@ -68,6 +68,7 @@ export interface Input { keys: [boolean, number][]; mouse: MouseEvents[]; reques
 /** What somebody in front of the computer sees. */
 export interface Look {
   kind: "system" | "monitor" | "";  // what was booted, or "" for a single program from CPU Lab
+  kept: boolean;                    // files saved here reach the disk that stays. False after another window took it
   program: string;                  // KERNEL or MONITOR, the name or path of a program, or ""
   video: string | null;             // 192 rows and 16 colours of the graphics controller, if they may have changed
   system: OsState | null;

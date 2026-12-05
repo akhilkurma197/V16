@@ -299,7 +299,10 @@ export function Desktop({ machine, visible, source, title, examine, stopAt, catc
 
   const style = { "--accent": ACCENTS[look.accent] ?? ACCENTS.Blue } as React.CSSProperties;
   const frame = `desktop ${look.theme}`;
-  const toastList = <div className="toasts" role="status">{toasts.map((t) => <p key={t.id} className={t.bad ? "bad" : ""}>{t.text}{t.act && <button onClick={t.act.do}>{t.act.label}</button>}</p>)}</div>;
+  const kept = useSlowly(500)?.kept;
+  const toastList = <div className="toasts" role="status">
+    {on && kept === false && <p className="bad">This computer was switched on in another window, and that one has the disk now. What you save here from now on is lost when this window closes.<button onClick={() => start()}>Restart here with the disk</button></p>}
+    {toasts.map((t) => <p key={t.id} className={t.bad ? "bad" : ""}>{t.text}{t.act && <button onClick={t.act.do}>{t.act.label}</button>}</p>)}</div>;
 
   if (!on) return (
     <main className={`${frame} off-screen`} hidden={!visible} style={style}>

@@ -72,7 +72,7 @@ export function Snapshots({ machine, nameOf, say }: { machine: MachineControls; 
         <input className="grow" value={name} maxLength={40} placeholder="Name of the snapshot" aria-label="Name of the snapshot" onChange={(e) => setName(e.target.value)} />
         <button className="strong">Take a snapshot</button>
       </form>
-      <p className="quiet">A snapshot holds the whole machine between two instructions: registers, memory, video memory, devices and the disk. Restoring one puts all of it back, also files saved since. They are kept until the simulator is closed, twelve at most.</p>
+      <p className="quiet">A snapshot holds the whole machine between two instructions: registers, memory, video memory, devices and the disk. Restoring one puts all of it back, also files saved since. They are not files: closing or reloading this page, or stopping the simulator, deletes them. Twelve at most.</p>
       <ul className="snapshots">
         {list.map((s) => (
           <li key={s.number}>
