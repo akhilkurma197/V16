@@ -33,8 +33,8 @@ class Player(Open):
         return content[0] if content else None
 
 
-def test_there_are_thirteen_games_with_a_description_for_the_arcade():
-    assert set(GAMES) == {"SNAKE", "PONG", "BREAKOUT", "MAZE", "INVADERS", "BLOCKS", "T2048", "MINES", "FOUR", "LANDER", "MUNCHER", "FROG", "ROCKS"}
+def test_there_are_fourteen_games_with_a_description_for_the_arcade():
+    assert set(GAMES) == {"SNAKE", "PONG", "BREAKOUT", "MAZE", "INVADERS", "BLOCKS", "T2048", "MINES", "FOUR", "LANDER", "MUNCHER", "FROG", "ROCKS", "CHESS"}
     for path in GAMES.values():
         source = system.programs()[path].original
         for key in ("title", "about", "icon", "kind", "keys"):

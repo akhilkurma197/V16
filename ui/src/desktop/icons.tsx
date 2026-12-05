@@ -50,6 +50,7 @@ const ICONS: Record<string, [Tile, ReactNode]> = {
   frog: [T.teal, <Dots rows={["#o    o#", " ###### ", "########", "# #### #", " ###### ", "##    ##"]} at={[8, 10]} colours={{ "#": "#d7ecb1" }} />],
   asteroids: [T.ink, <>{L("M16 8l5 14-5-3-5 3z", 1.700)}{L("M22 6l4 1 1 4-4 1-2-3zM6 20l3-1 2 3-2 3-4-1z", 1.300, "#9aa3b5")}</>],
   muncher: [T.ink, <><path d="M14 16l8-6a10 10 0 1 0 0 12z" fill="#f3cf5d" /><circle cx="22" cy="16" r="1.500" fill={W} /><circle cx="26.500" cy="16" r="1.500" fill={W} /></>],
+  chess: [T.blue, <><path d="M8 8h16v16H8z" fill="#20242d" />{[0, 1, 2, 3].flatMap((y) => [0, 1].map((x) => <path key={`${x}${y}`} d={`M${8 + x * 8 + (y % 2) * 4} ${8 + y * 4}h4v4h-4z`} fill="#4c566a" />))}<path d="M16 8v3M14.500 9.500h3M11.500 23.500h9l-1-3.500 2.500-5c.8-2.600-3.500-3.800-6-1.500-2.500-2.300-6.800-1.100-6 1.500l2.500 5z" fill="#f3f0e6" stroke="#f3f0e6" strokeWidth="1.400" strokeLinejoin="round" strokeLinecap="round" /></>],
   four: [T.blue, <>{[0, 1, 2].flatMap((y) => [0, 1, 2, 3].map((x) => <circle key={`${x}${y}`} cx={7.700 + x * 5.500} cy={10 + y * 6} r="2.200" fill={x + y === 3 ? "#f0705a" : x === 1 ? "#f3cf5d" : "#20242d"} />))}</>],
   physics: [T.sky, <>{L("M5 24C10 4 18 6 26 24", 1.600)}<circle cx="15" cy="9.500" r="3" fill="#efb657" />{L("M5 26h22", 1.400)}</>],
   algorithms: [T.violet, <>{[6, 14, 9, 18, 12, 4].map((h, i) => <rect key={i} x={6 + i * 3.500} y={25 - h} width="2.600" height={h} fill={i === 3 ? "#efb657" : W} />)}</>],
