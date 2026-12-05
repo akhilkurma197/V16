@@ -609,7 +609,7 @@ Circuit make_address_decoder() {
     const E text = named(device * (a[11] * a[10]), "TEXT");
     const E registers = device * (a[11] * !a[10]) * !(a[9] + a[8]);
     const E first = named(registers * !a[7], "REGISTERS");
-    const E second = named(registers * a[7] * !a[6], "REGISTERS2");
+    const E second = named(registers * a[7], "REGISTERS2");
     c.close();
 
     c.open("blocks", "Register blocks (3 to 8)");
@@ -617,8 +617,8 @@ Circuit make_address_decoder() {
     c.close();
 
     c.open("select", "Device select");
-    static const char* const NAMES[12] = {"KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM",
-                                          "MOUSE", "GRAPHICS", "BLITTER", "PANEL"};
+    static const char* const NAMES[13] = {"KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM",
+                                          "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE"};
     Bus lines = {picture.node, text.node};
     std::vector<std::string> equations = {"PICTURE", "TEXT"};
     for (int i = 0; i < 8; i++) {
@@ -629,7 +629,7 @@ Circuit make_address_decoder() {
         lines.push_back(c.And(first.node, block[i], NAMES[i]));
         equations.push_back("REGISTERS·Y" + n(i));
     }
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {                                // A6 is part of Y4, so these are F880 to F8CF
         lines.push_back(c.And(second.node, block[i], NAMES[8 + i]));
         equations.push_back("REGISTERS2·Y" + n(i));
     }

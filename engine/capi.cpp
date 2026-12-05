@@ -91,6 +91,10 @@ API void v16_storage(Cpu* cpu, int at, int count, u16* words, int write) {
     Store& disk = cpu->world().disk;
     for (int i = 0; i < count; i++) if (write) disk.set(at + i, words[i]); else words[i] = disk[at + i];
 }
+// The bytes that were sent on the serial line, from number `from` on
+API void v16_line(const Cpu* cpu, u32 from, int count, u16* out) {
+    for (int i = 0; i < count; i++) out[i] = cpu->world().line[(from + i) % 0x10000];
+}
 API void v16_video(const Cpu* cpu, int at, int count, u16* words) {
     for (int i = 0; i < count; i++) words[i] = cpu->world().video[at + i];
 }

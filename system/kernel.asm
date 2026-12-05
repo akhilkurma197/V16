@@ -44,6 +44,7 @@
         .equ BSX,          0xF8AA
         .equ BSY,          0xF8AC
         .equ BCOMMAND,     0xF8AE
+        .equ LINE_LOOP,    0xF8C4
         .equ PANEL_STATUS, 0xF8B0
         .equ PANEL_DATA,   0xF8B2
         .equ PANEL_LISTEN, 0xF8B4
@@ -168,7 +169,7 @@ RAM2:   LOAD  R2, [R1]
         CMP   R1, 0x5616
         JNZ   POSTBAD
         LOAD  R1, [DEVICES]
-        CMP   R1, 0x0FFF
+        CMP   R1, 0x1FFF
         JNZ   POSTBAD
         LOAD  R1, [RANDOM]
         LOAD  R2, [RANDOM]
@@ -589,6 +590,7 @@ NEWSURF: LOADI R1, 3
         STORE R1, [BX]
         STORE R1, [BY]
         STORE R1, [BCOLOUR]
+        STORE R1, [LINE_LOOP]
         LOADI R1, 256
         STORE R1, [BW]
         STORE R1, [BH]
@@ -2228,7 +2230,7 @@ ARGS:   .space 320
 
 ; What belongs to a program besides its registers and memory
 CONTEXT: .word DISK_WORD, DISK_BLOCK, TIMER_PERIOD, 0x001A, IRQ_ENABLE, VIDEO_MODE, CURSOR, KEY_ASK, VOLUME, WAVE
-        .word SHOW_ROW, DRAW_ROW, GSIZE, BX, BY, BW, BH, BCOLOUR, BSX, BSY, TX, TY, INK
+        .word SHOW_ROW, DRAW_ROW, GSIZE, BX, BY, BW, BH, BCOLOUR, BSX, BSY, TX, TY, INK, LINE_LOOP
 CONTEXT_END: .word 0
 
 PALETTE: .word 0x0843, 0x10C9, 0x15EB, 0x15F1, 0x44C8, 0x3532, 0x4DA7, 0x5F19, 0x2D8E, 0x261B, 0x3310, 0x373C, 0x75AB, 0x6A18, 0x770B, 0x7BDE

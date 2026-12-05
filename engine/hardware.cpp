@@ -343,6 +343,7 @@ std::string Hardware::compare(const State& e, const std::vector<u8>& engine_memo
     if (!wrong.empty()) return wrong;
     if (!(world.disk == engine_world.disk)) return "Storage: a different word was written";
     if (!(world.video == engine_world.video)) return "Video memory: a different dot was drawn";
+    if (!(world.line == engine_world.line)) return "Serial line: a different byte was sent";
     if (cycles != e.cycles) return "Cycle count: hardware " + std::to_string(cycles) + ", engine " + std::to_string(e.cycles);
     if (instructions != e.instructions) return "Instruction count";
     return "";

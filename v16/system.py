@@ -373,8 +373,8 @@ def renewed(words: list[int]) -> list[int]:
 class Drive:
     """The disk of the computer as a file of this project. Only the file system is kept, not the swap area."""
 
-    def __init__(self, path: Path | None = None):
-        self.path = path or Path(os.environ.get("V16_STORAGE") or ROOT / "storage") / "disk.img"
+    def __init__(self, name: str = "disk.img"):
+        self.path = Path(os.environ.get("V16_STORAGE") or ROOT / "storage") / name
         self.saved: bytes | None = None
 
     def load(self) -> list[int]:

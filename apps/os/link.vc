@@ -1,0 +1,318 @@
+//! title: Link
+//! about: Messages and files to a second V16 computer over the serial line
+//! folder: /PROGRAMS/UTILITIES
+//! icon: link
+//! flags: ask
+//! keys: Enter sends the line, Tab sends a file, Esc ends
+
+use ui;
+
+// A packet: 7E, kind, number, length, up to 128 bytes, and two sums of all that after 7E.
+//   H hello, after a start      C a message      F a file begins: words of it (2 bytes), name
+//   D words of the file         E its end: sum of its words (2 bytes)
+//   A got it, number            N refused: number, reason
+// Each packet waits for the answer to the one before it and is repeated after a second.
+const START = 0x7E, MOST = 128, TRIES = 8, AGAIN = 1000, GAP = 300;
+const LOG_TOP = 17, LOG_ROWS = 15, WIDE = 38, NAME = 34;
+const MINE = YELLOW, THEIRS = WHITE, NOTE = SILVER;
+
+int out[1024], out_from, out_to, out_at;              // bytes on their way, and when the last one went
+int get[128], get_kind, get_number, get_length, get_count, get_place, sum_a, sum_b, got_a, got_at;
+int hold[128], hold_kind, hold_number, hold_length, tries, since, waiting;        // the packet that waits for its answer
+int cable, known, last, last_kind, last_reason;       // last: number of the last packet from there, -1 none
+int typed[40], typed_length, asking, ready[40];       // ready: a message that goes as soon as the line is free
+int wanted[40];                                       // a file that goes as soon as the line is free
+int sending, send_file, send_size, send_done, send_sum, send_name;
+int taking, take_file, take_size, take_done, take_sum, take_at, take_path[48], take_name[16];
+int words[64], e[32], row[44], reason[1];
+
+// ---- the window
+void say(int s, int colour) {
+    *0xF8A0 = 0; *0xF8A2 = LOG_TOP; *0xF8A4 = 256; *0xF8A6 = LOG_ROWS * 10 - 10; *0xF8AA = 0; *0xF8AC = LOG_TOP + 10; *0xF8AE = 2;
+    fill(0, LOG_TOP + LOG_ROWS * 10 - 10, 256, 10, BLACK);
+    text(4, LOG_TOP + LOG_ROWS * 10 - 9, s, colour + CLEAR);
+}
+void say_name(int before, int name, int after) { copy(row, before); append(row, name); append(row, after); say(row, NOTE); }
+void state() {
+    fill(0, 0, 256, 15, NAVY);
+    text(4, 4, "Link", WHITE + CLEAR);
+    text(34, 4, !cable ? "No other computer" : known ? "Connected" : "Link is not open there", (known ? LIME : SILVER) + CLEAR);
+    button(176, 1, 78, "Send a file", known && !sending ? BLUE : GREY);
+}
+void entry_line() {
+    int x;
+    x = asking ? 40 : 16;
+    fill(0, 168, 256, 13, asking ? BLUE : NAVY);
+    text(4, 171, asking ? "File:" : ">", SILVER + CLEAR);
+    text(x, 171, typed, WHITE + CLEAR);
+    fill(x + 6 * typed_length, 171, 5, 8, YELLOW);
+}
+void help() { status(asking ? "Enter sends this file, Esc goes back" : "Enter sends, Tab sends a file, Esc ends"); }
+void progress(int what, int name, int done, int size) {
+    copy(row, what); append(row, name); append(row, "  ");
+    append(row, number((done >> 6) * 50 / ((size >> 6) + 1) * 2)); append(row, " %");
+    status(row);
+}
+
+// ---- packets
+void put(int b) { out[out_to] = b & 255; out_to = out_to + 1 & 1023; }
+void transmit(int kind, int number, int from, int n) {
+    int a, b, v;
+    if (out_from == out_to) out_at = ticks();
+    put(START); put(kind); put(number); put(n);
+    a = kind + number + n;
+    b = kind + kind + kind + number + number + n;
+    while (n) { v = *from & 255; put(v); a += v; b += a; from += 2; n--; }
+    put(a); put(b);
+}
+void post(int kind, int n) {                          // what is in `hold`
+    hold_kind = kind; hold_length = n; hold_number = hold_number + 1 & 255;
+    tries = 0; waiting = 1; since = ticks();
+    transmit(kind, hold_number, hold, n);
+}
+void answer(int kind, int why) {
+    last = get_number; last_kind = kind; last_reason = why;
+    reason[0] = why;
+    transmit(kind, last, reason, kind == 'N');
+}
+void give_up_sending(int s) {
+    if (!sending) return;
+    sending = 0;
+    close(send_file);
+    say_name("", send_name, s);
+    wanted[0] = 0;
+    help(); state();
+}
+void give_up_taking(int s) {
+    if (!taking) return;
+    taking = 0;
+    close(take_file);
+    delete(take_path);
+    say_name("", take_name, s);
+    help();
+}
+void lost() {                                         // nobody answers there
+    waiting = 0; known = 0;
+    out_from = out_to;
+    give_up_sending(": not sent");
+    state();
+}
+
+// ---- sending a file
+void next_part() {
+    int n, i;
+    n = read(send_file, words, 64);
+    if (n == FAILED) n = 0;
+    for (i = 0; i < n; i++) { hold[2 * i] = words[i] >> 8; hold[2 * i + 1] = words[i] & 255; send_sum += words[i]; }
+    send_done += n;
+    if (n) {
+        post('D', 2 * n);
+        if (!(send_done & 511) || n < 64) progress("Sending ", send_name, send_done, send_size);
+        return;
+    }
+    hold[0] = send_sum >> 8; hold[1] = send_sum & 255;
+    sending = 2;
+    post('E', 2);
+}
+void begin_file() {
+    int s, n;
+    if (stat(wanted, e) == FAILED || e[0] < 2) { say(e[0] == 1 ? "This is a folder, not a file" : "There is no such file", NOTE); wanted[0] = 0; return; }
+    send_file = open(wanted, 0);
+    if (send_file == FAILED) { say("This file cannot be read", NOTE); wanted[0] = 0; return; }
+    send_name = wanted;
+    for (s = wanted; *s; s += 2) if (*s == '/') send_name = s + 2;
+    send_size = e[15]; send_done = 0; send_sum = 0;
+    sending = 1;
+    hold[0] = send_size >> 8; hold[1] = send_size & 255;
+    for (n = 0; send_name[n] && n < 12; n++) hold[n + 2] = send_name[n];
+    post('F', n + 2);
+    state();
+    progress("Sending ", send_name, 0, send_size);
+}
+void go_on() {                                        // the line is free: what is next?
+    int n;
+    if (ready[0]) {
+        for (n = 0; ready[n]; n++) hold[n] = ready[n];
+        ready[0] = 0;
+        post('C', n);
+        return;
+    }
+    if (sending) { next_part(); return; }
+    if (wanted[0]) begin_file();
+}
+
+// ---- receiving
+int free_name() {                                     // never over a file that is there
+    int dot, i, try;
+    copy(take_path, "/DOCUMENTS/"); append(take_path, take_name);
+    if (stat(take_path, e) == FAILED) return 1;
+    dot = length(take_name);
+    for (i = dot - 1; i > 0; i--) if (take_name[i] == '.') { dot = i; break; }
+    copy(row, take_name + 2 * dot);
+    dot = smaller(dot, 10 - length(row));
+    if (dot < 1) return 0;
+    for (try = '2'; try <= '9'; try++) {
+        take_name[dot] = '-'; take_name[dot + 1] = try; take_name[dot + 2] = 0;
+        append(take_name, row);
+        copy(take_path, "/DOCUMENTS/"); append(take_path, take_name);
+        if (stat(take_path, e) == FAILED) return 1;
+    }
+    return 0;
+}
+int begin_taking() {                                  // 0, or the reason why not
+    int i, c;
+    give_up_taking(": not complete, deleted");
+    take_size = get[0] << 8 | get[1];
+    for (i = 2; i < get_length && i < 14; i++) {
+        c = upper(get[i]);
+        take_name[i - 2] = c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' && i > 2 || c == '-' ? c : '_';
+    }
+    take_name[i - 2] = 0;
+    if (i == 2 || !free_name()) return 2;
+    if (!below((take_size >> 8) + 1, free_blocks())) return 1;
+    take_file = open(take_path, 1);
+    if (take_file == FAILED) return 2;
+    taking = 1; take_done = 0; take_sum = 0;
+    progress("Receiving ", take_name, 0, take_size);
+    return 0;
+}
+int take_part() {
+    int i, n;
+    if (!taking) return 3;
+    n = get_length >> 1;
+    for (i = 0; i < n; i++) { words[i] = get[2 * i] << 8 | get[2 * i + 1]; take_sum += words[i]; }
+    if (write(take_file, words, n) != n) { give_up_taking(": the disk is full"); return 1; }
+    take_done += n;
+    if (!(take_done & 511)) progress("Receiving ", take_name, take_done, take_size);
+    return 0;
+}
+int end_taking() {
+    if (!taking) return 3;
+    if (take_done != take_size || take_sum != (get[0] << 8 | get[1])) { give_up_taking(": damaged, deleted"); return 3; }
+    taking = 0;
+    close(take_file);
+    say_name("Received ", take_path, "");
+    tone(880, 60);
+    help();
+    return 0;
+}
+void arrived() {                                      // a whole packet, and its sums are right
+    int why, i;
+    take_at = ticks();
+    if (get_kind == 'A' || get_kind == 'N') {
+        if (!waiting || get_number != hold_number) return;
+        waiting = 0;
+        if (!known) { known = 1; state(); }
+        if (get_kind == 'N') {
+            if (hold_kind != 'H' && hold_kind != 'C') give_up_sending(get[0] == 1 ? ": no room on the other disk" : get[0] == 2 ? ": no free name there" : ": did not arrive whole");
+        } else if (hold_kind == 'E') {
+            sending = 0; wanted[0] = 0;
+            close(send_file);
+            say_name("Sent ", send_name, "");
+            state(); help();
+        }
+        return;
+    }
+    if (get_number == last) { answer(last_kind, last_reason); return; }           // its answer was lost
+    if (get_kind == 'H') {
+        give_up_taking(": not complete, deleted");
+        if (hold_kind != 'H' && waiting) { waiting = 0; give_up_sending(": Link was started again there"); }
+    }
+    if (!known) { known = 1; state(); }
+    why = 0;
+    if (get_kind == 'C') {
+        for (i = 0; i < get_length && i < WIDE; i++) row[i] = get[i] >= ' ' && get[i] < 127 ? get[i] : '?';
+        row[i] = 0;
+        say(row, THEIRS);
+        tone(660, 40);
+    }
+    if (get_kind == 'F') why = begin_taking();
+    if (get_kind == 'D') why = take_part();
+    if (get_kind == 'E') why = end_taking();
+    answer(why ? 'N' : 'A', why);
+}
+void byte(int b) {
+    got_at = ticks();
+    if (get_place == 0) { if (b == START) { get_place = 1; sum_a = 0; sum_b = 0; } return; }
+    if (get_place == 5) { got_a = b; get_place = 6; return; }
+    if (get_place == 6) {
+        get_place = 0;
+        if (got_a == (sum_a & 255) && b == (sum_b & 255)) arrived();
+        return;
+    }
+    sum_a += b; sum_b += sum_a;
+    if (get_place == 1) { get_kind = b; get_place = 2; return; }
+    if (get_place == 2) { get_number = b; get_place = 3; return; }
+    if (get_place == 3) { get_length = b; get_count = 0; get_place = b > MOST ? 0 : b ? 4 : 5; return; }
+    get[get_count] = b; get_count++;
+    if (get_count == get_length) get_place = 5;
+}
+
+void line_work() {
+    int s;
+    while ((s = *0xF8C0) & 1) byte(*0xF8C2);
+    if (cable != (s & 4)) {
+        cable = s & 4;
+        if (!cable) { lost(); give_up_taking(": not complete, deleted"); }
+        state();
+    }
+    if (!cable) return;
+    while (out_from != out_to && *0xF8C0 & 2) { *0xF8C2 = out[out_from]; out_from = out_from + 1 & 1023; out_at = ticks(); since = out_at; }
+    if (get_place && ticks() - got_at > GAP) get_place = 0;
+    if (taking && ticks() - take_at > 10000) give_up_taking(": not complete, deleted");
+    if (out_from != out_to) { if (ticks() - out_at > 8000) lost(); return; }
+    if (!waiting) { if (known) go_on(); else post('H', 0); return; }
+    if (ticks() - since < AGAIN) return;
+    since = ticks();
+    tries++;
+    if (tries >= TRIES && hold_kind != 'H') { say("No answer from the other computer", NOTE); lost(); return; }
+    transmit(hold_kind, hold_number, hold, hold_length);
+}
+
+// ---- keys
+void clear_typed() { typed[0] = 0; typed_length = 0; asking = 0; entry_line(); help(); }
+void ask_file() {
+    if (sending || wanted[0]) { status("One file after the other, please"); return; }
+    copy(typed, "/DOCUMENTS/"); typed_length = length(typed);
+    asking = 1;
+    entry_line(); help();
+}
+void enter() {
+    if (!typed_length) return;
+    if (!known) { status("Open Link on the other computer first"); return; }
+    if (asking) { copy(wanted, typed); clear_typed(); return; }
+    if (ready[0]) { status("The message before is still on its way"); return; }
+    copy(ready, typed);
+    say(typed, MINE);
+    clear_typed();
+}
+int key_pressed() {                                   // 1 ends the program
+    int k;
+    k = ev_key;
+    if (k == KEY_CLOSE) return 1;
+    if (k == KEY_ESC) { if (!asking) return 1; clear_typed(); }
+    if (k == KEY_TAB) { if (asking) clear_typed(); else ask_file(); }
+    if (k == KEY_ENTER) enter();
+    if (k == KEY_BACK && typed_length) { typed_length--; typed[typed_length] = 0; entry_line(); }
+    if (k >= ' ' && k < 127 && typed_length < (asking ? NAME : WIDE)) { typed[typed_length] = k; typed_length++; typed[typed_length] = 0; entry_line(); }
+    return 0;
+}
+void main() {
+    int v;
+    fill(0, 0, 256, 192, BLACK);
+    last = -1;
+    hold_number = *0xF850 & 255;
+    cable = 0;
+    if (!argument(wanted)) wanted[0] = 0;
+    while (*0xF8C0 & 1) v = *0xF8C2;                  // what came before this program
+    state(); entry_line(); help();
+    while (1) {
+        line_work();
+        v = event();
+        if (v == KEY && key_pressed()) break;
+        if (v == PRESS && inside(176, 0, 80, 15)) ask_file();
+        if (!v && !sending && !taking && out_from == out_to) frame();
+    }
+    give_up_sending(": not sent");
+    give_up_taking(": not complete, deleted");
+}

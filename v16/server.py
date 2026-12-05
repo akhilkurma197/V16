@@ -30,12 +30,74 @@ LOCKSTEP_LIMIT = 100_000   # instructions, about seven seconds
 ALONE_LIMIT = 10_000      # instructions a broken board may run by itself
 SECOND = 2_400_000         # clock cycles
 REFRESH = SECOND // 60     # between two pictures of the display
-drive = system.Drive()     # the disk that stays when the computer is switched off
+drives = {1: system.Drive(), 2: system.Drive("disk2.img")}       # the disks that stay when the two computers are switched off
 
 app = FastAPI(title="V16")
 
 
 # ---------------------------------------------------------------- sessions
+
+class Cable:
+    """The wire between the serial lines of computer 1 and computer 2. It only carries bytes, in order and unchanged.
+
+    A computer whose time stands still for two seconds counts as switched off, and what was on its way to it is gone.
+    After going back in time, a computer lives its past again with the same bytes. Nothing new reaches it, and what it
+    sends is not sent twice, until it does something different."""
+
+    AWAY = 2.0        # seconds
+    FULL = 64         # so many bytes may wait at an end before the other one is told to stop
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.ends: dict[int, Session] = {}
+        self.seen = {1: 0.0, 2: 0.0}
+        self.waiting = {1: bytearray(), 2: bytearray()}
+
+    def plug(self, session: "Session") -> None:
+        """This computer was switched on. An older window with the same computer loses the cable."""
+        with self.lock:
+            self.ends[session.number] = session
+            self.seen[session.number] = 0.0
+            self.waiting = {1: bytearray(), 2: bytearray()}
+
+    def deliver(self, session: "Session") -> None:
+        """Before its time goes on: the state of the cable and the bytes that have arrived."""
+        machine, here, there = session.machine, session.number, 3 - session.number
+        with self.lock:
+            if machine.ahead:
+                return
+            mine, now = self.ends.get(here) is session, time.monotonic()
+            if mine:
+                self.seen[here] = now
+            connected = mine and now - self.seen[there] < self.AWAY
+            clear = connected and len(self.waiting[there]) <= self.FULL
+            d = machine.devices()
+            if d["line_cable"] != connected + 2 * clear:
+                session.forget()
+                machine.cable(connected, clear)
+            if not connected:
+                if mine:
+                    self.waiting[here].clear()
+                return
+            part = bytes(self.waiting[here][:64 - d["line_count"]])
+            if part:
+                session.forget()
+                machine.receive(part)
+                del self.waiting[here][:len(part)]
+
+    def collect(self, session: "Session") -> None:
+        """After some time has passed: what was sent meanwhile."""
+        count = session.machine.devices()["line_sent"]
+        if count <= session.given:
+            return
+        with self.lock:
+            if self.ends.get(session.number) is session and time.monotonic() - self.seen[3 - session.number] < self.AWAY:
+                self.waiting[3 - session.number] += session.machine.sent(session.given)
+        session.given = count
+
+
+cable = Cable()
+
 
 class Session:
     """Each browser tab drives its own machine."""
@@ -54,6 +116,8 @@ class Session:
         self.saved: deque[Machine] = deque(maxlen=90)        # the machine once a second, to go back in time
         self.newest = 0                                      # instructions recorded, also after stepping back from there
         self.take = 0                                        # number of the recording
+        self.number = 1                                      # computer 1 or 2, each with its own disk
+        self.given = 0                                       # bytes of the serial line that went into the cable
         self.computer = ""                                   # "system" V16/OS, "monitor", or "" for a single program
         self.sent: str | None = None                         # the picture the interface has
         self.written = False                                 # the disk may be different from the kept one
@@ -112,6 +176,7 @@ class Session:
         """What was recorded after the present moment is no longer what will happen."""
         self.newest = 0
         self.take += 1
+        self.given = min(self.given, self.machine.devices()["line_sent"])
 
     def recording(self) -> tuple[int, int]:
         """The instructions that can be looked at again: after the first number, up to the second."""
@@ -143,8 +208,10 @@ class Session:
         if new_disk:
             system.insert(self.machine, system.original())
         elif was != "system":                                # the drive is part of the machine: only a new one is empty
-            system.insert(self.machine, drive.load())
+            system.insert(self.machine, drives[self.number].load())
         system.boot(self.machine, seconds, day)
+        self.given = 0
+        cable.plug(self)
         self.written = True
         self.keep(True)
 
@@ -168,7 +235,7 @@ class Session:
         if mark != self.mark:
             self.mark = mark
             self.version += 1
-        drive.save(self.machine)
+        drives[self.number].save(self.machine)
 
     def run(self, cycles: int, resume: bool) -> str:
         """Run, keeping a copy of the machine for every second of its time."""
@@ -192,8 +259,9 @@ class Session:
         past.set_breakpoints(set())
         past.run_cycles(max(0, target - past.state()["cycles"]))
         past.set_breakpoints(self.machine.breakpoints)
-        self.machine = past
+        self.machine, given = past, self.given
         self.forget()
+        self.given = given                                   # it will send the same again
 
     def program(self) -> str:
         """Name of the program the computer is executing, found by comparing memory with the files we know."""
@@ -306,6 +374,7 @@ class Adder(View):
 class Boot(View):
     new_disk: bool = False
     what: Literal["", "system", "monitor"] = ""
+    number: Literal[0, 1, 2] = 0         # which of the two computers, 0 the same as before
 
 
 class Rewind(View):
@@ -627,6 +696,8 @@ def settle(body: Settle, session: Current) -> dict:
 def boot(body: Boot, session: Current) -> dict:
     """Switch the computer on."""
     with session.lock:
+        if body.number and body.number != session.number:
+            session.number, session.computer = body.number, ""       # another computer: with its own disk
         session.boot(body.new_disk, body.what)
         return snapshot(session, body)
 
@@ -648,6 +719,8 @@ def frame(body: Frame, session: Current) -> dict:
             session.forget()                                 # from here on things may happen differently
         if body.resume and body.cycles and session.computer:
             session.set_clock()
+        if body.cycles and session.computer == "system":
+            cable.deliver(session)
         machine.watch(*body.watch)
         # A display takes its picture 60 times a second, always at the same moment of the picture counter.
         # So the one shown is from the last such moment, not from the middle of what a program is drawing now.
@@ -667,6 +740,8 @@ def frame(body: Frame, session: Current) -> dict:
         if stop != "limit":
             video = None                                     # stopped: show how far it came
         machine.watch()
+        if body.cycles and session.computer == "system":
+            cable.collect(session)
         return {"state": machine.state(), "stop": stop, **look(session, whole=False, video=video)}
 
 
@@ -895,6 +970,7 @@ def restore_snapshot(body: Number, session: Current) -> dict:
         session.computer = saved["kind"]
         session.saved.clear()
         session.forget()
+        session.given = session.machine.devices()["line_sent"]
         session.sent = None
         session.written = True
         session.keep(True)

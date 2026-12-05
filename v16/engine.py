@@ -14,7 +14,7 @@ MAX_LINES = 64
 
 STATUS = ("ready", "halted", "fault")
 STOP = ("limit", "halted", "fault", "breakpoint", "device")
-INPUTS = ("down", "up", "time", "mouse", "request", "date")
+INPUTS = ("down", "up", "time", "mouse", "request", "date", "line", "cable")
 MOUSE = ("move", "press", "release", "wheel up", "wheel down", "leave")
 EVENT_KINDS = ("", "fetch", "decode", "reg_read", "immediate", "alu", "flags", "mem_read",
                "mem_write", "reg_write", "pc", "sp", "trap", "branch", "halt")
@@ -66,6 +66,7 @@ class _Devices(C.Structure):
         *((n, u16) for n in ("event_count", "lost", "mouse_x", "mouse_y", "buttons", "inside", "event_x", "event_y",
                              "surface", "show_row", "draw_row", "size", "x", "y", "w", "h", "colour", "sx", "sy")),
         ("requests", u16 * 8), ("request_count", u16), ("listen", u16), ("post", u16), ("active", u16),
+        ("line", C.c_uint8 * 64), *((n, u16) for n in ("line_count", "line_lost", "line_loop", "line_cable")), ("line_free", u64), ("line_sent", u32),
     ]
 
 
@@ -93,6 +94,7 @@ def _open() -> C.CDLL:
         "bus": (None, [cpu, C.POINTER(_BusUse), C.c_int]), "watch": (None, [cpu, u32]),
         "storage": (None, [cpu, C.c_int, C.c_int, C.POINTER(u16), C.c_int]),
         "video": (None, [cpu, C.c_int, C.c_int, C.POINTER(u16)]),
+        "line": (None, [cpu, u32, C.c_int, C.POINTER(u16)]),
         "state": (None, [cpu, C.POINTER(_State)]),
         "read": (None, [cpu, u16, C.c_int, C.POINTER(u16)]),
         "recent": (C.c_int, [cpu, C.c_int, C.POINTER(_Trace)]),
@@ -204,6 +206,28 @@ class Machine:
         """Something was pressed on the front panel."""
         lib.v16_input(self._cpu, INPUTS.index("request"), word)
 
+    def receive(self, data: bytes) -> None:
+        """Bytes arrive on the serial line. Those that do not fit into its 64 places are lost."""
+        for i in range(0, len(data), 3):
+            part = data[i:i + 3]
+            lib.v16_input(self._cpu, INPUTS.index("line"), int.from_bytes(part, "little") | len(part) << 24)
+
+    def cable(self, connected: bool, clear: bool) -> None:
+        """Is there another computer on the serial line, and does it take bytes now?"""
+        lib.v16_input(self._cpu, INPUTS.index("cable"), connected | (connected and clear) << 1)
+
+    def sent(self, since: int) -> bytes:
+        """What was sent on the serial line, from byte number `since` on. The last 65,536 bytes are kept."""
+        count = min(max(0, self.devices()["line_sent"] - since), 0x10000)
+        buffer = (u16 * count)()
+        lib.v16_line(self._cpu, self.devices()["line_sent"] - count, count, buffer)
+        return bytes(list(buffer))
+
+    @property
+    def ahead(self) -> bool:
+        """After going back in time: things that came from outside will come once more."""
+        return self.devices()["inputs"] < lib.v16_input_count(self._cpu)
+
     @property
     def inputs(self) -> list[tuple[int, str, int]]:
         """Everything that arrived from outside: (instructions executed before it, kind, value)."""
@@ -219,8 +243,8 @@ class Machine:
     def devices(self) -> dict:
         d = _Devices()
         lib.v16_devices(self._cpu, d)
-        return {name: getattr(d, name) for name, _ in _Devices._fields_ if name not in ("keys", "down", "events", "requests")} | {
-            "keys": list(d.keys[:d.key_count]), "events": list(d.events[:d.event_count]), "requests": list(d.requests[:d.request_count]),
+        return {name: getattr(d, name) for name, _ in _Devices._fields_ if name not in ("keys", "down", "events", "requests", "line")} | {
+            "keys": list(d.keys[:d.key_count]), "events": list(d.events[:d.event_count]), "requests": list(d.requests[:d.request_count]), "line": list(d.line[:d.line_count]),
             "down": [code for code in range(256) if d.down[code >> 6] >> (code & 63) & 1]}
 
     def bus(self, clear: bool = False) -> dict[str, dict]:

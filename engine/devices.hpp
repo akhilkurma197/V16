@@ -25,13 +25,14 @@ constexpr int VIDEO_WORDS = SURFACES * SURFACE_WORDS;
 constexpr int WIDTH = 256, ROWS = 512, HEIGHT = 192;
 constexpr u16 PALETTE_AT = 511 * 64;             // the last row of a surface begins with its 16 colours
 constexpr u16 DEFAULT_SEED = 0xACE1;
+constexpr u32 BYTE_CYCLES = 625;                 // a byte on the serial line: 3840 in a second
 
 // In the order of the address decoder's select lines
 enum Unit : int { U_PICTURE, U_TEXT, U_KEYS, U_VIDEO, U_TIMER, U_SOUND, U_DISK, U_RANDOM, U_IRQ, U_SYSTEM,
-                  U_MOUSE, U_GRAPHICS, U_BLITTER, U_PANEL, UNITS };
+                  U_MOUSE, U_GRAPHICS, U_BLITTER, U_PANEL, U_LINE, UNITS };
 
 enum Source : u16 { IRQ_KEYBOARD = 1, IRQ_TIMER = 2, IRQ_SOUND = 4, IRQ_PANEL = 8 };
-enum InputKind : u16 { KEY_DOWN, KEY_UP, TIME_OF_DAY, MOUSE, REQUEST, DATE };
+enum InputKind : u16 { KEY_DOWN, KEY_UP, TIME_OF_DAY, MOUSE, REQUEST, DATE, LINE_BYTES, LINE_CABLE };
 enum MouseEvent : u16 { MOUSE_MOVED, MOUSE_PRESSED, MOUSE_RELEASED, WHEEL_UP, WHEEL_DOWN, MOUSE_LEFT };
 enum Command : u16 { FILL = 1, COPY, COPY_SHAPE, STAMP, FRAME };
 
@@ -43,8 +44,8 @@ constexpr u16 PALETTE[16] = {rgb(0x12161C), rgb(0x22344F), rgb(0x2F7D5B), rgb(0x
 // Something that arrives from outside the computer
 struct Input {
     u64 at = 0;            // instructions executed before it arrived
-    u32 value = 0;         // key code, seconds since midnight, days since 1 January 2000, a request, or for
-                           // the mouse: x, y, event and button, 8 bits each from the lowest
+    u32 value = 0;         // key code, seconds since midnight, days since 1 January 2000, a request, up to three bytes from
+                           // the line with their number in the highest 8 bits, the state of its cable, or for the mouse: x, y, event and button, 8 bits each from the lowest
     InputKind kind = KEY_DOWN;
     u16 pad = 0;
 };
@@ -53,6 +54,7 @@ struct Input {
 struct World {
     struct Change { u32 at; u16 old; bool video; };
     Store disk{DISK_WORDS}, video{VIDEO_WORDS};
+    Store line{0x10000};   // the bytes that were sent, each at its number. Only the first `line_sent` mean something
     World() { reset_video(); }
     void reset_video() {
         video.clear();
@@ -94,6 +96,11 @@ struct Devices {
     u16 x = 0, y = 0, w = 0, h = 0, colour = 0, sx = 0, sy = 0;
     u16 requests[REQUESTS] = {};
     u16 request_count = 0, listen = 0, post = 0, active = 0;
+    static constexpr int LINE = 64;
+    u8 line[LINE] = {};    // received bytes, oldest first
+    u16 line_count = 0, line_lost = 0, line_loop = 0, line_cable = 0;      // line_cable: 1 connected, 2 the other end takes bytes
+    u64 line_free = 0;     // when the byte that is being sent is out
+    u32 line_sent = 0;
 
     // Calls f(name, value) for every register, for comparison and display.
     template <class F> void each(F f) const {
@@ -112,6 +119,9 @@ struct Devices {
         f("BLIT_X", x); f("BLIT_Y", y); f("BLIT_W", w); f("BLIT_H", h); f("BLIT_COLOUR", colour); f("BLIT_SX", sx); f("BLIT_SY", sy);
         for (int i = 0; i < REQUESTS; i++) f("Requests", requests[i]);
         f("Requests waiting", request_count); f("PANEL_LISTEN", listen); f("PANEL_POST", post); f("PANEL_ACTIVE", active);
+        for (int i = 0; i < LINE; i++) f("Bytes from the line", line[i]);
+        f("LINE_COUNT", line_count); f("Bytes lost on the line", line_lost); f("LINE_LOOP", line_loop); f("Cable of the line", line_cable);
+        f("End of the byte on the line", line_free); f("Bytes sent on the line", line_sent);
     }
 
     bool is_code(u16 address) const { return address >= code_base && address < code_end; }
@@ -158,10 +168,15 @@ struct Devices {
                 break;
             }
             case REQUEST: if (request_count < REQUESTS) requests[request_count++] = u16(in.value); break;
+            case LINE_BYTES: for (u32 i = 0; i < in.value >> 24; i++) receive(u8(in.value >> 8 * i)); break;
+            case LINE_CABLE: line_cable = in.value & 3; break;
             case DATE: day = in.value - u32(now / SECOND / 86400); break;
             case TIME_OF_DAY: midnight = u32((in.value + 86400 - now / SECOND % 86400) % 86400); break;
         }
     }
+
+    void receive(u8 byte) { if (line_count < LINE) line[line_count++] = byte; else line_lost = 1; }
+    bool can_send(u64 now) const { return now >= line_free && (line_loop || line_cable == 3); }
 
     // The value a register shows. Nothing changes until read_done.
     u16 read(int unit, int reg, u64 now, const World& world) const {
@@ -194,7 +209,7 @@ struct Devices {
             case U_IRQ << 3 | 1: return pending(now);
             case U_IRQ << 3 | 2: return busy;
             case U_SYSTEM << 3 | 0: return 0x5616;
-            case U_SYSTEM << 3 | 1: return 0x0FFF;
+            case U_SYSTEM << 3 | 1: return 0x1FFF;
             case U_SYSTEM << 3 | 2: return code_base;
             case U_SYSTEM << 3 | 3: return code_end;
             case U_SYSTEM << 3 | 4: return u16(now);
@@ -225,6 +240,10 @@ struct Devices {
             case U_PANEL << 3 | 2: return listen;
             case U_PANEL << 3 | 3: return post;
             case U_PANEL << 3 | 4: return active;
+            case U_LINE << 3 | 0: return (line_count != 0) | can_send(now) << 1 | (line_cable & 1) << 2 | line_lost << 3;
+            case U_LINE << 3 | 1: return line_count ? line[0] : 0;
+            case U_LINE << 3 | 2: return line_loop;
+            case U_LINE << 3 | 3: return line_count;
         }
         return 0;
     }
@@ -253,6 +272,12 @@ struct Devices {
                 if (request_count == 0) break;
                 for (int i = 1; i < request_count; i++) requests[i - 1] = requests[i];
                 requests[--request_count] = 0;
+                break;
+            case U_LINE << 3 | 0: line_lost = 0; break;
+            case U_LINE << 3 | 1:
+                if (line_count == 0) break;
+                for (int i = 1; i < line_count; i++) line[i - 1] = line[i];
+                line[--line_count] = 0;
                 break;
         }
     }
@@ -360,6 +385,13 @@ struct Devices {
             case U_PANEL << 3 | 2: listen = value & 1; break;
             case U_PANEL << 3 | 3: post = value; break;
             case U_PANEL << 3 | 4: active = value; break;
+            case U_LINE << 3 | 1:
+                if (!can_send(now)) { line_lost = 1; break; }
+                line_free = now + BYTE_CYCLES;
+                if (line_loop) { receive(u8(value)); break; }
+                world.line.set(line_sent++ % 0x10000, value & 255);
+                break;
+            case U_LINE << 3 | 2: line_loop = value & 1; break;
         }
     }
 };

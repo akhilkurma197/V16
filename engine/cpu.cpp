@@ -8,7 +8,7 @@ static int unit_at(u16 address) {
     if (address < REGISTER_BASE) return U_PICTURE;
     if (address >= TEXT_BASE_ADDRESS) return U_TEXT;
     const int block = (address - REGISTER_BASE) / 16;
-    return block < 12 ? U_KEYS + block : UNITS;
+    return block < 13 ? U_KEYS + block : UNITS;
 }
 
 Cpu::Cpu() : memory_(0x10000) { enable_history(true); }
