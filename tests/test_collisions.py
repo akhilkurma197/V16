@@ -5,7 +5,7 @@ import math
 
 import pytest
 from racing import CIRCUIT, TRIAL, Race
-from test_racing import place, poke
+from test_racing import peek, place, poke
 
 HALF_L, HALF_W = 37, 15.5                                  # half the length and width of a car, sixteenths of a metre
 SUB = 16
@@ -92,20 +92,21 @@ def escapes(r: Race) -> list[float]:
 
 @pytest.mark.parametrize("track", [0, 1, 2])
 def test_a_car_driven_into_the_barriers_at_any_angle_stays_out_of_them_and_is_never_trapped(track):
-    """Into the outside of the sharpest bends and into a straight, at 10 to 60 degrees and 15 to 45 m/s, full gas and
-    steering into the barrier for two seconds. No corner of the car may go beyond the barrier as it is drawn. Then, from
-    exactly where it ended, the player can always drive away: forwards or backwards, with one lock or the other, the car
-    moves at least a metre in a second and a half."""
+    """Into the outside of four bends from the sharpest to a straight, at 5 to 85 degrees and 10 to 50 m/s, full gas and
+    steering into the barrier for two seconds (it hits, bounces and presses again), then sliding into it sideways on the
+    handbrake. No corner of the car may go beyond the barrier as it is drawn, not even a little. Then, from exactly where
+    it ended, the player can always drive away: forwards or backwards, with one lock or the other, the car moves at
+    least a metre in a second and a half."""
     r = Race(mode=TRIAL, track=track)
     road, pts = drawn(r.points), r.points
     sharp = bends(pts)
     worst = []
-    for at in (sharp[0], sharp[len(pts) // 8], sharp[-1]):
+    for at in (sharp[0], sharp[len(pts) // 8], sharp[len(pts) // 3], sharp[-1]):
         bend = ((pts[(at + 1) % len(pts)][3] - pts[at - 1][3] + 32768) & 0xFFFF) - 32768
         side = -1 if bend > 0 else 1                       # the outside of the bend: right of a left bend
-        for degrees, speed in ((10, 45), (30, 30), (60, 15)):
+        for degrees, speed, keys in ((5, 50, "w"), (10, 45, "w"), (30, 30, "w"), (60, 15, "w"), (85, 10, "w"), (25, 30, " ")):
             launch(r, at, side * degrees * 65536 // 360, speed)
-            r.hold("w", "a" if side > 0 else "d")
+            r.hold(keys, "a" if side > 0 else "d")
             for _ in range(60):
                 r.step()
                 worst.append((into_barrier(road, r.car()), at, degrees))
@@ -115,9 +116,57 @@ def test_a_car_driven_into_the_barriers_at_any_angle_stays_out_of_them_and_is_ne
                 r.drive(0.6)
                 r.step()
                 worst.append((into_barrier(road, r.car()), at, degrees))
-    # The V16 follows the curve with a parabola from the nearest point; on the sharpest bends that is up to about 0.15 m
-    # from the drawn curve where a corner touches. The drawn barriers are 0.06 to 0.35 m thick. Measured: 0.14 m at most.
-    assert max(worst)[0] <= 3, max(worst)
+    # The V16 follows the curve with a parabola from the nearest point. Where the road bends most that differs from the
+    # drawn curve by up to about 0.15 m, so the room it keeps grows with the bend (barrier()). Measured: no corner beyond.
+    assert max(worst)[0] <= 0, max(worst)
+
+
+def test_a_car_pushed_into_the_barrier_by_another_stays_out_of_both():
+    """A rival beside the player at the barrier goes as fast as the player and 3 m/s sideways into it (the test sets its
+    speed every step): the player is pressed between the two for three seconds, on every track. Neither goes into the barrier, and
+    they are never inside each other for long."""
+    for track in (0, 1, 2):
+        r = Race(mode=CIRCUIT, track=track, level=2)
+        r.step(5)
+        road, pts = drawn(r.points), r.points
+        at = bends(pts)[-1]
+        half = pts[at][5]
+        place(r, 0, at, half - 20)                         # against the left barrier
+        place(r, 1, at, half - 52, 2000)                   # beside it, turned towards it
+        v = 25 * 4096 / 30
+        h = pts[at][3] * math.tau / 65536
+        for i in (0, 1):
+            poke(r, i, VX=round(v * math.cos(h)), VY=round(v * math.sin(h)), U=round(v))
+        r.hold("w", "a")
+        deep, inside, run, pressed = [], [], 0, 0
+        for _ in range(90):
+            push = 3 * 4096 / 30
+            poke(r, 1, VX=peek(r, 0, "VX") - round(push * math.sin(h)), VY=peek(r, 0, "VY") + round(push * math.cos(h)), H=r.car(0)["h"])
+            r.step()
+            a, b = r.car(0), r.car(1)
+            pressed += into_barrier(road, a) > -5 and apart(a, b) < 1
+            deep += [into_barrier(road, a), into_barrier(road, b)]
+            run = run + 1 if apart(a, b) < -3 else 0
+            inside.append(run)
+        assert pressed > 30 and max(deep) <= 0 and max(inside) <= 2, (track, pressed, max(deep), max(inside))
+
+
+
+@pytest.mark.parametrize("track, wet", [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)])
+def test_six_cars_racing_are_never_inside_each_other_for_more_than_two_steps(track, wet):
+    """30 s of hard rivals and the test driver in the pack, every track, dry and rain. Boxes may meet within a step (they
+    are pushed apart in the next one); no pair may stay more than 0.19 m inside each other for more than two steps."""
+    r = Race(mode=CIRCUIT, track=track, weather=wet, level=2)
+    run = {}
+    for _ in range(900):
+        r.drive(1.15)
+        r.step()
+        cars = [r.car(i) for i in range(6)]
+        for i in range(6):
+            for j in range(i + 1, 6):
+                close = abs(cars[i]["x"] - cars[j]["x"]) < 90 and abs(cars[i]["y"] - cars[j]["y"]) < 90
+                run[i, j] = run.get((i, j), 0) + 1 if close and apart(cars[i], cars[j]) < -3 else 0
+                assert run[i, j] <= 2, (track, wet, i, j)
 
 
 def test_cars_turned_across_each_other_are_pushed_apart_by_their_true_shapes():

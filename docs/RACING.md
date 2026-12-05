@@ -154,6 +154,27 @@ from a short loop. The hot functions (`m8`, `by_sin`, `by_cos`, `slip`) are `asm
    about 7°, and falls. The rear axle has a little more grip than the front, so the cars understeer at the limit. Power
    or the handbrake at the rear breaks the rear loose, so they oversteer and can be drifted. The steering turns into a
    slide by itself a little (more with assists).
+
+   **How far the wheels turn** depends on speed (`most_steer[]`, one value per 3.75 m/s): the angle of the path a car
+   can hold with 14 m/s² on a 2.6 m wheelbase, plus 2.2° of slip. Before, it stayed at 5.9° from 35 m/s up; at 50 m/s
+   that asked the tyres for about ten times their grip, so the rear let go and the car kept sliding after the key was
+   released. Measured on the engine (Neon City straight, full lock for 0.8 s and then released, body slip angle at
+   the end of 2.5 s; `beta` = angle between where the car points and where it goes):
+
+   | Car, dry / rain | 20 m/s before → now | 40 m/s before → now | 50 m/s before → now |
+   |---|---|---|---|
+   | Falcon GT, dry | 0.5° → 0.3° | 9.2° → 1.7° | 19.4° → 1.1° |
+   | Falcon GT, rain | 0.4° → 0.5° | 13.4° → 3.4° | 23.3° → 2.9° |
+   | Brute V8, dry | 0.7° → 0.6° | 11.3° → 1.1° | 18.9° → 0.8° |
+   | Brute V8, rain | 0.5° → 0.5° | 15.1° → 2.4° | 22.8° → 0.7° |
+   | Rallye 4, dry | 0.5° → 0.3° | 3.7° → 2.0° | 15.8° → 2.4° |
+   | Rallye 4, rain | 0.2° → 0.3° | 4.5° → 3.0° | 16.4° → 4.3° |
+   | Apex LM, dry | 0.5° → 0.0° | 10.0° → 1.6° | 20.1° → 0.6° |
+   | Apex LM, rain | 0.5° → 0.8° | 13.5° → 2.8° | 23.7° → 0.0° |
+
+   The peak slip during the turn is now 6–9° at 40–50 m/s (it was 10–24°). Below 20 m/s nothing changed. A handbrake
+   drift at 25 m/s (handbrake and full lock 0.4 s, then counter-steer) is unchanged: 35–71° of slip depending on the car,
+   held with gas. The grip itself, the tyre curve and the car table were not changed.
 7. **Along the car.** Air drag (∝ speed²), rolling resistance, grass, and the slope of the road. Grass holds a car
    that runs onto it fast (2.6 m/s², above 10 m/s) but little one that drives off it slowly (0.7 m/s²).
 8. **Turning.** The two side forces, times their arms, turn the car (`TURN_F`, `TURN_R`). Then the velocity and
@@ -167,8 +188,11 @@ apart along the axis where they overlap least, and exchange the speed with which
 `locate()` finds each car's point on the track, its offset, checkpoint and lap. Near a barrier `barrier()` measures as
 the laptop draws the road: on the curve through the points (the centre lies bend × e² / 2 to the side of the straight
 line of the nearest point), with the barriers' distances between the two points, and with the corner of the car that
-reaches farthest to the side (19 + 37 × sin of its angle to the road, in sixteenths of a metre). So no corner goes into
-a drawn barrier; measured: at most 0.14 m on the sharpest bends, where a parabola is not quite the drawn curve.
+reaches farthest to the side (19 + 37 × sin of its angle to the road, in sixteenths of a metre). The parabola is not
+quite the drawn curve where the road bends sharply and far from a point, so the margin grows with the bend and the
+distance: 3 + bend/1024 + 16 × |distance ahead| + 37 × |sideways| (sixteenths of a metre, distances in 16 m). Measured
+(`tests/test_collisions.py`): no corner beyond a drawn barrier on any track, bend, angle or speed tested (it was 0.14 m);
+on a straight, a car pressed against the barrier stays 0.11–0.29 m from it.
 When a corner touches:
 * the car is put back against the barrier, and the speed into it is lost. A hit (above 2.2 m/s) gives a quarter back;
   pressing against it only stops.
@@ -185,17 +209,23 @@ The exact measure runs only when a corner can reach a barrier: within 26 + angle
 angle/282, the bend adds up to 6). Two cars are compared only closer than 80.2 (two half diagonals); `simulate()` checks
 the square around that before it calls `touch()`, so far pairs cost no call.
 
-What it costs, worst case (`tests/bench_racing.py`, six hard cars, the test driver in the pack, 900 steps), before
-(commit 20c0e5e) and now:
+What it costs, worst case (`tests/bench_racing.py`, six hard cars, the test driver in the pack, 900 steps): before
+(commit 20c0e5e), with box collisions (c83e147), and now (steering limit, rival grip, bend margin):
 
-| Track, weather | Mean busy before | Now | Longest step now | Behind, before | Behind, now |
-|---|---|---|---|---|---|
-| Harbour Ring, dry | 75,082 | 76,737 | 84,198 | 0.6 ms | 1.9 ms |
-| Harbour Ring, rain | 75,484 | 77,407 | 85,215 | 1.6 ms | 18.6 ms |
-| Neon City, dry | 75,298 | 76,619 | 82,690 | 0.6 ms | 1.3 ms |
-| Neon City, rain | 75,664 | 76,812 | 85,995 | 1.6 ms | 12.3 ms |
-| Alpine Pass, dry | 75,139 | 76,614 | 82,481 | 1.1 ms | 0.7 ms |
-| Alpine Pass, rain | 75,509 | 76,729 | 83,050 | 1.0 ms | 1.5 ms |
+| Track, weather | Mean busy 20c0e5e | c83e147 | Now | p99 now | Longest now | Behind 20c0e5e | c83e147 | Now |
+|---|---|---|---|---|---|---|---|---|
+| Harbour Ring, dry | 75,082 | 76,737 | 77,027 | 81,630 | 83,518 | 0.6 ms | 1.9 ms | 1.1 ms |
+| Harbour Ring, rain | 75,484 | 77,407 | 77,258 | 82,166 | 84,954 | 1.6 ms | 18.6 ms | 2.0 ms |
+| Neon City, dry | 75,298 | 76,619 | 77,079 | 86,071 | 89,891 | 0.6 ms | 1.3 ms | 59.5 ms |
+| Neon City, rain | 75,664 | 76,812 | 76,728 | 81,582 | 82,104 | 1.6 ms | 12.3 ms | 0.8 ms |
+| Alpine Pass, dry | 75,139 | 76,614 | 76,643 | 81,658 | 82,674 | 1.1 ms | 0.7 ms | 0.8 ms |
+| Alpine Pass, rain | 75,509 | 76,729 | 76,907 | 81,668 | 82,460 | 1.0 ms | 1.5 ms | 1.1 ms |
+
+The races differ from run to run of this list because the cars now drive differently. In Neon City dry the pack piles
+up in one bend and the cars stay in contact for seconds: then most steps are long (box contact is the costliest part
+of a step) and the race falls up to 59.5 ms behind, about two states, before it catches up. The browser holds about
+33 ms in hand, so in that moment the picture waits. There is no program memory left to make contact cheaper (0 of
+21,984 words free).
 
 About 1,300 cycles more a step, for barriers measured where they are drawn and cars as turned boxes. Two things keep
 that from making the race late: the V16's own map (`draw_race()`, about 2,000 cycles, seen only when the laptop
@@ -251,7 +281,9 @@ Each rival decides 15 times a second, on the V16:
   A rival aims at a point of the line ahead, further at higher speed, and wants the pace a little further ahead.
   This is how it brakes for bends.
 * **Skill.** Easy, normal and hard take 226, 240 and 252 of 256 of the pace, each car a little less than the one
-  before it.
+  before it. The pace is worked out for the player's car; a rival in a car with less grip (`grip_at()`: tyres,
+  downforce, rain) takes less of it, half the difference in grip, because the speed of a bend grows with the root of
+  grip. Before, a hard rival in a Brute V8 (least grip) took bends at the pace of the player's car and spun.
 * **Traffic.** A car beside it is not turned into. A slower car ahead is passed on the side with more room. If
   there is no room, it slows down behind it. How far ahead it looks grows with the speed at which it closes in: about
   30 m behind a car as fast as itself, up to 80 m for a car that is much slower or stands still. (Looking further cost
@@ -316,7 +348,10 @@ python -m pytest -q tests/test_racing.py tests/test_collisions.py
 `slices()` in `ui/src/race/track.ts`) and the cars as turned boxes. On all three tracks, into the sharpest bends and a
 straight at 10°, 30° and 60° and 15 to 45 m/s with full gas and steering into the barrier: no corner beyond a barrier,
 and from exactly where it ended the car can always drive away (forwards or backwards, one lock or the other, at least
-1 m in 1.5 s). Cars crossways and at 45° on each other are pushed apart, and in 20 s of racing no two overlap.
+1 m in 1.5 s); also with the car drifting into the barrier (handbrake), at the four sharpest bends of each track.
+Cars crossways and at 45° on each other are pushed apart; a car pushed into the barrier by another for more than a
+second ends inside neither; and in six races of 30 s (every track, dry and rain) no two cars are inside each other
+for more than two steps in a row.
 
 `tests/racing.py` opens the program on the V16 computer with the choices already saved, presses keys and reads the
 published state. It includes a simple test driver that steers along the published line. Covered: the SCENE device
@@ -340,9 +375,9 @@ pause, results; the frame rate line).
 * The V16 runs the race at 30 states a second, not 60. The laptop interpolates between states for 60 pictures a second.
   Input is read by the V16 once a step, so a key press can take up to 33 ms longer than in a PC game.
 * Six cars. With six in a pack in rain the V16 is busy about 96 % of the time, and about one step in six takes up to
-  7 % longer than its 80,000 cycles; the next ones catch up. The race is at most 18.6 ms behind the clock, once, in
-  the worst case (section 4). There is no spare capacity in that worst case. More would not fit in a step, nor in the
-  program's memory (21,978 of 21,984 words).
+  7 % longer than its 80,000 cycles; the next ones catch up. When the whole pack is in contact for seconds (Neon City
+  dry, section 4) the race falls up to 59.5 ms behind, once. There is no spare capacity in that worst case. More would
+  not fit in a step, nor in the program's memory (21,984 of 21,984 words).
 * The physics is a two-axle ("bicycle") model with a simplified tyre curve, no suspension, no weight transfer to the
   side, and 16-bit numbers. It is plausible, not a simulator of real cars.
 * Collisions are turned boxes, solved one pair at a time; a car against a barrier touches it at one corner. Damage changes power and grip, and the laptop dents the body, but

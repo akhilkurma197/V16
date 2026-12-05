@@ -35,7 +35,10 @@ int tyre[] = {0, 38, 74, 108, 138, 164, 186, 203, 218, 229, 238, 244, 249, 252, 
 // What is left for the side when so many sixteenths of the grip already brake or push: a quarter of a circle
 int circle[] = {256, 255, 254, 251, 248, 243, 237, 230, 222, 212, 200, 186, 169, 149, 124, 89, 0};
 // How far the wheels turn at each 3.75 m/s
-int most_steer[] = {512, 512, 451, 280, 210, 174, 154, 141, 133, 127, 122, 119, 116, 114, 113, 111, 110, 110, 109, 108, 108, 107, 107, 106, 106, 106, 106, 106, 106, 106, 106, 106};
+// The most the wheels turn, for each 3.75 m/s: what the tyres can carry (2.6 m wheelbase, 14 m/s^2: the angle of the
+// path) plus 2.2 degrees of slip. It was 5.9 degrees from 35 m/s up: at 50 m/s that asked for ten times the grip, and the
+// rear let go and went on sliding after the key was released (docs/RACING.md, section 4).
+int most_steer[] = {512, 512, 451, 260, 172, 128, 103, 87, 77, 69, 64, 60, 57, 55, 53, 51, 50, 49, 48, 47, 46, 46, 45, 45, 44, 44, 44, 44, 43, 43, 43, 43};
 int quarter16[] = {0, 1608, 3216, 4821, 6424, 8022, 9616, 11204, 12785, 14359, 15924, 17479, 19024, 20557, 22078, 23586, 25080, 26558, 28020, 29466, 30893, 32303, 33692,
                    35062, 36410, 37736, 39040, 40320, 41576, 42806, 44011, 45190, 46341, 47464, 48559, 49624, 50660, 51665, 52639, 53581, 54491, 55368, 56212, 57022, 57798, 58538,
                    59244, 59914, 60547, 61145, 61705, 62228, 62714, 63162, 63572, 63944, 64277, 64571, 64827, 65043, 65220, 65358, 65457, 65516, 65535, 65535};
@@ -251,7 +254,7 @@ fast int hold(int angle, int most) {                       // the side force of 
     return angle < 0 ? a : -a;
 }
 
-fast void shift_gears(int c, int s, int u) {
+void shift_gears(int c, int s, int u) {                // not fast: six calls a step; its words went to the rivals
     int r, g;
     g = c[GEAR];
     r = m8(u, s[REVS + g]) * 4;
@@ -379,7 +382,8 @@ int barrier(int c, int i, int p, int n) {
     e = c[ALONG];
     q = point(i ? i - 1 : points - 1);
     a = point(i + 1 == points ? 0 : i + 1);
-    n -= high(m8(m8(a[PH] - q[PH], e * e >> 4), 51));     // the bend over 16 m, 65536 a full turn
+    k = a[PH] - q[PH];                                     // the bend over 16 m, 65536 a full turn
+    n -= high(m8(m8(k, e * e >> 4), 51));
     if (e > 0) q = a; else e = -e;                         // the neighbour on the side of the car
     left = p[LEFT] + m8(q[LEFT] - p[LEFT], e * 2);
     right = p[RIGHT] + m8(q[RIGHT] - p[RIGHT], e * 2);
@@ -387,7 +391,7 @@ int barrier(int c, int i, int p, int n) {
     dx = by_cos(256); dy = by_sin(256);
     a = m8(dy, tx[i]) - m8(dx, ty[i]);                    // sine and cosine of the angle to the road
     q = m8(dx, tx[i]) + m8(dy, ty[i]);
-    e = 3 + m8(16, amount(q)) + m8(37, amount(a));
+    e = 3 + (amount(k) >> 10) + m8(16, amount(q)) + m8(37, amount(a));   // more room where the parabola is least exact
     k = m8(a < 0 ? -37 : 37, q) - m8(q < 0 ? -16 : 16, a);  // how far ahead of the centre that corner is, along the road
     v = 0;
     if (n > left - e) v = n - left + e;
@@ -456,8 +460,8 @@ void touch(int a, int b) {
     int dx, dy, f, w, over_f, over_w, v, reach_f, reach_w, cs, sn, f2, w2, ka;
     dx = b[X] - a[X]; dy = b[Y] - a[Y];
     if (dx * dx + dy * dy > 6480) return;             // two boxes of 74 by 31 can touch only closer than 80.2
-    face(b[H] - a[H]);
-    cs = amount(by_cos(256)); sn = amount(by_sin(256));
+    cs = b[H] - a[H];                                 // how far they are turned to each other, its sine and cosine of 256
+    sn = size_of(cs) >> 8; cs = size_of(cs + 0x4000) >> 8;
     reach_f = 37 + m8(37, cs) + m8(16, sn);
     reach_w = 15 + m8(37, sn) + m8(16, cs);
     face(a[H]);
@@ -678,10 +682,10 @@ void driver(int c) {                                // once a step, so the small
     c[STEER] = toward(c[STEER], a, (amount(a - c[STEER]) >> 2) + 8);
 }
 void change_gear(int by) {
-    int c, g;
-    c = cars; g = c[GEAR] + by;
+    int c, g, s;
+    c = cars; g = c[GEAR] + by; s = specs + 2 * SPEC * c[TYPE];
     if (!manual || g < 0 || g > 5) return;
-    if (by < 0 && m8(amount(c[U]), specs[SPEC * c[TYPE] + REVS + g]) * 4 > specs[SPEC * c[TYPE] + RED_AT] + 300) return;       // the engine would break
+    if (by < 0 && m8(amount(c[U]), s[REVS + g]) * 4 > s[RED_AT] + 300) return;       // the engine would break
     c[GEAR] = g; c[SHIFT] = 3;
 }
 
@@ -1016,8 +1020,14 @@ int menu() {                                          // 1 starts a race, 0 leav
 
 // ---------------------------------------------------------------- a race
 
+// The grip of a car at 40 m/s, with downforce and rain. The pace of the line is worked out for the player's car; a rival
+// in a car with less grip (the Brute V8 has a third of the downforce of the Apex LM) takes the bends as much slower.
+int grip_at(int s) {                                  // s: which car
+    s = specs + 2 * SPEC * s;
+    return m8(s[GRIP] + m8(112, s[DOWN]), wet ? s[WET] : 256);
+}
 void prepare() {
-    int i, c, k;
+    int i, c, k, o;
     screen = WORKING; wet = weather; many = mode == TRIAL ? 1 : CARS; table_wanted = 1; paused = 0; going = 0; say = 0; ready = 0;
     steps = 0; split = 0; over_at = 0; left = 0; award = 0; behind = 0; sector_start = 0; count_down = 0; ghost_n = 0;
     clear(sector_best, 3);
@@ -1047,6 +1057,9 @@ void prepare() {
         c = car_at(i);
         c[TYPE] = model + i & 3;
         c[SKILL] = bend_of[level] - i * 2;
+        k = grip_at(model);
+        o = grip_at(c[TYPE]);
+        if (o < k) c[SKILL] = m8(c[SKILL], 256 - (k - o) * 128 / k);      // the speed of a bend grows with the root of grip
         if (mode == RUSH && i) {                      // slower traffic on the way
             k = i * 42;
             put_on_road(c, k, i & 1 ? 40 : -40);
