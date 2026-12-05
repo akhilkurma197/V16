@@ -37,7 +37,8 @@ list of everything the server can do, and that the interface contains no logic o
 |---|---|
 | `0x0000`–`0x001F` | Vector table |
 | `0x0020` | 1: a program may return to the system |
-| `0x0100`–`0x2FFF` | Kernel code, 2,274 lines of assembly |
+| `0x0100`–`0x1FFF` | Kernel code, 2,274 lines of assembly. It ends at `0x1BFE`; the build refuses a kernel that reaches `0x2000` |
+| `0x2000`–`0x2FFF` | **Extra memory**: 2,048 words of data for the one program whose header has flag 4 |
 | `0x3000`–`0x3FFF` | Kernel data. The table of processes is at `0x3000` |
 | `0x4000`–`0xEBBF` | The program: code first, then data. 21,984 words |
 | `0xEBC0`–`0xEBFF` | Reserve of the stack: used only when a trap is entered with a full stack (ISA.md) |
@@ -46,17 +47,26 @@ list of everything the server can do, and that the interface contains no logic o
 
 Four different amounts, so that none is mistaken for another. The address space is 65,536 bytes, 32,768 words. The
 2,048 words from `0xF000` are the device address space (registers, picture and text memory). The remaining 30,720
-words are RAM: 8,192 for the vectors and the kernel, 21,984 of **program memory**, 32 of reserve and 512 of **stack**.
+words are RAM: 6,144 for the vectors and the kernel, 2,048 of **extra memory**, 21,984 of **program memory**, 32 of
+reserve and 512 of **stack**.
+
+**Extra memory** (December 2026). `0x2000`–`0x2FFF` was free RAM between the kernel's code and its data: only the words
+the host loads as code are code, so the area was never executable nor protected. A program asks for it with
+`//! flags: extra` (flag 4 in its header). The kernel clears it when that program starts and refuses to start a second
+such program while the first exists, so the area needs no place in the swap area: nobody else writes it while its
+owner is suspended. A program reaches it through addresses (`int lx = 0x2000;` then `lx[i]`), like the devices. V16
+Racing keeps its line during setup and the ghost of its best lap there. The ISA, the instruction timings, the
+`.APP` format (a flag bit that was 0) and the disk layout are unchanged; the kernel keeps 562 words to grow into.
+`tests/test_memory.py` checks clearing, keeping and the one owner.
 More RAM on the laptop changes none of this; a bigger memory would need wider addresses or banks (a change of the ISA).
 
 Until December 2026 a program ended at `0xDFFF` (20,480 words) and `0xE000`–`0xEBBF` was not used, because the swap
 area of a process (section 5) holds 80 blocks of memory. Programs above 20,480 words now keep the other 1,504 words in
 the blocks of the old picture of the process instead. The ISA, the decoder, the timings and the disk layout are the same.
 
-Not done, and why. *Moving things*: the kernel code ends at `0x1B9C` and its data at `0x39D6`, so about 3,400 words (2,610 + 789)
-below `0x4000` are free today. Using them for programs means loading programs lower than `0x4000` (every program is
-linked for that address, and the program window of COMPUTER.md starts there) or packing the kernel; both change the
-published map and the format of every `.APP` file, and leave the kernel no room to grow. The stack and the 32-word
+Not done, and why. *Moving code*: the kernel data ends at `0x39D6`, so 789 more words below `0x4000` are free. Loading
+programs lower than `0x4000` (every program is linked for that address, and the program window of COMPUTER.md starts
+there) would change the format of every `.APP` file; data can use the extra memory instead, code cannot. The stack and the 32-word
 reserve (the trap entry of ISA.md) cannot shrink.
 *More memory* is possible only as banks: a device register that selects which 16 KB of a larger RAM appear at, say,
 `0x8000`–`0xBFFF`. That changes the memory system of the hardware model, the decoder, Step Back, the snapshots and the
@@ -153,7 +163,7 @@ A `.APP` file has a header of 16 words and then the memory image for `0x4000`.
 | 2 | Words in the file after the header |
 | 3 | How many of them are code |
 | 4 | Words of memory, the zeros after the image included |
-| 5 | Bit 0: writes into the window of the terminal. Bit 1: is told before it is closed |
+| 5 | Bit 0: writes into the window of the terminal. Bit 1: is told before it is closed. Bit 2: uses the extra memory |
 | 6 | Sum of all words after the header |
 | 7 | 0 |
 | 8–15 | Title, two characters in each word |

@@ -3,6 +3,7 @@
 //! folder: /PROGRAMS/GAMES
 //! icon: racing
 //! kind: Racing
+//! flags: extra
 //! keys: W A S D or arrows drive, Space handbrake, Shift and Q gears, C camera, R back to the road, P pauses, Esc leaves
 
 // Everything that decides the race happens here: forces, tyres, engine, gears, collisions, the other drivers, laps,
@@ -128,7 +129,7 @@ const PX = 0, PY = 1, PZ = 2, PH = 3, HALF = 4, LEFT = 5, RIGHT = 6, POINT = 8;
 int track[3232];                                      // the file: 32 words of head, then the points
 int tx[400], ty[400];                                 // its direction at each point, 256 is 1
 int path[400], pace[400];                             // the fastest line, to the left of the centre, and how fast it can be driven
-int lx[400], ly[400];                                 // the places of that line
+int lx = 0x2000, ly = 0x2320;                         // the places of that line, 400 each, in the extra memory (SYSTEM.md)
 int points, loaded, line_ready, wet, track_names[51];
 int files[] = "/DATA/HARBOUR.TRK\0/DATA/NIGHT.TRK\0/DATA/ALPINE.TRK\0";
 
@@ -692,7 +693,7 @@ void change_gear(int by) {
 // ---------------------------------------------------------------- best laps, choices and the ghost
 
 const GHOST = 400;                                    // samples, three in a second
-int ghost_now[1200], ghost_best[1200];
+int ghost_now[1200], ghost_best = 0x2640;            // the best lap's ghost, 1,200 words, in the extra memory up to 0x2FA0
 int ghost_n, ghost_length, ghost_of, ghost_x, ghost_y, ghost_h;
 int kept[48];                                         // 0 version, 2 to 13 best laps: steps, part, car, spare. 14 points. 16 what was chosen
 int kept_file[] = "/DATA/RACING.HI";

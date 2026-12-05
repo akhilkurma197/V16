@@ -130,3 +130,56 @@ def test_step_back_and_the_hardware_through_the_swap_of_a_big_program():
     assert difference == "", difference
     c.run(1500)
     assert c.running == "BIG.APP"
+
+
+EXTRA = """
+//! title: Extra
+//! flags: extra
+int ok, zero;
+void main() {
+    int i, k;
+    *0xF810 = 3;
+    zero = 1;
+    for (i = 0; i < 2048; i++) if (*(0x2000 + 2 * i)) zero = 0;
+    for (i = 0; i < 2048; i++) *(0x2000 + 2 * i) = i * 3 + 7;
+    while (1) {
+        k = wait_key();
+        if (k == 'v') {
+            ok = 1;
+            for (i = 0; i < 2048; i++) if (*(0x2000 + 2 * i) != i * 3 + 7) ok = 2;
+        }
+        if (k == 'q') return;
+    }
+}
+"""
+
+
+def test_the_extra_memory_is_cleared_kept_and_given_to_one_program_at_a_time():
+    """0x2000-0x2FFF (docs/SYSTEM.md, section 2): the program with flag 4 finds it cleared, keeps it while it is
+    suspended, and no second such program starts until the first has ended. The kernel's code ends below it."""
+    kernel = system.kernel()
+    assert max(r.address + 2 * len(r.words) for r in kernel.rows if r.kind == "code") <= system.EXTRA
+    assert system.build(EXTRA, "EXTRA").words[5] & system.EXTRA_MEMORY
+    c = Computer(programs={"/PROGRAMS/EXTRA.APP": EXTRA, "/PROGRAMS/OTHER.APP": EXTRA.replace("Extra", "Other")})
+    m = c.machine
+    m._write(0x2000, [0xBEEF] * 2048, False)                 # what was there before
+    c.open("/PROGRAMS/EXTRA.APP", 1500)
+    symbols = app(EXTRA).program.symbols
+    assert c.running == "EXTRA.APP" and m.read(symbols["G_ZERO"])[0] == 1
+    area = m.read(0x2000, 2048)
+    c.open(TERMINAL)
+    c.command("dir /programs")
+    assert c.running == "TERMINAL.APP" and m.read(0x2000, 2048) == area
+    c.open("/PROGRAMS/OTHER.APP", 1500)                       # refused: the memory is taken
+    assert [c.disk.entry(p["file"]).name for p in c.processes["list"]].count("OTHER.APP") == 0
+    extra = next(p["number"] for p in c.processes["list"] if c.disk.entry(p["file"]).name == "EXTRA.APP")
+    c.focus(extra, 1500)
+    c.type("v", 60)
+    c.run(1000)
+    assert c.running == "EXTRA.APP" and m.read(symbols["G_OK"])[0] == 1
+    c.type("q", 60)
+    c.run(1000)
+    assert all(c.disk.entry(p["file"]).name != "EXTRA.APP" for p in c.processes["list"])
+    c.open("/PROGRAMS/OTHER.APP", 1500)                       # now it may
+    assert c.running == "OTHER.APP" and c.processes["crash"]["count"] == 0 and c.disk.check() == []
+    assert m.read(symbols["G_ZERO"])[0] == 1                 # it found zeros where Extra had left its numbers
