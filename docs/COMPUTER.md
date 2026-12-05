@@ -49,7 +49,7 @@ With the maintenance monitor. [SYSTEM.md](SYSTEM.md) has the map of V16/OS; from
 | `0x0000`–`0x001F` | Vector table. 13 is the device interrupt |
 | `0x0020`–`0x00FF` | Low data. `0x0020` is 1 when the monitor is running |
 | `0x0100`–`0x1FFF` | Monitor program |
-| `0x2000`–`0x3FFF` | Monitor data |
+| `0x2000`–`0x3FFF` | Monitor data. Under V16/OS `0x2000`–`0x2FFF` is the extra memory of one program (SYSTEM.md section 2) |
 | `0x4000`–`0x5FFF` | Application, loaded from storage (up to 4096 words) |
 | `0x6000`–`0xEBBF` | Free for applications |
 | `0xEC00`–`0xEFFF` | Stack |

@@ -180,6 +180,79 @@ def test_the_extra_memory_is_cleared_kept_and_given_to_one_program_at_a_time():
     c.type("q", 60)
     c.run(1000)
     assert all(c.disk.entry(p["file"]).name != "EXTRA.APP" for p in c.processes["list"])
+    assert m.read(0x2000, 2048) == [0] * 2048                 # cleared as it ended, before anyone else runs
     c.open("/PROGRAMS/OTHER.APP", 1500)                       # now it may
     assert c.running == "OTHER.APP" and c.processes["crash"]["count"] == 0 and c.disk.check() == []
     assert m.read(symbols["G_ZERO"])[0] == 1                 # it found zeros where Extra had left its numbers
+
+
+def test_a_program_with_the_extra_memory_cannot_write_into_the_kernel_and_a_crash_clears_it():
+    """Kernel code is executable memory, protected from stores: a program that writes there from the extra memory's
+    neighbourhood ends alone with exception 10, the kernel's code is unchanged, and its extra memory is cleared."""
+    bad = EXTRA.replace("Extra", "Bad").replace("if (k == 'q') return;", "if (k == 'x') *0x1F00 = 1; if (k == 'k') *0x1B00 = 1;")
+    c = Computer(programs={"/PROGRAMS/BAD.APP": bad, "/PROGRAMS/EXTRA.APP": EXTRA})
+    m = c.machine
+    end = max(r.address + 2 * len(r.words) for r in system.kernel().rows if r.kind == "code")
+    assert 0x1B00 < end <= 0x1F00
+    kernel = m.read(0x0100, (end - 0x0100) // 2)
+    c.open("/PROGRAMS/BAD.APP", 1500)
+    c.type("x", 60)                                           # 0x1F00: between the kernel's code and the extra memory
+    c.run(500)
+    assert c.running == "BAD.APP" and c.processes["crash"]["count"] == 0 and m.read(0x1F00)[0] == 1
+    c.type("k", 60)                                           # 0x1B00: the kernel's code
+    c.run(1000)
+    crash = c.processes["crash"]
+    assert crash["count"] == 1 and crash["exception"] == 10 and c.disk.entry(crash["file"]).name == "BAD.APP"
+    assert m.read(0x0100, (end - 0x0100) // 2) == kernel
+    assert m.read(0x2000, 2048) == [0] * 2048
+    c.open("/PROGRAMS/EXTRA.APP", 1500)                       # the memory is free again
+    assert c.running == "EXTRA.APP" and m.read(app(EXTRA).program.symbols["G_ZERO"])[0] == 1
+
+
+def test_step_back_and_the_hardware_while_a_program_with_the_extra_memory_is_suspended_and_ends():
+    c = Computer(programs={"/PROGRAMS/EXTRA.APP": EXTRA}, history=True)
+    m = c.machine
+    c.open("/PROGRAMS/EXTRA.APP", 1500)
+    m.request(system.OPEN << 12 | c.disk.find(TERMINAL).number)
+    m.step()
+    m.step_back()
+    def back_and_again(windows):                              # Step Back over every instruction, and forward again
+        for _ in range(windows):
+            before = whole(m)
+            m.run(5000)
+            after = whole(m)
+            for _ in range(after["instructions"] - before["instructions"]):
+                assert m.step_back()
+            assert_same(whole(m), before)
+            m.run(5000)
+            assert_same(whole(m), after)
+    back_and_again(6)                                         # it is suspended and the terminal comes in
+    c.run(1500)
+    assert c.running == "TERMINAL.APP"
+    m.request(system.FOCUS << 12 | next(p["number"] for p in c.processes["list"] if c.disk.entry(p["file"]).name == "EXTRA.APP"))
+    agreed, difference = Hardware().lockstep(m, 60_000)       # back to it, gate by gate
+    assert difference == "", difference
+    c.run(1000)
+    assert c.running == "EXTRA.APP"
+    assert m.read(0x2000, 2048) != [0] * 2048
+    m.press(ord("q"))                                         # held through the windows: Step Back does not undo the laptop's input
+    m.run(1)                                                  # the program sees a key from the next instruction
+    twin = m.copy()
+    agreed, difference = Hardware().lockstep(twin, 40_000)    # it ends and the kernel clears 2,048 words, gate by gate
+    assert difference == "", difference
+    assert twin.read(0x2000, 2048) == [0] * 2048
+    back_and_again(8)                                         # and the same 40,000 instructions with Step Back
+    assert m.read(0x2000, 2048) == [0] * 2048
+    m.release(ord("q"))
+
+
+def test_racing_keeps_its_extra_tables_inside_the_extra_memory():
+    """The racing line (2 x 400 words) and the best ghost (1,200) in 0x2000-0x2FFF, apart, below the kernel's data."""
+    import sys; sys.path.insert(0, str(system.ROOT / "tests"))
+    from racing import Race
+    r = Race()
+    at = {n: r.machine.read(r.symbols[n])[0] for n in ("G_LX", "G_LY", "G_GHOST_BEST")}
+    ends = sorted((at[n], at[n] + 2 * size) for n, size in (("G_LX", 400), ("G_LY", 400), ("G_GHOST_BEST", 1200)))
+    assert ends[0][0] >= system.EXTRA and ends[-1][1] <= system.EXTRA_TOP
+    assert all(a[1] <= b[0] for a, b in zip(ends, ends[1:]))
+    assert system.build((system.ROOT / "apps/os/racing.vc").read_text(), "RACING").words[5] & system.EXTRA_MEMORY

@@ -706,7 +706,15 @@ REMOVE: PUSH  R2
         CALL  PROC
         LOADI R2, 0
         STORE R2, [R6+P_STATE]
-        INC   R1
+        LOAD  R3, [R6+P_FLAGS]          ; its extra memory is cleared as it ends: no other program reads what it left
+        AND   R3, R3, 4
+        JZ    REM0
+        LOADI R3, EXTRA
+REM9:   STORE R2, [R3]
+        ADD   R3, R3, 2
+        CMP   R3, EXTRA_TOP
+        JNZ   REM9
+REM0:   INC   R1
         LOADI R2, FILES
 REM1:   LOAD  R3, [R2+H_OWNER]
         CMP   R3, R1
