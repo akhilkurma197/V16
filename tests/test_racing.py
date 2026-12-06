@@ -39,12 +39,19 @@ def place(r: Race, i: int, at: int, off: int = 0, turn: int = 0) -> None:
 
 
 def overlap(a: dict, b: dict) -> bool:
-    """Do the boxes of two cars, 74 by 31 sixteenths of a metre around their centres, overlap by more than a little?"""
+    """Do the boxes of two cars, 74 by 31 sixteenths of a metre around their centres, overlap by more than 3 sixteenths?
+    Exactly, along the four axes of the two boxes (as apart() in test_collisions.py): two cars that touch at an angle
+    are not inside each other."""
     import math
-    h = a["h"] * math.tau / 65536
-    dx, dy = b["x"] - a["x"], b["y"] - a["y"]
-    f, w = math.cos(h) * dx + math.sin(h) * dy, -math.sin(h) * dx + math.cos(h) * dy
-    return abs(f) < 70 and abs(w) < 27
+    best = -1e9
+    for c in (a, b):
+        h = c["h"] * math.tau / 65536
+        for ax, ay in ((math.cos(h), math.sin(h)), (-math.sin(h), math.cos(h))):
+            def reach(q):
+                g = q["h"] * math.tau / 65536
+                return 37 * abs(math.cos(g) * ax + math.sin(g) * ay) + 15.5 * abs(-math.sin(g) * ax + math.cos(g) * ay)
+            best = max(best, abs((b["x"] - a["x"]) * ax + (b["y"] - a["y"]) * ay) - reach(a) - reach(b))
+    return best < -3
 
 
 # ---------------------------------------------------------------- the device
@@ -175,6 +182,48 @@ def test_steering_turns_less_at_speed_and_both_ways():
     fast = r.car()["steer"]
     assert slow > 400 and 0 < fast < slow / 1.8, (slow, fast)      # 512 at a walk, about 110 plus the help into a slide at 140 km/h
     assert turned["a"] > 0 > turned["d"], turned
+
+
+def _corner(model: int, wet: int, speed: float, keys: list[list[str]]) -> list[float]:
+    """Body slip angle (degrees, between where the car points and where it goes) each step, from `speed` m/s on the
+    straightest part of Neon City, holding keys[k] in step k (the last list after that), until it touches a barrier."""
+    import math
+    r = Race(mode=TRIAL, track=1, model=model, weather=wet)
+    n, pts = len(r.points), r.points
+    at = min(range(n), key=lambda i: sum(abs(((pts[(i + k + 1) % n][3] - pts[(i + k) % n][3] + 32768) & 0xFFFF) - 32768) for k in range(10)))
+    place(r, 0, at)
+    h, v = pts[at][3] * math.tau / 65536, speed * 4096 / 30
+    poke(r, 0, VX=round(v * math.cos(h)), VY=round(v * math.sin(h)), U=round(v))
+    slip = []
+    for k in range(75):
+        r.hold(*keys[min(k, len(keys) - 1)])
+        r.step()
+        if r.machine.read(r.symbols["G_CARS"] + 2 * 29)[0]:            # CRASH: it reached a barrier
+            break
+        c = r.car()
+        slip.append(math.degrees(math.atan2(c["v"], max(1, c["u"]))))
+    return slip
+
+
+@pytest.mark.parametrize("model", range(4))
+def test_a_car_that_turns_in_off_the_gas_grips_and_straightens(model):
+    """Full key for 0.8 s at 30 and 40 m/s without gas, dry and rain, then let go. The car leans into its tyres (a few
+    degrees of body slip) and is straight again soon after: it does not slide on as it did when lifting the gas moved
+    more grip to the front than the rear had (up to 23 degrees, still 15-20 degrees 1.7 s after the key; RACING.md 4)."""
+    for wet in (0, 1):
+        for speed in (30, 40):
+            slip = _corner(model, wet, speed, [["a"]] * 24 + [[]])
+            assert len(slip) > 30, (wet, speed, len(slip))
+            assert max(map(abs, slip)) < 9, (wet, speed, [round(s, 1) for s in slip])
+            assert abs(slip[-1]) < 4, (wet, speed, [round(s, 1) for s in slip])
+
+
+@pytest.mark.parametrize("model", range(4))
+def test_the_handbrake_still_breaks_the_rear_loose(model):
+    """A drift is still there when it is asked for: handbrake and full lock at 25 m/s swing the rear out."""
+    for wet in (0, 1):
+        slip = _corner(model, wet, 25, [["w", "a", " "]] * 12 + [["w", "d"]] * 12 + [["w"]])
+        assert max(map(abs, slip)) > 12, (wet, [round(s, 1) for s in slip])
 
 
 def test_grass_slows_and_the_barriers_hold_the_car():

@@ -295,11 +295,11 @@ fast void drive(int c) {
     if (a > p[HALF] + 20) { most = m8(most, wet ? 120 : 148); c[FLAGS] |= GRASS; }
     else if (a > p[HALF] - 10) { most = m8(most, wet ? 215 : 244); c[FLAGS] |= KERB; }
     if (c[HURT] > 64) most -= most >> 4;
-    front = s[FRONT] - m8(c[PUSH], 10);               // braking presses the front wheels down
+    front = s[FRONT] - m8(c[PUSH], 5);                // braking presses the front wheels down
     if (front > 200) front = 200;
     if (front < 70) front = 70;
     front = m8(most, front); rear = most - front;
-    front -= front >> 4;                              // the rear tyres are wider, so it rather slides over the front wheels
+    front -= front >> 4; rear += rear >> 4;           // the rear tyres are wider, so it rather slides over the front wheels
 
     // the engine and the brakes
     t = m8(s[DRIVE + c[GEAR]], torque[s[CURVE] + (c[RPM] >> 9)]);
@@ -392,13 +392,18 @@ fast void hit(int c, int hard) {
 // corner of the car that reaches farthest to the side.
 // Near the edge: where the car is on the curve, and its farthest corner against the barriers. Gives the new distance
 // from the centre.
+int bow(int k, int e) {                                // how far the curve lies to the side e along from the point
+    e = e * e >> 4;                                    // (bend k over 16 m); e to 104, a corner beyond the point
+    if (e > 256) return high(m8(m8(k, e >> 2), 51) << 2);
+    return high(m8(m8(k, e), 51));
+}
 int barrier(int c, int i, int p, int n) {
-    int q, a, e, v, left, right, dx, dy, k;
-    e = c[ALONG];
+    int q, a, e, v, left, right, dx, dy, k, bend, along, here;
+    e = c[ALONG]; along = e;
     q = point(i ? i - 1 : points - 1);
     a = point(i + 1 == points ? 0 : i + 1);
     k = a[PH] - q[PH];                                     // the bend over 16 m, 65536 a full turn
-    n -= high(m8(m8(k, e * e >> 4), 51));
+    bend = k; here = bow(k, e); n -= here;
     if (e > 0) q = a; else e = -e;                         // the neighbour on the side of the car
     left = p[LEFT] + m8(q[LEFT] - p[LEFT], e * 2);
     right = p[RIGHT] + m8(q[RIGHT] - p[RIGHT], e * 2);
@@ -408,9 +413,13 @@ int barrier(int c, int i, int p, int n) {
     q = m8(dx, tx[i]) + m8(dy, ty[i]);
     e = 3 + (amount(k) >> 10) + m8(16, amount(q)) + m8(37, amount(a));   // more room where the parabola is least exact
     k = m8(a < 0 ? -37 : 37, q) - m8(q < 0 ? -16 : 16, a);  // how far ahead of the centre that corner is, along the road
+    // Where the farthest corner is, k ahead of the centre (the one to the left) or behind it (to the right), the
+    // barrier on the outside of a sharp bend comes up to 0.3 m nearer: that much more room. Never less room.
+    dx = here - bow(bend, along + k); if (dx < 0) dx = 0; dx += n;
+    dy = bow(bend, along - k) - here; if (dy < 0) dy = 0; dy = n - dy;
     v = 0;
-    if (n > left - e) v = n - left + e;
-    else if (n < e - right) v = n + right - e;
+    if (dx > left - e) v = dx - left + e;
+    else if (dy < e - right) v = dy + right - e;
     if (!v) return n;
     c[X] = c[X] + m8(v, ty[i]); c[Y] = c[Y] - m8(v, tx[i]);  // a corner touches a barrier: back to it
     e = m8(c[VY], tx[i]) - m8(c[VX], ty[i]);

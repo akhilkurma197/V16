@@ -178,14 +178,18 @@ from a short loop. The hot functions (`m8`, `by_sin`, `by_cos`, `slip`) are `asm
    With gears by hand, Shift and Q change gear. A downshift that would turn the engine past the red line by more than
    300 rpm is refused.
 3. **Grip.** The tyres' grip plus downforce (∝ speed²), times the wet factor in rain, less on kerbs, much less on
-   grass, less with heavy damage. Braking moves load to the front axle.
+   grass, less with heavy damage. Braking moves load to the front axle, and its grip with it, but only half as much as
+   the load (a tyre with more load grips less than in proportion: load sensitivity). The rear axle has a sixteenth more
+   grip than its share and the front a sixteenth less (wider rear tyres).
 4. **Engine and brakes.** Drive force = gear drive × torque curve(rpm) × gas, less with damage. Brake force =
    brakes × pedal, split front and rear by `BIAS`. Four-wheel drive (`PULL`) splits the drive.
 5. **Friction circle.** What an axle uses for driving or braking it cannot use to the side (`circle[]`). Without
    assists, a tyre asked for more than 7/8 of its grip spins or locks and keeps only 3/4. With assists, the car's
    computer gives less gas or brake, more so when the tyre is at an angle. These are the flags `SPINNING` and `LOCKED`.
 6. **Side forces.** The slip angle of each axle (`slip()`) goes through a tyre curve (`tyre[]`): it grows, is best at
-   about 7°, and falls. The rear axle has a little more grip than the front, so the cars understeer at the limit. Power
+   about 7°, and falls. The rear tyres are wider (1/16 more grip, the front 1/16 less), and braking moves only half as
+   much load to the front as it once did, so the rear keeps more grip than the front also off the gas: the cars
+   understeer a little at the limit and settle when the gas is lifted in a corner (item 3, and the table below). Power
    or the handbrake at the rear breaks the rear loose, so they oversteer and can be drifted. The steering turns into a
    slide by itself a little (more with assists).
 
@@ -205,6 +209,26 @@ from a short loop. The hot functions (`m8`, `by_sin`, `by_cos`, `slip`) are `asm
    | Rallye 4, rain | 0.2° → 0.3° | 4.5° → 3.0° | 16.4° → 4.3° |
    | Apex LM, dry | 0.5° → 0.0° | 10.0° → 1.6° | 20.1° → 0.6° |
    | Apex LM, rain | 0.5° → 0.8° | 13.5° → 2.8° | 23.7° → 0.0° |
+
+   **Lifting the gas in a corner.** Until December 2026 the grip moved with the load in full, and the rear had only
+   its share. Lifting the gas or braking in a corner moved so much grip to the front that the front held more than the
+   rear (487 against 476 at 40 m/s), and the car turned into a slide that went on after the key was released: a
+   drift in nearly every corner. Measured on the engine (Neon City straight, full key 0.8 s, then released; mean of the
+   four cars; body slip angle 1.7 s after the release, and the most during the turn):
+
+   | | Gas held, 30 / 40 m/s | No gas, 30 / 40 m/s, dry | No gas, 30 / 40 m/s, rain |
+   |---|---|---|---|
+   | Before, after release | 0.5° / 1.2° | 13.9° / 14.7° | 18.8° / 19.5° |
+   | Now, after release | 0.5° / 1.2° | 0.1° / 1.2° | 1.0° / 2.5° |
+   | Before, most | 4.3° / 5.8° | 13.9° / 14.7° | 18.8° / 19.5° |
+   | Now, most | 3.8° / 4.5° | 4.8° / 5.2° | 6.3° / 6.5° |
+
+   The test driver on the line at full pace (900 steps on each track, dry and rain, each car): more than 6° of body
+   slip 15.5 % of the time before, 7.9 % now, and what is left is the driver on the grass or against a barrier;
+   tyre smoke (rear slip above 0.12) 15.7 % → 7.6 %; it covers 5 % more road in the same time. The handbrake still
+   swings the rear out (15–54° at 25 m/s). Tried and not kept: a stability control that cuts the drive when the rear
+   slides more than the front (no clear change; the cause was not the gas), steering along the front axle's path
+   instead of 8 m ahead (less effect than the grip), the front an eighth weaker (slower, and still sliding).
 
    The peak slip during the turn is now 6–9° at 40–50 m/s (it was 10–24°). Below 20 m/s nothing changed. A handbrake
    drift at 25 m/s (handbrake and full lock 0.4 s, then counter-steer) is unchanged: 35–71° of slip depending on the car,
@@ -227,7 +251,10 @@ the laptop draws the road: on the curve through the points (the centre lies bend
 line of the nearest point), with the barriers' distances between the two points, and with the corner of the car that
 reaches farthest to the side (19 + 37 × sin of its angle to the road, in sixteenths of a metre). The parabola is not
 quite the drawn curve where the road bends sharply and far from a point, so the margin grows with the bend and the
-distance: 3 + bend/1024 + 16 × |distance ahead| + 37 × |sideways| (sixteenths of a metre, distances in 16 m). Measured
+distance: 3 + bend/1024 + 16 × |distance ahead| + 37 × |sideways| (sixteenths of a metre, distances in 16 m). The
+corner that reaches farthest is up to 2.3 m ahead of or behind the centre, and on the outside of a sharp bend the
+barrier comes nearer there (`bow()`, the parabola where that corner is): that much more room, never less. Without it a
+car pressed nose first at 55° into the outside of Harbour's sharpest bend put a corner 2 cm beyond. Measured
 (`tests/test_collisions.py`): no corner beyond a drawn barrier on any track, bend, angle or speed tested (it was 0.14 m);
 on a straight, a car pressed against the barrier stays 0.11–0.29 m from it.
 When a corner touches:
@@ -398,6 +425,10 @@ and from exactly where it ended the car can always drive away (forwards or backw
 Cars crossways and at 45° on each other are pushed apart; a car pushed into the barrier by another for more than a
 second ends inside neither; and in six races of 30 s (every track, dry and rain) no two cars are inside each other
 for more than two steps in a row.
+
+Handling (`tests/test_racing.py`): each car, dry and rain, at 30 and 40 m/s on a straight of Neon City, turns in for
+0.8 s with the gas released and straightens: the body never slides more than 9° and ends within 4° (with the earlier
+grip it slid 14–20° and stayed sideways); the handbrake still breaks the rear loose (more than 12°).
 
 `tests/racing.py` opens the program on the V16 computer with the choices already saved, presses keys and reads the
 published state. It includes a simple test driver that steers along the published line. Covered: the SCENE device
