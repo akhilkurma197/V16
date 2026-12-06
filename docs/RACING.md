@@ -30,7 +30,20 @@ the racing program, and the car words the laptop reads are the words in the V16'
 
 The laptop may *interpolate*. It draws about 60 pictures a second from 30 states, so it shows each car somewhere
 between the last two states (`History.sample` in `ui/src/race/scene.ts`). It also springs the car body, spins the
-wheels and moves the camera smoothly. None of that goes back to the V16 or changes the race.
+wheels and moves the camera smoothly. None of that goes back to the V16 or changes the race. How it keeps the motion
+even (section 2, "Smooth pictures"):
+
+* A picture is placed at the time `requestAnimationFrame` gives for the refresh of the screen, not at the moment the
+  code runs, which varies by a few milliseconds.
+* States are placed a whole number of steps apart (a step is always 1/30 s of the race), not at the cycle the V16
+  showed them, which varies by up to 20,000 cycles with the work of the step.
+* Where the V16 is now is taken from the answer of the last two seconds that came back soonest, so the round trip of
+  each request (7 to 45 ms) does not shake the clock; the clock follows it gently, a few % at most.
+* When the next state is late, the car goes on as it went for at most three quarters of a step, instead of standing
+  and then jumping; how far behind the picture runs grows by 3 ms (up to 67 ms) each time that happens.
+* Each car stands on the drawn road: its height and pitch come from the road under its front and rear wheels. The V16
+  publishes the height in sixteenths of a metre, so on a hill that number climbs in 6 cm steps, and the car and the
+  camera with it.
 
 The track files (`apps/tracks/*.txt`) are turned into tables by `v16/track.py` when the disk is made. The tables hold
 the shape of the road: points every 8 m, width, barriers and the kind of scenery. The fastest line, the corner speeds
@@ -102,6 +115,27 @@ The V16 itself was on time (above), but the browser at first got only 29.0 state
 machine no cycles for the time it spent fetching the side panel every 400 ms, about 3 % of the time. Every program ran
 at about 2.33 MHz instead of 2.4. The desktop now gives that time to the machine in the next frame (each frame is
 still limited to 100 ms), and it runs at 2.40 MHz.
+
+**Smooth pictures, in a visible window.** The table above is headless Edge, which does not show its pictures and so
+never waits for the screen. In a real window (Edge, 1913 × 1088 at 150 % scaling, Intel Arc, Neon City, six cars,
+rain, the test driver, 25–30 s), the old page at its highest quality drew 45–47 pictures a second and missed 322–359
+refreshes of the screen; between the misses the car moved more than 20 % too far or too short in 30–37 % of the
+pictures. That is the steady jerk seen while simply accelerating. Measured (`ui` as of this change, the same window):
+
+| Setting | Pictures a second | Missed refreshes | Pictures off the even pace by more than 20 % |
+|---|---|---|---|
+| Before, high | 47.2 | 322 in 25 s | 29.7 % |
+| High | 45.5 | 359 in 25 s | 36.7 % |
+| Medium (1.5 pixels a dot) | 59.4 | 27 in 25 s | 15.5 % |
+| Medium, one pixel a dot | 60.0 | 0 in 30 s | 0.0 % (Alpine Pass, rain) |
+| Low | 60.0 | 0 in 25 s | 0.3 % |
+| Automatic, after it has settled | 60.0 | 1 in 30 s | 0.4 % |
+
+The automatic setting used to step down only below 42 pictures a second, which this laptop never reached while it
+missed 13 refreshes a second. It now also steps down after three seconds with three or more missed refreshes each
+(longer than 1.5 times the usual time between pictures, so at 60, 120 or 144 Hz alike): high, medium, medium with one
+pixel for each dot, low. Where it got to is kept (`v16-race-auto` in the browser), so the next race starts there. The
+Rates line shows the missed refreshes and the setting. `ui/race.test.ts` checks the pacing without a browser.
 
 **120 pictures a second.** The page has no frame cap: it draws on every `requestAnimationFrame`, so on a 120 Hz
 display it draws 120 pictures a second if a picture costs less than 8.3 ms. Measured (headless Edge, Neon City, hard
@@ -378,6 +412,12 @@ in lockstep, the execution audit, keeping up with real time with six cars in rai
 
 The benchmark of section 2: `python tests/bench_racing.py name` (all six, about 10 minutes) prints busy cycles, late
 steps, the delay and two fingerprints for each: of all published states and of the motion of the cars alone.
+
+`ui/race.test.ts` (run by `tests/test_desktop.py`, no browser): states shown unevenly by the V16, answers that take
+7 to 45 ms, a step 12,000 cycles late and an answer held up by another request do not make a steady car hurry,
+hesitate, stand or jump (each picture within 6 % of the even pace, 35 % at the worst moment of the late case); a car
+that speeds up is shown speeding up evenly; it climbs a hill, also a bending one, on the drawn road without steps or
+flat spots; missed refreshes are counted at 60, 120 and 144 Hz.
 
 Browser checks are done with headless Edge on the laptop's GPU (screenshots of the menu, grid, countdown, every camera,
 pause, results; the frame rate line).

@@ -7,13 +7,17 @@ import type { MachineControls } from "../useMachine";
 import { Hud, drawDials, type Reach } from "./hud";
 import { Pad } from "./pad";
 import "./race.css";
-import { History, SCREEN, type State, type Table } from "./scene";
+import { History, SCREEN, missedPictures, type State, type Table } from "./scene";
 import { RaceSound } from "./sound";
 import { RaceView, type Quality } from "./view";
 
 type Wish = Quality | "auto";
+
 const WISHES: Wish[] = ["auto", "high", "medium", "low"], NAMES: Record<Wish, string> = { auto: "Automatic", high: "High", medium: "Medium", low: "Low" };
 const stored = (): Wish => { const v = localStorage.getItem("v16-race-quality") as Wish; return WISHES.includes(v) ? v : "auto"; };
+// Where the automatic setting got to on this laptop, so the next race does not start with seconds of missed pictures.
+const AUTO = "v16-race-auto", LEVELS = ["high", "medium", "medium coarse", "low"];
+const remembered = () => { const v = localStorage.getItem(AUTO) ?? "high"; return LEVELS.includes(v) ? v : "high"; };
 
 interface Props { surface: number; shown: boolean; active: boolean; machine: MachineControls; sound: number; immersed: boolean; immerse: () => void }
 
@@ -36,7 +40,7 @@ export default function RaceScreen({ surface, shown, active, machine, sound, imm
     if (plain) return;
     let v: RaceView;
     try { v = view.current = new RaceView(canvas.current!); } catch (e) { setBroken(String(e instanceof Error ? e.message : e)); setPlain(true); return; }
-    v.set(live.current.wish === "auto" ? "high" : live.current.wish);
+    if (live.current.wish === "auto") { const [q, coarse] = remembered().split(" "); v.set(q as Quality, !coarse); } else v.set(live.current.wish);
     const box = host.current!, measure = () => { if (box.clientWidth) v.resize(box.clientWidth, box.clientHeight); }, watch = new ResizeObserver(() => { measure(); still(); });
     const still = () => { const s = past.current.newest, t = past.current.table; if (s && t && !live.current.shown) v.frame(s, t, 0, true); };
     watch.observe(box); measure();
@@ -50,14 +54,14 @@ export default function RaceScreen({ surface, shown, active, machine, sound, imm
     const h = past.current, pad = new Pad(machine), take = () => { const f = frames.get(); if (f?.scene && f.devices.surface === surface) h.take(f); };
     take();
     const stop = frames.subscribe(take);
-    let on = true, before = performance.now(), count = 0, slow = 0, since = before, first = 0, drawn = 0, held = h.timing.held;
+    let on = true, before = performance.now(), count = 0, slow = 0, since = before, first = 0, drawn = 0, held = h.timing.held, gaps: number[] = [];
     (window as unknown as { __v16race?: History }).__v16race = h;                 // read by the browser tests
     let instrument: RaceSound | null = null, heard: State | null = null;
     const tick = (t: number) => {
       if (!on) return;
       requestAnimationFrame(tick);
-      const dt = Math.min(0.1, Math.max(0, (t - before) / 1000)); before = t;
-      const s = h.sample(performance.now()), table = h.table, v = view.current;
+      const dt = Math.min(0.1, Math.max(0, (t - before) / 1000)); gaps.push(t - before); before = t;
+      const s = h.sample(t), table = h.table, v = view.current;
       if (!s || !table || !v) return;
       try { v.frame(s, table, dt); } catch (e) { on = false; setBroken(String(e instanceof Error ? e.message : e)); setPlain(true); return; }
       const [dial, map] = pair.current;
@@ -76,11 +80,13 @@ export default function RaceScreen({ surface, shown, active, machine, sound, imm
       const shows = frames.get()?.scene?.shown ?? 0;
       if (!first) first = shows;
       if (t - since > 1000) {
-        const pictures = drawn * 1000 / (t - since), steps = (shows - first) * 1000 / (t - since);
-        if (line.current) line.current.textContent = `Laptop: ${pictures.toFixed(0)} pictures a second, ${v.width} dots wide, ${v.calls.render.triangles.toLocaleString("en")} triangles. V16: ${steps.toFixed(1)} states a second. Held: ${h.timing.held - held}.`;
-        held = h.timing.held;
-        slow = pictures < 42 && document.hasFocus() ? slow + 1 : 0;
-        if (slow >= 3 && live.current.wish === "auto" && v.quality !== "low") { v.set(v.quality === "high" ? "medium" : "low"); slow = -2; }
+        const pictures = drawn * 1000 / (t - since), steps = (shows - first) * 1000 / (t - since), missed = missedPictures(gaps);
+        if (line.current) line.current.textContent = `Laptop: ${pictures.toFixed(0)} pictures a second, ${missed} missed, ${v.level}, ${v.width} dots wide, ${v.calls.render.triangles.toLocaleString("en")} triangles. V16: ${steps.toFixed(1)} states a second. Held: ${h.timing.held - held}.`;
+        held = h.timing.held; gaps = [];
+        // Too few pictures, or a screen refresh missed again and again: each missed one shows the car standing for
+        // a moment and then jumping. Three such seconds in a row and the picture is made cheaper.
+        slow = (pictures < 42 || missed >= 3) && document.hasFocus() && !document.hidden ? slow + 1 : 0;
+        if (slow >= 3 && live.current.wish === "auto" && v.cheaper()) { localStorage.setItem(AUTO, v.level); slow = -2; }
         since = t; drawn = 0; first = shows;
       }
     };

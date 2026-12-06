@@ -30,6 +30,7 @@ export class RaceView {
   private cars: CarModel[] = []; private ghost: CarModel | null = null; private pit: Cockpit | null = null; private pitType = -1; private pools: THREE.Mesh[] = []; private halos: THREE.Sprite[] = []; private streaks: THREE.Mesh[] = [];
   private yaw = 0; private eye = new THREE.Vector3(); private look = new THREE.Vector3(); private fov = 60; private cam = ""; private time = 0; private crashed = 0; private shake = 0; private size = { w: 2, h: 2 };
   quality: Quality = "high"; width = 0;
+  fine = true;                                            // more pixels than dots where the screen has them (not on low)
 
   constructor(readonly canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
@@ -39,8 +40,8 @@ export class RaceView {
     this.scene.add(this.sky.mesh, this.sun, this.sun.target, this.fill, this.beam, this.beam.target, this.dust.points, this.marks.mesh);
   }
 
-  set(quality: Quality) {
-    this.quality = quality;
+  set(quality: Quality, fine = true) {
+    this.quality = quality; this.fine = fine;
     const s = this.sun.shadow, n = { low: 1024, medium: 2048, high: 3072 }[quality];
     s.mapSize.set(n, n); s.map?.dispose(); s.map = null;
     const reach = quality === "high" ? 70 : 48; Object.assign(s.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 10, far: 420 }); s.camera.updateProjectionMatrix();
@@ -58,7 +59,7 @@ export class RaceView {
 
   resize(w: number, h: number) {
     this.size = { w, h };
-    const most = { low: 1280 * 720, medium: 1920 * 1080, high: 2560 * 1440 }[this.quality], ratio = Math.min(devicePixelRatio, this.quality === "low" ? 1 : 2, Math.sqrt(most / Math.max(1, w * h)));
+    const most = { low: 1280 * 720, medium: 1920 * 1080, high: 2560 * 1440 }[this.quality], ratio = Math.min(devicePixelRatio, this.quality === "low" || !this.fine ? 1 : 2, Math.sqrt(most / Math.max(1, w * h)));
     this.renderer.setPixelRatio(ratio); this.renderer.setSize(w, h, false);
     this.composer?.setPixelRatio(ratio); this.composer?.setSize(w, h);
     this.camera.aspect = w / Math.max(1, h); this.camera.updateProjectionMatrix();
@@ -105,6 +106,7 @@ export class RaceView {
   }
 
   private slope(c: Car) {                                  // of the road under the car, seen in its own direction
+    if (c.pitch !== undefined) return c.pitch;            // History put it on the drawn road
     const t = this.lineKey!.points, n = t.length, a = t[(c.at + n - 1) % n], b = t[(c.at + 2) % n], d = Math.hypot(b.x - a.x, b.y - a.y) || 1;
     return Math.atan2(b.z - a.z, d) * ((b.x - a.x) * Math.cos(c.turn) + (b.y - a.y) * Math.sin(c.turn)) / d;
   }
@@ -235,6 +237,17 @@ export class RaceView {
     if (kind === "show" && s.screen !== SCREEN.working && this.size.w > 700) cam.setViewOffset(this.size.w, this.size.h, -this.size.w * 0.1, this.size.h * 0.09, this.size.w, this.size.h); else cam.clearViewOffset();
     cam.updateProjectionMatrix();
   }
+
+  /** The automatic setting, one step cheaper: high, medium, medium with one pixel for each dot of the screen (the
+   *  effects stay, the picture is less sharp on a sharp screen), low. False when it is already as cheap as it gets. */
+  cheaper() {
+    if (this.quality === "high") this.set("medium");
+    else if (this.quality === "medium" && this.fine && devicePixelRatio > 1) this.set("medium", false);
+    else if (this.quality === "medium") this.set("low");
+    else return false;
+    return true;
+  }
+  get level() { return `${this.quality}${this.fine ? "" : " coarse"}`; }
 
   get calls() { return this.renderer.info; }
   dispose() { this.composer?.dispose(); if (this.world) dispose(this.world.group); this.env?.dispose(); this.renderer.dispose(); }

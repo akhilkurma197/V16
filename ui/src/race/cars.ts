@@ -261,7 +261,7 @@ const M = {
 
 export class CarModel {
   group = new THREE.Group(); shell = new THREE.Group();     // the shell leans on its springs, the wheels do not
-  wheels: THREE.Group[] = []; spin = 0; lean = { roll: 0, pitch: 0, heave: 0 };
+  wheels: THREE.Group[] = []; spin = 0; rumble = 0; lean = { roll: 0, pitch: 0, heave: 0 };
   private head = new THREE.MeshStandardMaterial({ color: "#aab6c2", roughness: 0.08, metalness: 0.7, emissive: "#fff2d8", emissiveIntensity: 0 });
   private tail = new THREE.MeshStandardMaterial({ color: "#7c1410", roughness: 0.25, emissive: "#ff1a0c", emissiveIntensity: 0.3 });
   paint: THREE.MeshPhysicalMaterial; private bent: THREE.Mesh[] = []; private cover: THREE.Object3D[] = []; private inside: THREE.Mesh; shape: Shape;
@@ -299,7 +299,10 @@ export class CarModel {
     this.group.rotation.set(0, c.turn, slope, "YXZ");
     const k = 1 - Math.exp(-dt * 11), clamp = (v: number, m: number) => Math.max(-m, Math.min(m, v)), shake = c.flags & 8 ? 0.02 : c.flags & 16 ? 0.008 : 0, fast = Math.min(1, Math.abs(c.u) / 12);
     this.lean.roll += (clamp(c.side * 0.0034, 0.06) - this.lean.roll) * k; this.lean.pitch += (clamp(c.push * 0.0032, 0.045) - this.lean.pitch) * k;
-    this.lean.heave += ((Math.random() - 0.5) * 2 * shake * fast - this.lean.heave) * 0.5;
+    // Kerbs and grass shake the body: an even tremble of about 8 and 5 a second, not a new random height every picture,
+    // which on a fast screen looks like flicker and on a slow one like jumps.
+    this.rumble += dt;
+    this.lean.heave += ((Math.sin(this.rumble * 53) * 0.6 + Math.sin(this.rumble * 31 + 1.7) * 0.4) * shake * fast - this.lean.heave) * Math.min(1, dt * 30);
     this.shell.rotation.set(this.lean.roll + this.lean.heave * 0.4, 0, this.lean.pitch + this.lean.heave * 0.5); this.shell.position.y = this.lean.heave - Math.abs(this.lean.roll) * 0.2;
     this.spin += c.u / this.shape.wheel * dt;
     this.wheels.forEach((w, i) => {

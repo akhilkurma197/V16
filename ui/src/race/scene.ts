@@ -41,6 +41,7 @@ export interface Car {
   u: number; v: number; r: number;                // speed forward and to the left, how fast it turns
   steer: number; rpm: number; gear: number; flags: number; gas: number; brake: number; hurt: number;       // the last three from 0 to 1
   push: number; side: number; slip: number; lap: number; place: number; at: number; off: number; type: number; hand: boolean; fin: number; part: number;
+  pitch?: number;                                 // of the road under it, nose up; added here, not by the V16
 }
 export interface Time { steps: number; part: number }
 export interface State {
@@ -74,6 +75,43 @@ export function readState(text: string, time: number): State | null {
   };
 }
 
+/** The road under a place, as the 3D road is drawn: its height goes straight from point to point, and it is level
+ *  across. The road is cut at each point square to its direction there (as the drawn road is), so on a bend no place
+ *  falls between two pieces, and the height has no flat spots or steps. `at` is the point the V16 placed the car at, so
+ *  only the pieces of road beside it are looked at. */
+export function heightAt(points: Point[], at: number, x: number, y: number) {
+  const n = points.length;
+  if (!n) return 0;
+  const P = (k: number) => points[((k % n) + n) % n];
+  const along = (k: number) => {                          // how far past point k, in its own direction
+    const a = P(k - 1), b = P(k + 1), dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1, p = P(k);
+    return ((x - p.x) * dx + (y - p.y) * dy) / l;
+  };
+  let best = Infinity, z = P(at).z;
+  for (let k = at - 2; k <= at + 1; k++) {
+    const d0 = along(k), d1 = -along(k + 1), out = Math.max(0, -d0) + Math.max(0, -d1);
+    if (out < best) { best = out; const f = Math.max(0, Math.min(1, d0 / (d0 + d1 || 1))); z = P(k).z + (P(k + 1).z - P(k).z) * f; }
+    if (!out) break;
+  }
+  return z;
+}
+
+/** Height and nose-up angle of a car standing on that road: the mean of where its front and its rear wheels are. The V16
+ *  gives the height in sixteenths of a metre, so on a hill its number climbs in steps; the road itself does not. */
+export function stand(points: Point[], c: Car, reach = 1.3) {
+  const cs = Math.cos(c.turn) * reach, sn = Math.sin(c.turn) * reach;
+  const front = heightAt(points, c.at, c.x + cs, c.y + sn), rear = heightAt(points, c.at, c.x - cs, c.y - sn);
+  return { z: (front + rear) / 2, pitch: Math.atan2(front - rear, 2 * reach) };
+}
+
+/** Of the times between pictures in one second, how many took clearly longer than one refresh of the screen (whatever
+ *  its rate: the refresh is the usual short time, the tenth shortest of each hundred). */
+export function missedPictures(gaps: number[]) {
+  if (gaps.length < 10) return 0;
+  const sorted = [...gaps].sort((a, b) => a - b), refresh = sorted[Math.floor(sorted.length / 10)];
+  return gaps.filter((g) => g > refresh * 1.5).length;
+}
+
 export const seconds = (t: Time) => (t.steps + t.part / 256) / 30;
 export const clock = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(3).padStart(6, "0")}`;
 
@@ -93,19 +131,34 @@ export class History {
   /** For the Rates line and the tests: pictures drawn, pictures that had no newer state to move towards (the car holds),
    *  restarts of the clock, and how far ahead of the picture each new state arrived, in milliseconds. */
   readonly timing = { pictures: 0, held: 0, restarts: 0, leads: [] as number[] };
-  private clock = 0; private arrived = 0; private cycles = 0; private drawn = 0; private text = "";
+  private clock = 0; private arrived = 0; private cycles = 0; private drawn = 0; private text = ""; private shown = -1;
+  private ahead: [number, number][] = [];          // [ms, cycles of the V16 then less ms x CYCLES], the last two seconds
   delay = 1.35 * STEP; private calm = 0; private grown = 0;                 // how far behind the newest moment the picture is, in cycles
 
   take(f: Frame) {
     const s = f.scene;
     if (!s) return;
     const now = performance.now();
-    if (f.state.cycles !== this.cycles) { this.arrived = now; this.cycles = f.state.cycles; }
+    if (f.state.cycles !== this.cycles) {
+      this.arrived = now; this.cycles = f.state.cycles;
+      const a = this.ahead; a.push([now, f.state.cycles - now * CYCLES]);
+      while (a.length > 1 && a[0][0] < now - 2000) a.shift();
+    }
     if (s.table && s.table !== this.text) { const t = readTable(s.table); if (t) { this.table = t; this.text = s.table; } }
     const last = this.states.at(-1);
-    if (last && last.time === s.time) return;
-    if (last && s.time < last.time) this.states = [];             // the V16 was set back
+    if (s.time === this.shown) return;
+    if (last && s.time < this.shown) this.states = [];            // the V16 was set back
+    this.shown = s.time;
     const next = readState(s.state, s.time);
+    if (next && last && last.screen === SCREEN.race && next.screen === SCREEN.race) {
+      // A step of the race is always a thirtieth of a second of the race, but the V16 shows it when its work is done,
+      // which is sooner or later by some thousands of cycles. The car must move by the time of the race, or it seems to
+      // hurry and to hesitate: so a state is put a whole number of steps after the one before. A state shown later than
+      // that moves the times on by an eighth of the difference (the slowest steps set them, so states are rarely
+      // late, and no picture changes its pace by more than a few %); when the V16 is two steps off, it starts again.
+      const n = next.steps - last.steps, even = last.time + n * STEP;
+      if (n >= 1 && n <= 4 && Math.abs(s.time - even) < 2 * STEP) next.time = s.time > even ? even + (s.time - even) / 8 : even;
+    }
     if (next) {
       this.states.push(next); if (this.states.length > 6) this.states.shift();
       if (this.drawn) { const l = this.timing.leads; l.push((next.time - this.clock) / CYCLES); if (l.length > 600) l.splice(0, l.length - 600); }
@@ -114,30 +167,49 @@ export class History {
 
   get newest() { return this.states.at(-1) ?? null; }
 
-  /** The state to draw now. Positions and dials are between two published states, everything else is from the later one. */
+  /** The state to draw now, for the picture that is shown at `now` (the time requestAnimationFrame gives, which is the
+   *  same for every picture of one refresh of the screen, not the moment this code happens to run). Positions and dials
+   *  are between two published states, everything else is from the later one. When the next state is late, the car
+   *  goes on as it went for at most three quarters of a step (a few millimetres from its path) instead of standing
+   *  still and then jumping. */
   sample(now: number): State | null {
     const all = this.states, last = all.at(-1);
     if (!last) return null;
-    const want = this.cycles + Math.min(60, now - this.arrived) * CYCLES - this.delay;
+    // Where the V16 is now. Each answer runs it for the time since the question before, so its cycles keep pace with
+    // the moment a question was sent; an answer only arrives later by the trip, which changes from one to the next. So
+    // the answer of the last two seconds that came back soonest tells best how far the V16 is ahead of this clock.
+    let ahead = -Infinity;
+    for (const [, c] of this.ahead) if (c > ahead) ahead = c;
+    const want = (this.ahead.length ? Math.min(ahead + now * CYCLES, this.cycles + Math.min(60, now - this.arrived) * CYCLES) : this.cycles) - this.delay;
     this.clock += Math.min(100, now - this.drawn) * CYCLES;
     this.drawn = now;
     const gap = want - this.clock;
-    if (Math.abs(gap) > 4 * STEP) { this.clock = want; this.timing.restarts++; } else this.clock += gap * 0.08;
+    if (Math.abs(gap) > 4 * STEP) { this.clock = want; this.timing.restarts++; } else this.clock += gap * 0.02;   // gently: a picture runs at most a few % fast or slow
     this.timing.pictures++;
+    let late = false;
     if (this.clock >= last.time || all.length < 2) {
-      if (all.length >= 2 && last.screen === SCREEN.race) {
-        this.timing.held++;
-        if (now - this.grown > 250) { this.delay = Math.min(1.75 * STEP, this.delay + 2 * CYCLES); this.grown = now; }
-        this.calm = now;
-      }
-      return last;
-    }
-    if (now - this.calm > 1000) { this.delay = Math.max(1.05 * STEP, this.delay - CYCLES); this.calm = now; }
+      if (all.length < 2 || last.screen !== SCREEN.race || last.paused) return this.placed(last);
+      this.timing.held++;
+      if (now - this.grown > 250) { this.delay = Math.min(2 * STEP, this.delay + 3 * CYCLES); this.grown = now; }
+      this.calm = now; late = true;
+    } else if (now - this.calm > 1000) { this.delay = Math.max(1.05 * STEP, this.delay - CYCLES); this.calm = now; }
     let i = all.length - 2;
     while (i > 0 && all[i].time > this.clock) i--;
     const a = all[i], b = all[i + 1];
-    if (a.screen !== b.screen || a.cars.length !== b.cars.length) return b;
-    const t = Math.max(0, Math.min(1, (this.clock - a.time) / (b.time - a.time)));
+    if (a.screen !== b.screen || a.cars.length !== b.cars.length) return this.placed(b);
+    if (late && (a.paused || b.steps - a.steps > 4)) return this.placed(b);
+    const t = Math.max(0, Math.min(late ? 1.75 : 1, (this.clock - a.time) / (b.time - a.time)));
+    return this.placed(this.between(a, b, t));
+  }
+
+  /** Every car on the drawn road, with its own pitch; the camera follows the same height. */
+  private placed(s: State): State {
+    const t = this.table;
+    if (!t || !t.points.length) return s;
+    return { ...s, cars: s.cars.map((c) => { const g = stand(t.points, c); return { ...c, z: g.z, pitch: g.pitch }; }) };
+  }
+
+  private between(a: State, b: State, t: number): State {
     return { ...b, cars: b.cars.map((c, k) => {
       const o = a.cars[k];
       if (Math.hypot(c.x - o.x, c.y - o.y) > 12) return c;        // it was put back on the road

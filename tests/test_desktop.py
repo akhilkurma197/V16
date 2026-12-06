@@ -59,6 +59,17 @@ def test_geometry_of_windows_and_mouse():
     assert result.returncode == 0, result.stdout[-3000:]
 
 
+def test_the_race_moves_evenly_and_on_the_road():
+    """ui/race.test.ts: states that arrive unevenly, late steps and slow answers do not make a steady car hurry,
+    hesitate, stand or jump; it climbs a hill on the drawn road, not in sixteenths of a metre; missed refreshes of the
+    screen are counted at 60, 120 and 144 a second (they lower the automatic graphics)."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js is not installed")
+    result = subprocess.run([node, "--test", str(ROOT / "ui" / "race.test.ts")], capture_output=True, text=True, encoding="utf-8")
+    assert result.returncode == 0, result.stdout[-3000:]
+
+
 def test_programs_come_from_the_kernels_table_and_their_pictures_from_video_memory():
     f = switched_on("d1")
     assert f["system"]["list"] == [] and f["program"] == "KERNEL"
