@@ -11,7 +11,7 @@ disagree, one of them has a bug.
 | Data width | 16 bits |
 | General registers | `R0`–`R7`, 16 bits each, all equal (R0 is *not* hard-wired to zero) |
 | Special registers | `PC` (program counter), `SP` (stack pointer), `IR` (instruction register), `FLAGS` |
-| Memory | 64 KB, byte-addressed, accessed only as 16-bit **words at even addresses**, little-endian |
+| Memory | 64 KB address space, byte-addressed, accessed only as 16-bit **words at even addresses**, little-endian. Behind it, outside the CPU, a memory mapper reaches 4 MB of RAM, and is designed for 16 MB ([MEMORY_BANKS.md](MEMORY_BANKS.md)); addresses, registers and instructions stay 16 bits |
 | Number format | Two's complement for signed values; arithmetic wraps modulo 2^16 |
 
 After reset: R0–R7 = 0, FLAGS = 0, `SP = 0xF000`, `PC` = address of the first
@@ -176,7 +176,9 @@ before the `CALL`: that would remove the return address. Use `[SP+2]` to read it
 * If the vector is 0 (no handler), the CPU stops in the **fault** state with PC on
   the offending instruction.
 * Trap entry may use a 64-byte reserve below the stack limit, so a stack overflow
-  can be handled. If that is exhausted too, the CPU stops with a double fault.
+  can be handled. If that is exhausted too, the CPU stops with a double fault. So it
+  does when the stack's frame has no RAM installed under it (the memory mapper,
+  [MEMORY_BANKS.md](MEMORY_BANKS.md)): stack instructions are then exception 10.
 
 ## 5. Timing models
 

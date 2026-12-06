@@ -267,10 +267,10 @@ def test_control_selections_for_every_input():
 
 def test_exception_logic_for_every_input():
     cases = [(op, state, b, number, *flags) for op in LINES for state in ("DECODE", "FETCH2", "EXECUTE", "MEMORY", "WRITEBACK")
-             for b in (0, 0x0100) for number in (range(16) if op == "INT" else (5,)) for flags in itertools.product((0, 1), repeat=8)]
+             for b in (0, 0x0100) for number in (range(16) if op == "INT" else (5,)) for flags in itertools.product((0, 1), repeat=11)]
     rows = [(one_hot(LINES.index(op)), one_hot(STATES.index(state)), *rest) for op, state, *rest in cases]
     for case, got in zip(cases, table("trap", rows)):
-        op, state, b, number, pending, fetch_odd, not_exec, odd, protected, full, empty, short = case
+        op, state, b, number, pending, fetch_odd, not_exec, odd, protected, full, empty, short, deny_access, deny_store, stack_gone = case
         vector = None
         if state == "EXECUTE" and pending:
             vector = 10
@@ -279,7 +279,8 @@ def test_exception_logic_for_every_input():
                 vector = 12
             elif op in ("PUSH", "CALL") and full:
                 vector = 11
-            elif op in ("LOAD", "STORE") and odd or op == "STORE" and protected:
+            elif op in ("LOAD", "STORE") and (odd or deny_access) or op == "STORE" and (protected or deny_store) \
+                    or op in ("PUSH", "POP", "CALL", "RET", "IRET") and stack_gone:                       # the memory mapper
                 vector = 10
             elif op == "ILLEGAL":
                 vector = 9
@@ -297,7 +298,7 @@ def test_exception_logic_for_every_input():
 def test_every_bit_of_the_zero_detectors_matters():
     div, execute = one_hot(LINES.index("DIV")), one_hot(STATES.index("EXECUTE"))
     for bit in range(16):
-        [got] = table("trap", [(div, execute, one_hot(bit), 0, 0, 0, 0, 0, 0, 0, 0, 0)])
+        [got] = table("trap", [(div, execute, one_hot(bit), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)])
         assert not got["TrapReq"]
         [got] = table("sequencer", [(div, execute, 0, one_hot(bit), 0, 1, 0, 0, 0, 0)])
         assert got["EnterTrap"] and not got["StopCPU"]

@@ -3,10 +3,12 @@
 #include <bitset>
 #include <memory>
 #include <vector>
+#include "bank.hpp"
 #include "cache.hpp"
 #include "devices.hpp"
 #include "isa.hpp"
 #include "pipeline.hpp"
+#include "store.hpp"
 
 namespace v16 {
 
@@ -59,7 +61,7 @@ struct State {
     Devices devices;
 };
 
-struct MemoryUndo { u16 address, old; };
+struct MemoryUndo { u32 address; u16 old; };      // address: physical (bank.hpp), so undo ignores the mapping
 
 // One executed instruction: enough to show it again, and to undo it.
 struct Record {
@@ -112,14 +114,21 @@ public:
     const State& state() const { return s_; }
     const Trace* recent(int age) const;                  // 0 = latest
     int history_size() const { return size_; }
-    u16 peek(u16 address) const;
+    u16 peek(u16 address) const;                         // as the CPU sees it now, through the mapper
+    u16 peek_physical(u32 address) const { return address < STORAGE_BYTES ? memory_[address >> 1] : 0; }
+    u32 at(u16 address) const { return physical(address, s_.devices.banks); }
+    bool is_code(u16 address) const {                    // may be fetched: loaded as code, or a program's code (CODE_BASE)
+        const u32 p = at(address);
+        return p < STORAGE_BYTES && (executable_[p >> 1] || s_.devices.is_code(address));
+    }
     // ---- watching the devices; entry UNITS is main memory
     BusUse* bus() { return bus_; }
     void watch(u32 units) { watch_ = units; }            // run() stops after an access to one of these
     // Read-only access for the hardware model (hardware.hpp)
     const Record& record(int age) const { return history_[(head_ + HISTORY - 1 - age) % HISTORY]; }
-    const std::vector<u8>& memory() const { return memory_; }
-    const std::bitset<0x10000>& executable() const { return executable_; }
+    // Words by physical address / 2: 4 MB of RAM, then video memory. Pages shared with copies until written.
+    const Store& memory() const { return memory_; }
+    const Store& executable() const { return executable_; }   // 1: loaded as code, by physical address / 2
 
 private:
     struct Trap { u16 vector, address, resume; };
@@ -143,10 +152,11 @@ private:
     void jump(u16 target, u16 cause);
 
     State s_;
-    std::vector<u8> memory_;
+    Store memory_{int(STORAGE_BYTES / 2)};
     World world_;
     std::vector<Input> inputs_;
-    std::bitset<0x10000> executable_, breakpoints_;
+    Store executable_{int(STORAGE_BYTES / 2)};
+    std::bitset<0x10000> breakpoints_;
     BusUse bus_[UNITS + 1] = {};
     u32 watch_ = 0;
     bool watched_ = false;

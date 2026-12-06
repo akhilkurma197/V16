@@ -66,7 +66,9 @@ decoder, the devices, the `.APP` format (a flag bit that was 0) and the disk lay
 498 words to grow into. `tests/test_memory.py` checks: cleared at start and at the end, kept while suspended, one
 owner, a write into the kernel's code ends only the program, Step Back and the gate-level hardware agree while the
 owner is suspended, resumed and ends, and Racing's tables lie inside the area.
-More RAM on the laptop changes none of this; a bigger memory would need wider addresses or banks (a change of the ISA).
+More RAM on the laptop changes none of this. The computer now has 4 MB of RAM behind a memory mapper, with 16-bit
+addresses and the same ISA ([MEMORY_BANKS.md](MEMORY_BANKS.md)); the kernel does not use it yet (step 2), so the
+mapper keeps its reset settings and the extra memory is bank 0, physical frame 16.
 
 Until December 2026 a program ended at `0xDFFF` (20,480 words) and `0xE000`–`0xEBBF` was not used, because the swap
 area of a process (section 5) holds 80 blocks of memory. Programs above 20,480 words now keep the other 1,504 words in
@@ -76,9 +78,9 @@ Not done, and why. *Moving code*: the kernel data ends at `0x39D6`, so 789 more 
 programs lower than `0x4000` (every program is linked for that address, and the program window of COMPUTER.md starts
 there) would change the format of every `.APP` file; data can use the extra memory instead, code cannot. The stack and the 32-word
 reserve (the trap entry of ISA.md) cannot shrink.
-*More memory* is possible only as banks: a device register that selects which 16 KB of a larger RAM appear at, say,
-`0x8000`–`0xBFFF`. That changes the memory system of the hardware model, the decoder, Step Back, the snapshots and the
-swap of every process, and it needs the approval of the user before anything is built.
+*More memory*: approved as a memory mapper, 4 MB installed and designed for 16 MB; the engine and hardware are
+built (step 1 of [MEMORY_BANKS.md](MEMORY_BANKS.md)). The kernel still swaps programs to the disk as described below
+until step 2.
 
 All programs are linked for the same address, so only one is in memory. The code of a program is
 protected against stores and its data cannot be executed (the program window of COMPUTER.md). The

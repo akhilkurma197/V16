@@ -49,13 +49,13 @@ With the maintenance monitor. [SYSTEM.md](SYSTEM.md) has the map of V16/OS; from
 | `0x0000`–`0x001F` | Vector table. 13 is the device interrupt |
 | `0x0020`–`0x00FF` | Low data. `0x0020` is 1 when the monitor is running |
 | `0x0100`–`0x1FFF` | Monitor program |
-| `0x2000`–`0x3FFF` | Monitor data. Under V16/OS `0x2000`–`0x2FFF` is the extra memory of one program (SYSTEM.md section 2) |
+| `0x2000`–`0x3FFF` | Monitor data. `0x2000`–`0x2FFF` is window A of the memory mapper ([MEMORY_BANKS.md](MEMORY_BANKS.md)): frame `BANK_BASE + WINDOW` of the 4 MB of RAM, frame 16 after reset |
 | `0x4000`–`0x5FFF` | Application, loaded from storage (up to 4096 words) |
 | `0x6000`–`0xEBBF` | Free for applications |
 | `0xEC00`–`0xEFFF` | Stack |
 | `0xF000`–`0xF7FF` | Picture memory, 32 × 32 words |
-| `0xF800`–`0xF8DF` | Device registers, fourteen blocks of eight registers |
-| `0xF8E0`–`0xFBFF` | Nothing. Reads give 0, writes are lost |
+| `0xF800`–`0xF8FF` | Device registers, sixteen blocks of eight registers |
+| `0xF900`–`0xFBFF` | Nothing. Reads give 0, writes are lost |
 | `0xFC00`–`0xFFFF` | Text memory, 32 columns × 16 rows |
 
 Address bits select the device:
@@ -163,7 +163,7 @@ Colours: 0 black, 1 navy, 2 green, 3 teal, 4 maroon, 5 purple, 6 brown, 7 light 
 | Address | Name | | Meaning |
 |---|---|---|---|
 | `F870` | `MACHINE` | R | `0x5616` |
-| `F872` | `DEVICES` | R | Devices present, one bit for each block 0–12: `0x1FFF` |
+| `F872` | `DEVICES` | R | Devices present, one bit for each block 0–13: `0x3FFF`. The MEMORY and FRAMES blocks (14, 15) are not reported yet: the kernel's self-test expects `0x3FFF` until step 2 of [MEMORY_BANKS.md](MEMORY_BANKS.md) |
 | `F874` | `CODE_BASE` | RW | Program window: first address |
 | `F876` | `CODE_END` | RW | Program window: address after the last. Empty if not above `CODE_BASE` |
 | `F878` | `CYCLES_LOW` | R | Clock cycles since reset, bits 15–0 |
@@ -274,6 +274,30 @@ and exist once.
 * `SCENE_KIND` and `SCENE_AT` are saved with a suspended program, and the monitor sets `SCENE_KIND` to 0 for every program
   it starts. The 4,096 words belong to the computer, as the picture memory does.
 * Nothing in the scene changes the V16. The laptop only reads it.
+
+### MEMORY `0xF8E0` and FRAMES `0xF8F0`
+
+The memory mapper: the CPU keeps 16-bit addresses, and these registers choose which 4 KB frames of the 4 MB of RAM it
+sees ([MEMORY_BANKS.md](MEMORY_BANKS.md), which gives every rule). *Kernel only*: a store by an instruction
+fetched from `0x2000` or above is exception 10 and changes nothing.
+
+| Address | Name | | Meaning |
+|---|---|---|---|
+| `F8E0` | `MAP_AT` | RW | *Kernel only.* Which logical frame (4–14) `MAP_DATA` reads and writes |
+| `F8E2` | `MAP_DATA` | RW | *Kernel only.* The physical frame (0–4,095) shown at that logical frame |
+| `F8E4` | `BANK_BASE` | RW | *Kernel only.* First physical frame of the running program's banks |
+| `F8E6` | `BANK_COUNT` | RW | *Kernel only.* How many banks it has |
+| `F8E8` | `WINDOW` | RW | Its bank shown at `0x2000`–`0x2FFF` (window A). Checked when used: not below `BANK_COUNT` is exception 10 for a program |
+| `F8EA` | `WINDOW_B` | RW | Its bank shown at `0xD000`–`0xDFFF` (window B) while bit 1 of `CONTROL` is set |
+| `F8EC` | `KERNEL_FRAME` | RW | *Kernel only.* The frame window A shows while bit 0 of `CONTROL` is set; programs may not reach it then |
+| `F8EE` | `CONTROL` | RW | *Kernel only.* Bit 0: kernel window. Bit 1: window B |
+| `F8F0` | `FRAMES` | R | Frames installed: 1,024 (4 MB) |
+| `F8F2` | `CLEAR` | W | *Kernel only.* Storing a frame number fills it with zeros, words loaded as code excepted. 514 cycles |
+
+* After reset the map is the identity, `BANK_BASE` 16, `BANK_COUNT` 1, the rest 0: the monitor and every earlier
+  program see the memory as before. A `LOAD` or `STORE` to a frame that is not installed is exception 10.
+* A store takes effect from the next instruction. Step Back, snapshots and replay keep the registers with the other
+  devices, and every frame by its physical address.
 
 ## 6. Time, and why everything can be replayed
 

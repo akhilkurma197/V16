@@ -1,4 +1,5 @@
 #include "circuits.hpp"
+#include "bank.hpp"
 
 namespace v16 {
 
@@ -480,6 +481,8 @@ Circuit make_trap() {
     const E pending = k.in("Pending"), fetch_odd = k.in("FetchOdd"), no_exec = k.in("NotExec");
     const E odd = k.in("DataOdd"), is_protected = k.in("Protected");
     const E full = k.in("StackFull"), empty = k.in("StackEmpty"), low = k.in("StackShort");
+    const E deny_access = k.in("DenyAccess"), deny_store = k.in("DenyStore");      // from the memory mapper
+    const E stack_missing = k.in("StackMissing");                                  // no RAM under the stack (frame 14)
 
     c.open("conditions", "Fault conditions");
     c.terms.push_back({"AnyB", "B15 + B14 + … + B0"});
@@ -489,7 +492,9 @@ Circuit make_trap() {
     const E under = named(run * (k.any({POP, RET}) * empty + k.op(IRET) * low), "Underflow");
     const E over = named(run * k.any({PUSH, CALL}) * full, "Overflow");
     const E access = named(k.st(ST_EXECUTE) * pending + run * k.any({LOAD, STORE}) * odd +
-                               run * k.op(STORE) * is_protected + k.st(ST_FETCH2) * fetch_bad, "BadMemory");
+                               run * k.op(STORE) * is_protected + k.st(ST_FETCH2) * fetch_bad +
+                               run * k.any({LOAD, STORE}) * deny_access + run * k.op(STORE) * deny_store +
+                               run * k.any({PUSH, POP, CALL, RET, IRET}) * stack_missing, "BadMemory");
     const E opcode = named(run * k.illegal(), "BadOpcode");
     const E divide = named(run * k.any({DIV, MOD}) * b_zero, "DivZero");
     const E software = named(run * k.op(INT), "Software");
@@ -617,8 +622,8 @@ Circuit make_address_decoder() {
     c.close();
 
     c.open("select", "Device select");
-    static const char* const NAMES[14] = {"KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM",
-                                          "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE", "SCENE"};
+    static const char* const NAMES[16] = {"KEYBOARD", "VIDEO", "TIMER", "SOUND", "DISK", "RANDOM", "IRQ", "SYSTEM",
+                                          "MOUSE", "GRAPHICS", "BLITTER", "PANEL", "LINE", "SCENE", "MEMORY", "FRAMES"};
     Bus lines = {picture.node, text.node};
     std::vector<std::string> equations = {"PICTURE", "TEXT"};
     for (int i = 0; i < 8; i++) {
@@ -629,7 +634,7 @@ Circuit make_address_decoder() {
         lines.push_back(c.And(first.node, block[i], NAMES[i]));
         equations.push_back("REGISTERS·Y" + n(i));
     }
-    for (int i = 0; i < 6; i++) {                                // these are F880 to F8DF
+    for (int i = 0; i < 8; i++) {                                // these are F880 to F8FF
         lines.push_back(c.And(second.node, block[i], NAMES[8 + i]));
         equations.push_back("REGISTERS2·Y" + n(i));
     }
@@ -638,6 +643,116 @@ Circuit make_address_decoder() {
     k.signal("RAM", memory);
     k.signal("IO", device);
     c.output("Reg", {a[1].node, a[2].node, a[3].node}, {"A1", "A2", "A3"});
+    return c;
+}
+
+// The memory mapper (docs/MEMORY_BANKS.md, bank.hpp). The CPU's address keeps 16 bits; between it and the RAM the
+// logical frame A15-A12 and the MEMORY registers give a 12-bit physical frame (4,096 frames, 16 MB; 4 MB installed).
+// Frames 0, 1 and 3 keep their number; 4-14 come from the map; window A (0x2000) and window B (0xD000, when it is on)
+// are BANK_BASE + their bank, from a 12-bit adder; while the kernel window is on, 0x2000 shows KERNEL_FRAME.
+// It also says what the exception logic must refuse (exception 10): a frame that is not installed, and for an
+// instruction fetched at 0x2000 or above a window whose bank is not below BANK_COUNT, window A while the kernel window
+// is on, and a STORE to a kernel register. Used twice: on the memory bus for the frame, and on the address being computed for
+// the checks.
+Circuit make_bank_mapper() {
+    Control k("mapper", "Memory mapper");
+    Circuit& c = k.c;
+    const auto names = [](const std::string& prefix, int width) {
+        std::vector<std::string> out;
+        for (int i = 0; i < width; i++) out.push_back(prefix + n(i));
+        return out;
+    };
+    const std::vector<E> a = k.bus("A", 16, names("A", 16));
+    const std::vector<E> pc = k.bus("PC", 3, {"PC13", "PC14", "PC15"});
+    std::vector<std::vector<E>> map(16);
+    for (int f = 4; f <= 14; f++) map[f] = k.bus("MAP" + n(f), 12, names("MAP" + n(f) + "_", 12));
+    const std::vector<E> base = k.bus("BANK_BASE", 12, names("BASE", 12));
+    const std::vector<E> count = k.bus("BANK_COUNT", 12, names("COUNT", 12));
+    const std::vector<E> wa = k.bus("WINDOW", 16, names("WINDOW", 16));
+    const std::vector<E> wb = k.bus("WINDOW_B", 16, names("WINDOW_B", 16));
+    const std::vector<E> kf = k.bus("KERNEL_FRAME", 12, names("KFRAME", 12));
+    const std::vector<E> control = k.bus("CONTROL", 2, {"KERNEL_WINDOW", "SECOND_WINDOW"});
+    const auto nodes = [](const std::vector<E>& bus) { Bus out; for (const E& e : bus) out.push_back(e.node); return out; };
+
+    c.open("logical", "Logical frame A15-A12");
+    const Bus line = c.decoder({a[12].node, a[13].node, a[14].node, a[15].node}, "L");
+    std::vector<E> l;
+    for (int i = 0; i < 16; i++) l.push_back({&c, line[i], "L" + n(i)});
+    c.close();
+
+    c.open("windows", "Windows");
+    const E kernel = named(l[2] * control[0], "KW");
+    const E first = named(l[2] * !control[0], "WA");
+    const E second = named(l[13] * control[1], "WB");
+    const E window = named(first + second, "WINDOWED");
+    const Bus bank = c.mux2(second.node, nodes(wa), nodes(wb), "BANK");
+    c.close();
+
+    c.open("adder", "BANK_BASE + bank: 12-bit ripple-carry adder");
+    Bus sum;
+    int carry = c.zero();
+    for (int i = 0; i < 12; i++) {
+        const int p = c.Xor(base[i].node, bank[i], "P" + n(i));
+        sum.push_back(c.Xor(p, carry, "S" + n(i)));
+        carry = c.Or(c.And(base[i].node, bank[i]), c.And(p, carry), "C" + n(i + 1));
+    }
+    sum.push_back(carry);                                     // S12: past frame 4,095
+    c.close();
+
+    c.open("bounds", "bank ≥ BANK_COUNT: carry of bank + ¬BANK_COUNT + 1");
+    int borrow = c.one();
+    for (int i = 0; i < 16; i++) {
+        if (i < 12) {
+            const int other = c.Not(count[i].node, "¬COUNT" + n(i));
+            const int p = c.Xor(bank[i], other);
+            borrow = c.Or(c.And(bank[i], other), c.And(p, borrow), i == 11 ? "GE11" : "");
+        } else {
+            borrow = c.Or(bank[i], borrow, i == 15 ? "GE" : "");         // BANK_COUNT has 12 bits: its bit is 0, ¬ is 1
+        }
+    }
+    const E at_least{&c, borrow, "GE"};
+    c.close();
+
+    c.open("frame", "Physical frame");
+    std::vector<E> frame;
+    const E keep13 = named(l[13] * !control[1], "L13_MAP");
+    for (int bit = 0; bit < 13; bit++) {
+        Bus terms;
+        if (bit < 12) {
+            for (int f : {1, 3}) if (f >> bit & 1) terms.push_back(l[f].node);
+            for (int f = 4; f <= 14; f++) {
+                if (f == 13) continue;
+                terms.push_back(c.And(l[f].node, map[f][bit].node));
+            }
+            terms.push_back(c.And(keep13.node, map[13][bit].node));
+            terms.push_back(c.And(kernel.node, kf[bit].node));
+        }
+        terms.push_back(c.And(window.node, sum[bit]));
+        frame.push_back({&c, c.tree(Gate::Or, terms, "F" + n(bit)), "F" + n(bit)});
+    }
+    k.signal("Frame", frame);
+    c.close();
+
+    c.open("guard", "What is refused");
+    static_assert((FRAMES & (FRAMES - 1)) == 0 && FRAMES <= FRAME_LIMIT, "FRAMES: a power of two, at most 4,096");
+    int top = 0;
+    while (1u << top < FRAMES) top++;                         // frames from 2^top are not installed
+    Bus beyond;
+    for (int bit = top; bit < 13; bit++) beyond.push_back(frame[bit].node);
+    const E absent = named(!l[15] * E{&c, c.tree(Gate::Or, beyond), "F" + n(top) + "-F12"}, "MISSING");
+    k.signal("Missing", absent);
+    const E outside = named(window * at_least, "OUTSIDE");
+    const E user = named(pc[0] + pc[1] + pc[2], "USER");
+    const E block = named(a[15] * a[14] * a[13] * a[12] * a[11] * !a[10] * !a[9] * !a[8] * a[7] * a[6] * a[5], "F8E_F8F");
+    const E memory = named(block * !a[4], "MEMORY");          // F8E0-F8EF: all but WINDOW (reg 4) and WINDOW_B (reg 5)
+    const E frames = named(block * a[4], "FRAMES");           // F8F0-F8FF: CLEAR (reg 1)
+    const E kernel_register = named(memory * !(a[3] * !a[2]) + frames * !a[3] * !a[2] * a[1], "KREG");
+    k.signal("DenyAccess", absent + user * (outside + kernel));
+    k.signal("DenyStore", user * kernel_register);
+    Bus high;                                                 // MAP14 from 2^top up: the stack's frame is not installed
+    for (int bit = top; bit < 12; bit++) high.push_back(map[14][bit].node);
+    k.signal("StackMissing", E{&c, c.tree(Gate::Or, high), "MAP14_" + n(top) + "-11"});
+    c.close();
     return c;
 }
 

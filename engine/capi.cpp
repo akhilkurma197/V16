@@ -65,9 +65,16 @@ API void v16_state(const Cpu* cpu, StateInfo* out) {
     out->stalled = info(s.stalled);
 }
 
-API void v16_read(const Cpu* cpu, u16 address, int count, u16* out) {
+API void v16_read(const Cpu* cpu, u16 address, int count, u16* out) {      // as the CPU sees it now
     for (int i = 0; i < count; i++, address += 2) out[i] = cpu->peek(address);
 }
+API void v16_read_physical(const Cpu* cpu, u32 address, int count, u16* out) {   // RAM by physical address (bank.hpp)
+    for (int i = 0; i < count; i++, address += 2) out[i] = cpu->peek_physical(address);
+}
+// The engine's mapper for any setting of its registers, for tests: the frame, and whether it refuses the access.
+API u32 v16_frame(u16 address, const Banks* banks) { return frame_of(address, *banks); }
+API int v16_bank_denied(u16 address, int write, u16 pc, const Banks* banks) { return bank_denied(address, write != 0, pc, *banks); }
+API u32 v16_ram_bytes() { return RAM_BYTES; }
 
 API int v16_recent(const Cpu* cpu, int age, Trace* out) {
     const Trace* trace = cpu->recent(age);
@@ -107,7 +114,7 @@ API void v16_bus(Cpu* cpu, BusUse* out, int clear) {
     if (clear) std::fill(cpu->bus(), cpu->bus() + UNITS + 1, BusUse{});
 }
 API void v16_watch(Cpu* cpu, u32 units) { cpu->watch(units); }
-API int v16_is_code(const Cpu* cpu, u16 address) { return cpu->executable()[address] || cpu->state().devices.is_code(address); }
+API int v16_is_code(const Cpu* cpu, u16 address) { return cpu->is_code(address); }
 
 // Direct access for tests
 API u16 v16_alu(u8 op, u16 a, u16 b, u16* flags) {

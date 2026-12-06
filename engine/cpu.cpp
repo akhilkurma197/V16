@@ -8,15 +8,15 @@ static int unit_at(u16 address) {
     if (address < REGISTER_BASE) return U_PICTURE;
     if (address >= TEXT_BASE_ADDRESS) return U_TEXT;
     const int block = (address - REGISTER_BASE) / 16;
-    return block < 14 ? U_KEYS + block : UNITS;
+    return block < 16 ? U_KEYS + block : UNITS;
 }
 
-Cpu::Cpu() : memory_(0x10000) { enable_history(true); }
+Cpu::Cpu() { enable_history(true); }
 
 void Cpu::clear() {
     const Cache old = s_.cache;
-    std::fill(memory_.begin(), memory_.end(), u8(0));
-    executable_.reset();
+    memory_.clear();
+    executable_.clear();
     s_ = State{};
     s_.stalled.forwarding = false;
     s_.cache.lines = old.lines;
@@ -29,10 +29,11 @@ void Cpu::clear() {
 }
 
 void Cpu::load(u16 address, const u16* words, int count, bool executable) {
-    for (int i = 0; i < count; i++, address += 2) {
-        memory_[address] = u8(words[i]);
-        memory_[u16(address + 1)] = words[i] >> 8;
-        executable_[address] = executable;
+    for (int i = 0; i < count; i++, address += 2) {     // where the mapper puts it now
+        const u32 p = at(address);
+        if (p >= STORAGE_BYTES) continue;
+        memory_.set(p >> 1, words[i]);
+        executable_.set(p >> 1, executable);
     }
 }
 
@@ -70,9 +71,7 @@ Cpu* Cpu::copy_without_history() const {
     return copy;
 }
 
-u16 Cpu::peek(u16 address) const {
-    return memory_[address] | memory_[u16(address + 1)] << 8;
-}
+u16 Cpu::peek(u16 address) const { return peek_physical(at(address)); }
 
 // ------------------------------------------------------------ building blocks
 
@@ -81,7 +80,7 @@ void Cpu::event(Phase phase, EventKind kind, u16 a, u16 b, u16 c, u16 d) {
 }
 
 u16 Cpu::fetch(u16 address, u16 index) {
-    if (address & 1 || !(executable_[address] || s_.devices.is_code(address))) throw Trap{VEC_BAD_MEMORY, address, address};
+    if (address & 1 || !is_code(address)) throw Trap{VEC_BAD_MEMORY, address, address};
     const u16 word = peek(address);
     event(FETCH, EV_FETCH, address, word, index);
     return word;
@@ -123,7 +122,8 @@ u16 Cpu::run_alu(u8 op, u16 a, u16 b, bool update_flags) {
 }
 
 void Cpu::check_address(u16 address, bool write) const {
-    if (address & 1 || (write && (executable_[address] || s_.devices.is_code(address)))) throw Trap{VEC_BAD_MEMORY, address, next_};
+    if (address & 1 || (write && is_code(address)) || bank_denied(address, write, s_.pc, s_.devices.banks))
+        throw Trap{VEC_BAD_MEMORY, address, next_};
 }
 
 u16 Cpu::read_memory(u16 address, u16 purpose) {
@@ -131,7 +131,7 @@ u16 Cpu::read_memory(u16 address, u16 purpose) {
     CacheOutcome outcome = DEVICE;
     const int unit = address < DEVICE_BASE ? int(UNITS) : unit_at(address);
     if (address < DEVICE_BASE) {
-        outcome = s_.cache.access(address, false, cycles);
+        outcome = s_.cache.access(at(address), false, cycles);
         value = peek(address);
     } else if (unit <= U_TEXT) {
         value = peek(address);                         // video memory
@@ -151,21 +151,28 @@ void Cpu::write_memory(u16 address, u16 value, u16) {
     u16 cycles = DEVICE_CYCLES, old = 0;
     CacheOutcome outcome = DEVICE;
     const int unit = address < DEVICE_BASE ? UNITS : unit_at(address);
-    if (address < DEVICE_BASE) outcome = s_.cache.access(address, true, cycles);
+    if (address < DEVICE_BASE) outcome = s_.cache.access(at(address), true, cycles);
     if (address < DEVICE_BASE || unit <= U_TEXT) {
-        old = peek(address);
-        undo_[undo_count_++] = {address, old};
-        memory_[address] = u8(value);
-        memory_[u16(address + 1)] = value >> 8;
+        const u32 p = at(address);
+        old = peek_physical(p);
+        if (p < STORAGE_BYTES) {                       // a frame that is not installed keeps nothing
+            undo_[undo_count_++] = {p, old};
+            memory_.set(p >> 1, value);
+        }
     } else if (unit < UNITS) {
         const int reg = address / 2 % 8;
         old = s_.devices.read(unit, reg, now_, world_);
         cycles = s_.devices.write_cycles(unit, reg, value);
-        s_.devices.write(unit, reg, value, now_, world_, [this](const World::Change& c) {
+        const auto log = [this](const World::Change& c) {
             if (!keep_history_) return;
             if (log_.empty()) log_.resize(LOG);
             log_[logged_++ % LOG] = c;
-        });
+        };
+        s_.devices.write(unit, reg, value, now_, world_, log);
+        if (unit == U_FRAMES && reg == 1 && value < FRAMES) {
+            clear_frame(memory_, executable_, value, log);
+            s_.cache.forget(u32(value) * FRAME_BYTES, FRAME_BYTES);
+        }
     }
     if (address < DEVICE_BASE || unit < UNITS) note(unit, address, value, true);
     event(MEMORY, EV_MEM_WRITE, address, value, old, outcome);
@@ -184,6 +191,7 @@ void Cpu::push(u16 value, u16 purpose) {
     retired_.reads |= 1 << REG_SP;
     const u16 sp = s_.sp - 2;
     if (sp < STACK_LIMIT || s_.sp > STACK_TOP) throw Trap{VEC_STACK_OVERFLOW, sp, next_};
+    if (stack_missing(s_.devices.banks)) throw Trap{VEC_BAD_MEMORY, sp, next_};       // no RAM under the stack
     set_sp(sp);
     write_memory(sp, value, purpose);
 }
@@ -191,6 +199,7 @@ void Cpu::push(u16 value, u16 purpose) {
 u16 Cpu::pop(u16 purpose) {
     retired_.reads |= 1 << REG_SP;
     if (s_.sp >= STACK_TOP) throw Trap{VEC_STACK_UNDERFLOW, s_.sp, next_};
+    if (stack_missing(s_.devices.banks)) throw Trap{VEC_BAD_MEMORY, s_.sp, next_};
     const u16 value = read_memory(s_.sp, purpose);
     set_sp(s_.sp + 2);
     return value;
@@ -306,7 +315,9 @@ void Cpu::execute() {
 void Cpu::enter_trap(u16 vector, u16 address, u16 resume) {
     event(EXECUTE, EV_TRAP, vector, address);
     const u16 handler = peek(vector * 2);
-    const bool no_room = s_.sp < TRAP_LIMIT + 4 || s_.sp > STACK_TOP;
+    // No room, or no RAM under the stack: the trap cannot save anything, so the CPU stops (double fault) instead
+    // of trapping again, which could only fail the same way.
+    const bool no_room = s_.sp < TRAP_LIMIT + 4 || s_.sp > STACK_TOP || stack_missing(s_.devices.banks);
     if (handler == 0 || no_room) {
         s_.status = FAULT;                             // PC stays on the offending instruction
         s_.fault = handler == 0 ? vector : u16(DOUBLE_FAULT);
@@ -414,14 +425,13 @@ StopReason Cpu::run_cycles(u64 cycles, bool resume) {
 
 bool Cpu::step_back() {
     if (size_ == 0) return false;
-    changes(0, [this](const World::Change& c) { world_.undo(c); });
+    changes(0, [this](const World::Change& c) { c.kind == World::RAM ? memory_.set(c.at, c.old) : world_.undo(c); });
     head_ = (head_ + HISTORY - 1) % HISTORY;
     size_--;
     const Record& record = history_[head_];
     for (int i = record.undo_count - 1; i >= 0; i--) {
         const MemoryUndo& u = record.undo[i];
-        memory_[u.address] = u8(u.old);
-        memory_[u16(u.address + 1)] = u.old >> 8;
+        memory_.set(u.address >> 1, u.old);
     }
     logged_ = record.log;
     s_ = record.before;

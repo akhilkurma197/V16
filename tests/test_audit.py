@@ -337,7 +337,8 @@ def test_registers_of_the_document_are_those_of_the_devices():
             assert not wrote and m.state()["r"][2] == 0, hex(a)
         elif use == "R":
             assert not wrote, (hex(a), name, wrote)
-        elif use == "RW" and name not in ("IRQ_DONE", "LINE_DATA", "RANDOM", "DISK_DATA", "VIDEO_DATA", "DOT", "TIMER_DONE", "PLAYING"):
+        elif use == "RW" and name not in ("IRQ_DONE", "LINE_DATA", "RANDOM", "DISK_DATA", "VIDEO_DATA", "DOT", "TIMER_DONE", "PLAYING",
+                                               "MAP_DATA"):    # MAP_DATA: the entry MAP_AT names; entry 0 is fixed
             assert m.state()["r"][2] == 1 or wrote, (hex(a), name)
 
 

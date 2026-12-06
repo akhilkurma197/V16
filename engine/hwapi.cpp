@@ -76,19 +76,23 @@ API const char* v16_hw_describe(Bench* b) {
 API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count, int keep) {
     count = std::min(count, cpu->history_size());
     const int total = std::min(count + 16, cpu->history_size());
-    std::vector<u8> memory = cpu->memory();
+    Store memory = cpu->memory();
     World world = cpu->world();
     std::vector<std::vector<MemoryUndo>> redo(total);
     std::vector<std::vector<World::Change>> drawn(total);       // the same for the memories of the devices
     for (int age = 0; age < total; age++) {
         const Record& r = cpu->record(age);
         for (int i = r.undo_count - 1; i >= 0; i--) {
-            const u16 a = r.undo[i].address, high = u16(a + 1);
-            redo[age].insert(redo[age].begin(), {a, u16(memory[a] | memory[high] << 8)});
-            memory[a] = u8(r.undo[i].old);
-            memory[high] = r.undo[i].old >> 8;
+            const u32 a = r.undo[i].address;
+            redo[age].insert(redo[age].begin(), {a, memory[a >> 1]});
+            memory.set(a >> 1, r.undo[i].old);
         }
         cpu->changes(age, [&](const World::Change& c) {
+            if (c.kind == World::RAM) {                      // CLEAR: RAM, kept with the undo of stores
+                redo[age].insert(redo[age].begin(), {c.at << 1, memory[c.at]});
+                memory.set(c.at, c.old);
+                return;
+            }
             drawn[age].push_back({c.at, world.of(c.kind)[c.at], c.kind});
             world.undo(c);
         });
@@ -101,7 +105,7 @@ API const char* v16_hw_replay(Bench* b, const Cpu* cpu, int count, int keep) {
         std::vector<Cycle> cycles;
         const u16 pc = b->hw.regs[X_PC];
         b->hw.step(age < count ? &cycles : nullptr);
-        for (const MemoryUndo& w : redo[age]) { memory[w.address] = u8(w.old); memory[u16(w.address + 1)] = w.old >> 8; }
+        for (const MemoryUndo& w : redo[age]) memory.set(w.address >> 1, w.old);
         for (auto c = drawn[age].rbegin(); c != drawn[age].rend(); ++c) world.undo(*c);
         if (age >= count) continue;
         if (age) cpu->deliver(b->hw.devices, b->hw.instructions, b->hw.cycles);     // the next state already has them
@@ -145,7 +149,7 @@ API const char* v16_hw_alone(Bench* b, const Cpu* cpu, u64 limit) {
     return b->reply.c_str();
 }
 API int v16_hw_read(const Bench* b, int address) {
-    return address < 0 || address > 0xFFFE || b->hw.memory.empty() ? 0 : b->hw.memory[address] | b->hw.memory[address + 1] << 8;
+    return address < 0 || address > 0xFFFE ? 0 : b->hw.peek(u16(address));
 }
 
 // Injects every possible single fault of one part in turn, while the program runs from the

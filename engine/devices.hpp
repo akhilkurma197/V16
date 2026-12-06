@@ -7,6 +7,7 @@
 // be saved before every instruction.
 #pragma once
 #include <algorithm>
+#include "bank.hpp"
 #include "font.hpp"
 #include "isa.hpp"
 #include "store.hpp"
@@ -30,7 +31,7 @@ constexpr u32 BYTE_CYCLES = 625;                 // a byte on the serial line: 3
 
 // In the order of the address decoder's select lines
 enum Unit : int { U_PICTURE, U_TEXT, U_KEYS, U_VIDEO, U_TIMER, U_SOUND, U_DISK, U_RANDOM, U_IRQ, U_SYSTEM,
-                  U_MOUSE, U_GRAPHICS, U_BLITTER, U_PANEL, U_LINE, U_SCENE, UNITS };
+                  U_MOUSE, U_GRAPHICS, U_BLITTER, U_PANEL, U_LINE, U_SCENE, U_MEMORY, U_FRAMES, UNITS };
 
 enum Source : u16 { IRQ_KEYBOARD = 1, IRQ_TIMER = 2, IRQ_SOUND = 4, IRQ_PANEL = 8 };
 enum InputKind : u16 { KEY_DOWN, KEY_UP, TIME_OF_DAY, MOUSE, REQUEST, DATE, LINE_BYTES, LINE_CABLE };
@@ -53,7 +54,7 @@ struct Input {
 
 // The large memories the devices work on. A log, if there is one, is told every old value.
 struct World {
-    enum Kind : u16 { DISK, VIDEO, SCENE };
+    enum Kind : u16 { DISK, VIDEO, SCENE, RAM };      // RAM: a word cleared by CLEAR, kept by the CPU (bank.hpp)
     struct Change { u32 at; u16 old; Kind kind; };
     Store disk{DISK_WORDS}, video{VIDEO_WORDS};
     Store scene{SCENE_WORDS + SCENE_STATE};          // the second page of its state comes after the table
@@ -108,6 +109,7 @@ struct Devices {
     u32 scene_shown = 0, scene_edits = 0;            // how often the state was shown, and the table written
     u64 scene_time = 0;    // clock cycle of the last SCENE_SHOW
     u16 scene_kind = 0, scene_at = 0, scene_page = 0, scene_mark = 0;
+    Banks banks;                                     // MEMORY: the memory mapper (bank.hpp, docs/MEMORY_BANKS.md)
 
     // Calls f(name, value) for every register, for comparison and display.
     template <class F> void each(F f) const {
@@ -131,6 +133,9 @@ struct Devices {
         f("End of the byte on the line", line_free); f("Bytes sent on the line", line_sent);
         f("SCENE_KIND", scene_kind); f("SCENE_AT", scene_at); f("SCENE_MARK", scene_mark); f("Page of the scene", scene_page);
         f("SCENE_SHOW", scene_shown); f("Words written to the scene's table", scene_edits); f("Time of the scene", scene_time);
+        for (int i = 4; i < 15; i++) f("MAP", banks.map[i]);
+        f("MAP_AT", banks.map_at); f("BANK_BASE", banks.base); f("BANK_COUNT", banks.count); f("WINDOW", banks.window);
+        f("WINDOW_B", banks.window_b); f("KERNEL_FRAME", banks.kernel_frame); f("CONTROL", banks.control);
     }
 
     bool is_code(u16 address) const { return address >= code_base && address < code_end; }
@@ -220,7 +225,7 @@ struct Devices {
             case U_IRQ << 3 | 1: return pending(now);
             case U_IRQ << 3 | 2: return busy;
             case U_SYSTEM << 3 | 0: return 0x5616;
-            case U_SYSTEM << 3 | 1: return 0x3FFF;
+            case U_SYSTEM << 3 | 1: return 0x3FFF;           // blocks 0-13; MEMORY (14, 15) is reported once the kernel uses it (step 2)
             case U_SYSTEM << 3 | 2: return code_base;
             case U_SYSTEM << 3 | 3: return code_end;
             case U_SYSTEM << 3 | 4: return u16(now);
@@ -260,6 +265,15 @@ struct Devices {
             case U_SCENE << 3 | 2: return world.scene[scene_word()];
             case U_SCENE << 3 | 3: return u16(scene_shown);
             case U_SCENE << 3 | 4: return scene_mark;
+            case U_MEMORY << 3 | MAP_AT: return banks.map_at;
+            case U_MEMORY << 3 | MAP_DATA: return banks.map[banks.map_at & 15];
+            case U_MEMORY << 3 | BANK_BASE: return banks.base;
+            case U_MEMORY << 3 | BANK_COUNT: return banks.count;
+            case U_MEMORY << 3 | WINDOW: return banks.window;
+            case U_MEMORY << 3 | WINDOW_B: return banks.window_b;
+            case U_MEMORY << 3 | KERNEL_FRAME: return banks.kernel_frame;
+            case U_MEMORY << 3 | CONTROL: return banks.control;
+            case U_FRAMES << 3 | 0: return u16(FRAMES);
         }
         return 0;
     }
@@ -350,6 +364,8 @@ struct Devices {
             const u32 width = std::min<u32>(w, WIDTH), height = std::min<u32>(h, ROWS);
             dots = value == FILL ? width * height : value == FRAME ? 2 * (width + height)
                  : value >= COPY && value <= STAMP ? 2 * width * height : 0;
+        } else if (unit == U_FRAMES && reg == 1) {
+            return value < FRAMES ? CLEAR_CYCLES : DEVICE_CYCLES;
         } else if (unit == U_GRAPHICS && reg == 5) {
             const u32 scale = std::clamp<u32>(size, 1, 4);
             dots = 48 * scale * scale;
@@ -418,8 +434,31 @@ struct Devices {
                 break;
             case U_SCENE << 3 | 3: scene_page ^= 1; scene_shown++; scene_time = now; break;
             case U_SCENE << 3 | 4: scene_mark = value; break;
+            // The mapper has refused what user code may not do (bank.hpp). CLEAR (U_FRAMES, 1) changes RAM, which the
+            // CPU keeps: clear_frame() below, called by the CPU.
+            case U_MEMORY << 3 | MAP_AT: banks.map_at = value & 15; break;
+            case U_MEMORY << 3 | MAP_DATA: if (banks.map_at >= 4 && banks.map_at <= 14) banks.map[banks.map_at] = value & 0xFFF; break;
+            case U_MEMORY << 3 | BANK_BASE: banks.base = value & 0xFFF; break;
+            case U_MEMORY << 3 | BANK_COUNT: banks.count = value & 0xFFF; break;
+            case U_MEMORY << 3 | WINDOW: banks.window = value; break;
+            case U_MEMORY << 3 | WINDOW_B: banks.window_b = value; break;
+            case U_MEMORY << 3 | KERNEL_FRAME: banks.kernel_frame = value & 0xFFF; break;
+            case U_MEMORY << 3 | CONTROL: banks.control = value & 3; break;
         }
     }
 };
+
+// CLEAR: every word of a frame of RAM becomes 0, except words loaded as code, which no store may change. The log is
+// told each old word that was not 0, so Step Back can restore it. `memory` and `executable` are by physical address / 2.
+template <class Log> void clear_frame(Store& memory, const Store& executable, u16 frame, Log log) {
+    if (frame >= FRAMES) return;
+    const u32 first = u32(frame) * FRAME_BYTES / 2;
+    for (u32 at = first; at < first + FRAME_BYTES / 2; at++) {
+        const u16 old = memory[at];
+        if (old == 0 || executable[at]) continue;
+        log(World::Change{at, old, World::RAM});
+        memory.set(at, 0);
+    }
+}
 
 }  // namespace v16

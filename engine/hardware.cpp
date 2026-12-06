@@ -12,12 +12,14 @@ namespace control { enum { S, HasExt, ASrc, BSrc, AluS, Sub, WBSrc, FetchSrc, Ad
 namespace trap { enum { VEC, TrapReq, FetchBad }; }
 namespace interrupt { enum { Take, VEC, TrapReq, FetchBad }; }
 namespace address_decoder { enum { CS, RAM, IO, Reg }; }
+namespace mapper { enum { Frame, Missing, DenyAccess, DenyStore, StackMissing }; }
 namespace seq { enum { IRWrite, PendSet, EXTWrite, NPCWrite, AOWrite, FlagWrite, MDRWrite, RegWrite, SPWrite, PCWrite,
                        PCSrc, Taken, EnterTrap, StopCPU, NS }; }
 
-Hardware::Hardware() : memory(0x10000) {
+Hardware::Hardware() {
     auto make = [](Circuit c) { return std::make_shared<const Circuit>(std::move(c)); };
     const auto read_mux = make(make_register_read());
+    const auto bank = make(make_bank_mapper());
     parts_ = {
         {"decoder", "Instruction decoder", make(make_decoder())},
         {"control", "Control unit: selections", make(make_control())},
@@ -40,6 +42,8 @@ Hardware::Hardware() : memory(0x10000) {
         {"muxFlag", "Flag source multiplexer", make(make_selector("mux_flag", "Flag source multiplexer", {"ALU", "Memory"}))},
         {"address", "Address decoder", make(make_address_decoder())},
         {"interrupt", "Interrupt unit", make(make_interrupt())},
+        {"mapper", "Memory mapper: the physical frame", bank},
+        {"guard", "Memory mapper: what is refused", bank},
     };
     int total = 0;
     for (const Instance& p : parts_) {
@@ -51,7 +55,7 @@ Hardware::Hardware() : memory(0x10000) {
     stuck_.resize(PARTS);
 }
 
-void Hardware::load(const State& s, const std::vector<u8>& mem, const std::bitset<0x10000>& executable,
+void Hardware::load(const State& s, const Store& mem, const Store& executable,
                     const World& outside, const std::array<u16, REGS>* inner) {
     const std::array<u16, REGS> kept = inner ? *inner : std::array<u16, REGS>{};      // `inner` may be our own registers
     memory = mem;
@@ -101,14 +105,23 @@ void Hardware::pin_registers() {
     }
 }
 
-u64 Hardware::run(Part part, std::initializer_list<u64> inputs) {
+u64 Hardware::run(Part part, std::initializer_list<u64> inputs) { return run(part, inputs.begin(), int(inputs.size())); }
+
+u64 Hardware::map(Part part, u16 address) {
+    const Banks& b = devices.banks;
+    u64 in[20] = {address, u64(regs[X_PC] >> 13)};
+    for (int f = 4; f <= 14; f++) in[f - 2] = b.map[f];
+    in[13] = b.base; in[14] = b.count; in[15] = b.window; in[16] = b.window_b; in[17] = b.kernel_frame; in[18] = b.control;
+    return run(part, in, 19);
+}
+
+u64 Hardware::run(Part part, const u64* inputs, int count) {
     const Circuit& c = *parts_[part].circuit;
     Values& v = values_[part];
     u64* record = &ports_[offset_[part]];
-    int p = 0;
-    for (u64 value : inputs) {
-        c.set(v, p++, value);
-        *record++ = value;
+    for (int p = 0; p < count; p++) {
+        c.set(v, p, inputs[p]);
+        *record++ = inputs[p];
     }
     c.evaluate(v, stuck_[part]);
     for (size_t o = 0; o < c.out.size(); o++) *record++ = c.get(v, int(o));
@@ -168,17 +181,19 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     const u16 fetch = u16(run(P_MUX_FETCH, {r[X_PC], r[X_NPC], ctl(control::FetchSrc)}));
     const bool fetch_odd = fetch & 1, not_executable = !is_code(fetch);
     const u16 pushed = r[X_SP] - 2;
+    map(P_GUARD, u16(result));                         // the address being computed
     run(P_TRAP, {lines, state, b, u64(ir & 15), r[X_PENDING], fetch_odd, not_executable, result & 1,
                  u64(is_code(u16(result))), pushed < STACK_LIMIT || r[X_SP] > STACK_TOP,
-                 r[X_SP] >= STACK_TOP, r[X_SP] >= STACK_TOP - 2});
+                 r[X_SP] >= STACK_TOP, r[X_SP] >= STACK_TOP - 2,
+                 out(P_GUARD, mapper::DenyAccess), out(P_GUARD, mapper::DenyStore), out(P_GUARD, mapper::StackMissing)});
     run(P_INTERRUPT, {devices.asks(now_), devices.enabled(), devices.busy, state >> ST_FETCH & 1,
                       out(P_TRAP, trap::VEC), out(P_TRAP, trap::TrapReq), out(P_TRAP, trap::FetchBad)});
     const u16 vector = u16(out(P_INTERRUPT, interrupt::VEC) * 2);
     const bool trap_req = out(P_INTERRUPT, interrupt::TrapReq), fetch_bad = out(P_INTERRUPT, interrupt::FetchBad);
     const u64 next_pc = run(P_INC, {fetch, !fetch_bad});
 
-    const u16 handler = read(vector);
-    const bool no_room = r[X_SP] < TRAP_LIMIT + 4 || r[X_SP] > STACK_TOP;
+    const u16 handler = read_at(at(vector));          // the vectors lie in frame 0, never mapped
+    const bool no_room = r[X_SP] < TRAP_LIMIT + 4 || r[X_SP] > STACK_TOP || out(P_GUARD, mapper::StackMissing);
     const auto sequence = [&](bool wait) {
         run(P_SEQUENCER, {lines, state, u64(r[X_FLAGS] & 15), handler, wait, trap_req, no_room, fetch_bad,
                           ctl(control::HasExt), r[X_PENDING]});
@@ -192,7 +207,10 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     const u64 select = run(P_ADDRESS, {address, reads, writes, fetching});
     const bool ram = out(P_ADDRESS, address_decoder::RAM), device = out(P_ADDRESS, address_decoder::IO);
     const int reg = int(out(P_ADDRESS, address_decoder::Reg));
-    const u16 data = writes ? store : !reads ? 0 : fetching ? read(address) : bus_read(select, ram, address, reg);
+    const u64 frame = map(P_MAPPER, address);
+    const u32 place = address >> 12 == 15 ? VIDEO_AT + (address & 0xFFF)
+                    : out(P_MAPPER, mapper::Missing) ? NOWHERE : u32(frame) << 12 | (address & 0xFFF);
+    const u16 data = writes ? store : !reads ? 0 : fetching ? read_at(place) : bus_read(select, ram, place, address, reg);
 
     const u64 pc_next = [&] {
         sequence(false);
@@ -209,7 +227,7 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
         duration = DEVICE_CYCLES;
         if (writes) for (int unit = U_KEYS; unit < UNITS; unit++) if (select >> unit & 1) duration = std::max(duration, devices.write_cycles(unit, reg, data));
         outcome = DEVICE;
-    } else if (ram) outcome = u8(cache.access(address, writes, duration));
+    } else if (ram) outcome = u8(cache.access(place, writes, duration));
     if (r[X_STATE] == ST_EXECUTE && operation != NOP && !trap_req) duration = operation == MUL ? 4 : 12;
 
     const auto record = [&](bool wait, u16 repeat) {
@@ -238,7 +256,7 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     const u64 enables = run(P_WRITE, {u64(ir >> 7 & 7), sig(seq::RegWrite)});
 
     // ---- clock edge: everything below happens at once, from values settled above
-    if (writes) bus_write(select, ram, address, reg, data);
+    if (writes) bus_write(select, ram, place, address, reg, data);
     else if (reads && !fetching)
         for (int unit = U_KEYS; unit < UNITS; unit++) if (select >> unit & 1) devices.read_done(unit, reg);
     if (sig(seq::IRWrite)) { r[X_IR] = data; r[X_EXT] = 0; r[X_PENDING] = 0; }
@@ -254,13 +272,16 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
     if (sig(seq::EnterTrap)) { r[X_VEC] = vector / 2; r[X_PENDING] = 0; devices.busy |= u16(out(P_INTERRUPT, interrupt::Take)); }
     r[X_STATE] = u16(sig(seq::NS));
     if (sig(seq::StopCPU)) {                         // latch the cause for the operator
-        const int v = vector / 2;
+        const int v = vector / 2, op = ir >> 10;
+        const bool stack_op = out(P_GUARD, mapper::StackMissing) &&                 // refused: no RAM under the stack
+                              (op == PUSH || op == POP || op == CALL || op == RET || op == IRET);
         fault = handler == 0 ? v : int(DOUBLE_FAULT);
         const bool software = before[X_STATE] == ST_EXECUTE && !before[X_PENDING] && lines >> 2 & 1;
         fault_address = software ? before[X_PC]
                       : before[X_STATE] == ST_FETCH2 ? fetch
                       : v == VEC_STACK_OVERFLOW ? pushed
                       : v == VEC_STACK_UNDERFLOW ? before[X_SP]
+                      : v == VEC_BAD_MEMORY && !before[X_PENDING] && stack_op ? (op == PUSH || op == CALL ? pushed : before[X_SP])
                       : v == VEC_BAD_MEMORY && !before[X_PENDING] ? u16(result) : before[X_PC];
     }
     pin_registers();
@@ -269,22 +290,28 @@ void Hardware::clock_cycle(std::vector<Cycle>* trace) {
 }
 
 // Everything selected drives the bus together; with a healthy decoder that is one thing.
-u16 Hardware::bus_read(u64 select, bool ram, u16 address, int reg) const {
-    u16 data = ram ? read(address) : 0;
-    if (select >> U_PICTURE & 1) data |= read(DEVICE_BASE | (address & 0x7FF));
-    if (select >> U_TEXT & 1) data |= read(TEXT_BASE_ADDRESS | (address & 0x3FF));
+u16 Hardware::bus_read(u64 select, bool ram, u32 place, u16 address, int reg) const {
+    u16 data = ram ? read_at(place) : 0;
+    if (select >> U_PICTURE & 1) data |= read_at(VIDEO_AT + (address & 0x7FF));
+    if (select >> U_TEXT & 1) data |= read_at(VIDEO_AT + 0xC00 + (address & 0x3FF));
     for (int unit = U_KEYS; unit < UNITS; unit++)
         if (select >> unit & 1) data |= devices.read(unit, reg, now_, world);
     return data;
 }
 
-void Hardware::bus_write(u64 select, bool ram, u16 address, int reg, u16 value) {
-    const auto put = [&](u16 at) { memory[at] = u8(value); memory[u16(at + 1)] = value >> 8; };
-    if (ram) put(address);
-    if (select >> U_PICTURE & 1) put(DEVICE_BASE | (address & 0x7FF));
-    if (select >> U_TEXT & 1) put(TEXT_BASE_ADDRESS | (address & 0x3FF));
+void Hardware::bus_write(u64 select, bool ram, u32 place, u16 address, int reg, u16 value) {
+    const auto put = [&](u32 at) { if (at < STORAGE_BYTES) memory.set(at >> 1, value); };
+    if (ram) put(place);
+    if (select >> U_PICTURE & 1) put(VIDEO_AT + (address & 0x7FF));
+    if (select >> U_TEXT & 1) put(VIDEO_AT + 0xC00 + (address & 0x3FF));
     for (int unit = U_KEYS; unit < UNITS; unit++)
-        if (select >> unit & 1) devices.write(unit, reg, value, now_, world, [](const World::Change&) {});
+        if (select >> unit & 1) {
+            devices.write(unit, reg, value, now_, world, [](const World::Change&) {});
+            if (unit == U_FRAMES && reg == 1 && value < FRAMES) {
+                clear_frame(memory, executable_, value, [](const World::Change&) {});
+                cache.forget(u32(value) * FRAME_BYTES, FRAME_BYTES);
+            }
+        }
 }
 
 bool Hardware::step(std::vector<Cycle>* trace) {
@@ -308,7 +335,7 @@ bool Hardware::step(std::vector<Cycle>* trace) {
     return false;
 }
 
-std::string Hardware::compare(const State& e, const std::vector<u8>& engine_memory, const World& engine_world) const {
+std::string Hardware::compare(const State& e, const Store& engine_memory, const World& engine_world) const {
     char text[160];
     const auto differ = [&](const char* what, unsigned mine, unsigned theirs) {
         std::snprintf(text, sizeof text, "%s: hardware %04X, engine %04X", what, mine, theirs);
@@ -324,14 +351,14 @@ std::string Hardware::compare(const State& e, const std::vector<u8>& engine_memo
     if (status != e.status) return differ("Status", status, e.status);
     if (fault != e.fault) return differ("Fault code", fault, e.fault);
     if (fault_address != e.fault_address) return differ("Fault address", fault_address, e.fault_address);
-    if (memory != engine_memory)
-        for (int i = 0; i < 0x10000; i += 2)
-            if (memory[i] != engine_memory[i] || memory[i + 1] != engine_memory[i + 1]) {
-                std::snprintf(text, sizeof text, "Memory [%04X]: hardware %04X, engine %04X", i, read(u16(i)),
-                              engine_memory[i] | engine_memory[i + 1] << 8);
+    if (!(memory == engine_memory))
+        for (u32 i = 0; i < STORAGE_BYTES / 2; i++)
+            if (memory[i] != engine_memory[i]) {
+                std::snprintf(text, sizeof text, "Memory [%05X physical]: hardware %04X, engine %04X", unsigned(i * 2), memory[i],
+                              engine_memory[i]);
                 return text;
             }
-    std::array<u64, 160> mine{};
+    std::array<u64, 256> mine{};                     // every register of Devices::each()
     int at = 0;
     devices.each([&](const char*, u64 v) { mine[at++] = v; });
     at = 0;

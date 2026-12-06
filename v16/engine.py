@@ -48,11 +48,32 @@ class _Trace(C.Structure):
 
 
 class _CacheLine(C.Structure):
-    _fields_ = [("block", u16), ("valid", C.c_uint8), ("dirty", C.c_uint8), ("last_used", u32)]
+    _fields_ = [("block", u32), ("valid", C.c_uint8), ("dirty", C.c_uint8), ("last_used", u32)]    # block: physical address / line
 
 
 class _Input(C.Structure):
     _fields_ = [("at", u64), ("value", u32), ("kind", u16), ("pad", u16)]
+
+
+class _Banks(C.Structure):
+    """Same layout as Banks in engine/bank.hpp: the MEMORY registers of the memory mapper."""
+    _fields_ = [("map", u16 * 16), *((n, u16) for n in ("map_at", "base", "count", "window", "window_b", "kernel_frame", "control"))]
+
+
+def banks(**registers) -> _Banks:
+    """MEMORY registers as after reset, with some changed: map (a dict of logical frame to physical frame), map_at, base,
+    count, window, window_b, kernel_frame, control."""
+    b = _Banks()
+    for f in range(16):
+        b.map[f] = f
+    b.base, b.count = 16, 1
+    for name, value in registers.items():
+        if name == "map":
+            for f, physical in value.items():
+                b.map[f] = physical
+        else:
+            setattr(b, name, value)
+    return b
 
 
 class _Devices(C.Structure):
@@ -68,6 +89,7 @@ class _Devices(C.Structure):
         ("requests", u16 * 8), ("request_count", u16), ("listen", u16), ("post", u16), ("active", u16),
         ("line", C.c_uint8 * 64), *((n, u16) for n in ("line_count", "line_lost", "line_loop", "line_cable")), ("line_free", u64), *((n, u32) for n in ("line_sent", "scene_shown", "scene_edits")), ("scene_time", u64),
         *((n, u16) for n in ("scene_kind", "scene_at", "scene_page", "scene_mark")),
+        ("banks", _Banks),
     ]
 
 
@@ -99,6 +121,9 @@ def _open(kind=C.CDLL) -> C.CDLL:
         "scene": (None, [cpu, C.c_int, C.c_int, C.POINTER(u16)]),
         "state": (None, [cpu, C.POINTER(_State)]),
         "read": (None, [cpu, u16, C.c_int, C.POINTER(u16)]),
+        "read_physical": (None, [cpu, u32, C.c_int, C.POINTER(u16)]),
+        "frame": (u32, [u16, C.POINTER(_Banks)]), "bank_denied": (C.c_int, [u16, C.c_int, u16, C.POINTER(_Banks)]),
+        "ram_bytes": (u32, []),
         "recent": (C.c_int, [cpu, C.c_int, C.POINTER(_Trace)]),
         "cache_lines": (None, [cpu, C.POINTER(_CacheLine)]),
         "alu": (u16, [C.c_uint8, u16, u16, C.POINTER(u16)]),
@@ -257,7 +282,9 @@ class Machine:
     def devices(self) -> dict:
         d = _Devices()
         quick.v16_devices(self._cpu, d)
-        return {name: getattr(d, name) for name, _ in _Devices._fields_ if name not in ("keys", "down", "events", "requests", "line")} | {
+        mapper = {name: getattr(d.banks, name) for name, _ in _Banks._fields_ if name != "map"} | {"map": list(d.banks.map)}
+        return {name: getattr(d, name) for name, _ in _Devices._fields_ if name not in ("keys", "down", "events", "requests", "line", "banks")} | {
+            "banks": mapper,
             "keys": list(d.keys[:d.key_count]), "events": list(d.events[:d.event_count]), "requests": list(d.requests[:d.request_count]), "line": list(d.line[:d.line_count]),
             "down": [code for code in range(256) if d.down[code >> 6] >> (code & 63) & 1]}
 
@@ -314,8 +341,15 @@ class Machine:
             raise ValueError("outside the disk")
 
     def read(self, address: int, count: int = 1) -> list[int]:
+        """Words from a 16-bit address, as the CPU sees them now (through the bank mapper)."""
         buffer = (u16 * count)()
         quick.v16_read(self._cpu, address, count, buffer)
+        return list(buffer)
+
+    def read_physical(self, address: int, count: int = 1) -> list[int]:
+        """Words of the 4 MB RAM from a physical address (docs/MEMORY_BANKS.md), whatever is mapped. 0 past the RAM."""
+        buffer = (u16 * count)()
+        quick.v16_read_physical(self._cpu, address, count, buffer)
         return list(buffer)
 
     def state(self) -> dict:
@@ -326,7 +360,7 @@ class Machine:
         out["status"] = STATUS[s.status]
         out["fault_name"] = ""
         if out["status"] == "fault":
-            out["fault_name"] = ("Double fault: the stack is full and no trap can be entered"
+            out["fault_name"] = ("Double fault: the stack is full or has no RAM under it, and no trap can be entered"
                                  if s.fault == isa.DOUBLE_FAULT
                                  else isa.VECTOR_NAMES.get(s.fault, f"Interrupt {s.fault}"))
         out["forwarded"], out["stalled"] = s.forwarded.as_dict(), s.stalled.as_dict()
@@ -381,3 +415,21 @@ def compare(program: Program, cache: tuple[int, int, int], limit: int = 20_000_0
                     for name, cycles in runs]
     return {"instructions": s["instructions"], "stop": stop, "designs": designs,
             "hits": s["cache_hits"], "misses": s["cache_misses"]}
+
+
+DEVICE_FRAME = 0x10000
+
+
+def frame(address: int, registers: _Banks) -> int:
+    """The engine's memory mapper: the physical frame of a 16-bit address (up to 13 bits: 4,096 and above do not exist),
+    DEVICE_FRAME for 0xF000-0xFFFF."""
+    return quick.v16_frame(address, C.byref(registers))
+
+
+def bank_denied(address: int, write: bool, pc: int, registers: _Banks) -> bool:
+    """Whether the mapper refuses this LOAD or STORE to an instruction fetched at `pc` (exception 10)."""
+    return bool(quick.v16_bank_denied(address, write, pc, C.byref(registers)))
+
+
+def ram_bytes() -> int:
+    return quick.v16_ram_bytes()

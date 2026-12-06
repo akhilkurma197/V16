@@ -37,6 +37,7 @@ Circuit make_sequencer();         // everything -> write enables and next state
 
 // ---- devices
 Circuit make_address_decoder();   // data address -> one select line for memory or a device
+Circuit make_bank_mapper();       // logical frame, MEMORY registers -> physical frame; what is refused
 Circuit make_interrupt();         // device requests -> a trap request in FETCH
 
 // ---- storage

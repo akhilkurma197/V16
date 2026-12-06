@@ -17,7 +17,7 @@ registers, the disk, the instruction count and the cycle count. This is called *
 
 | Level | Parts |
 |---|---|
-| **Gate simulation**: each output is calculated gate by gate | Adder, B inverter, logic unit, shifters, result multiplexer, flag logic, instruction decoder, control unit, sequencer, exception logic, address decoder, interrupt unit, PC incrementer, stack pointer adder, every multiplexer, register write decoder, the D flip-flop view |
+| **Gate simulation**: each output is calculated gate by gate | Adder, B inverter, logic unit, shifters, result multiplexer, flag logic, instruction decoder, control unit, sequencer, exception logic, address decoder, memory mapper, interrupt unit, PC incrementer, stack pointer adder, every multiplexer, register write decoder, the D flip-flop view |
 | **Register transfer**: whole words move on a clock edge | Storage in the registers, the buses, the order of events inside one cycle |
 | **Word level**: calculated by an algorithm, not by gates | Multiply and divide block, main memory, the inside of the devices, the range comparisons on SP, the lookup of which addresses hold code |
 | **Timing model**: says how long something takes, executes nothing | Cache and memory wait states, five-stage pipeline chart |
@@ -126,7 +126,7 @@ with the gates.
 
 ### Address decoder
 
-Every data access passes through `make_address_decoder` (57 gates). Instruction fetches do not:
+Every data access passes through `make_address_decoder` (59 gates). Instruction fetches do not:
 code always comes from main memory.
 
 | Output | Equation |
@@ -139,9 +139,38 @@ code always comes from main memory.
 | `REGISTERS` | `IO·A11·¬A10·¬(A9 + A8)·¬A7` |
 | `REGISTERS2` | `IO·A11·¬A10·¬(A9 + A8)·A7` |
 | blocks 0 to 7 | `REGISTERS·Yk`, where a 3-to-8 decoder makes `Yk` from A6 A5 A4 |
-| blocks 8 to 13 | `REGISTERS2·Yk`, k = 0 to 5, with the same decoder (13 is SCENE) |
+| blocks 8 to 15 | `REGISTERS2·Yk`, k = 0 to 7, with the same decoder (13 is SCENE, 14 is MEMORY, 15 is FRAMES) |
 
-At most one of the 17 select lines, main memory included, is 1. Device accesses do not use the cache and take 2 cycles.
+At most one of the 19 select lines, main memory included, is 1. Device accesses do not use the cache and take 2 cycles.
+
+### Memory mapper
+
+`make_bank_mapper` (587 gates, 40 deep; the ALU is 863 and 42) sits between the CPU's 16-bit address and the 4 MB of
+RAM ([MEMORY_BANKS.md](MEMORY_BANKS.md)). The CPU's address bus stays 16 bits; the mapper turns the logical frame
+A15–A12 into a 12-bit physical frame (4,096 frames, 16 MB; 1,024 installed) from the MEMORY registers. It holds no
+state of its own and adds no cycle. Two copies of the same circuit are used: **mapper** on the memory bus, for fetches
+and data alike, and **guard** on the address that EXECUTE computes, for the exception logic.
+
+| Output | Equation |
+|---|---|
+| `L0`–`L15` | A 4-to-16 decoder of A15–A12 |
+| `KW`, `WA`, `WB` | `L2·KERNEL_WINDOW`, `L2·¬KERNEL_WINDOW`, `L13·SECOND_WINDOW` |
+| `BANK` | `WB ? WINDOW_B : WINDOW`, 16 bits |
+| `S` | `BANK_BASE + BANK11..0`: a 12-bit ripple-carry adder, 13 bits with its carry |
+| `GE` | the carry of `BANK + ¬BANK_COUNT + 1` over 16 bits: the bank is not below `BANK_COUNT` |
+| `Frame` F12–F0 | `L1`, `L3` as constants, `Lf·MAPf` for f = 4–14 (13 only while ¬`SECOND_WINDOW`), `KW·KERNEL_FRAME`, `(WA + WB)·S` |
+| `Missing` | `¬L15·(F10 + F11 + F12)`: a frame from 1,024 up, not installed |
+| `USER` | `PC15 + PC14 + PC13`: the instruction was fetched from `0x2000` or above |
+| `DenyAccess` | `Missing + USER·((WA + WB)·GE + KW)` |
+| `DenyStore` | `USER·(MEMORY·¬(A3·¬A2) + FRAMES·¬A3·¬A2·A1)`: a store to a kernel register; `MEMORY` is A15–A4 = `F8E`, `FRAMES` A15–A4 = `F8F` |
+| `StackMissing` | `MAP14_11 + MAP14_10`: the stack's frame (the whole stack lies in logical frame 14) is not installed |
+
+The exception logic makes `DenyAccess` (any `LOAD` or `STORE`), `DenyStore` (a `STORE`) and `StackMissing` (a `PUSH`,
+`POP`, `CALL`, `RET` or `IRET`) exception 10, like an odd address or a store into code. `StackMissing` is also part of
+the sequencer's no-room test, so a trap is never entered onto a stack with no RAM under it: the CPU stops (double
+fault with a handler) instead of trapping again. The address decoder still decides RAM or device: frame 15 never
+reaches the RAM. No access reaches a frame that is not installed; the bus would read 0 there. `CLEAR` (a store to `0xF8F2`) zeroes a frame in the RAM and drops the cache's lines of that frame; its
+514 cycles come from the device timing, as a fill of the graphics controller.
 
 ### Interrupt unit
 
@@ -290,11 +319,12 @@ full adder that is wrong in a single row of its truth table fails it
 | Half adder, full adder, PC incrementer, stack pointer adder, register write decoder, instruction decoder | Every input |
 | Both 16-bit adders, adding and subtracting | Every input, 17 billion cases, with `python -m v16.prove` (about 90 s). The normal tests check a part of this |
 | Control selections | Every instruction, state and mode against a separately written table |
-| Exception logic | Every instruction and condition in five states; each bit of the zero detector |
+| Exception logic | Every instruction and condition, the three of the memory mapper included, in five states; each bit of the zero detector |
 | Sequencer | Every combination that can occur, against a separately written state machine |
 | ALU | Every operation on edge values and 5,000 random pairs; every shift distance with each wire alone |
 | Multiplexers | Each input wire alone, at each select value |
 | Address decoder | Every address, reading, writing and fetching |
+| Memory mapper | 120,200 cases against the engine's mapper: 601 settings of all registers (reset, the edges of the installed RAM and of 12 bits, windows at their bounds, all of `CONTROL`), an address in every logical frame and all of `0xF8D0`–`0xF8FE`, five PCs on both sides of kernel code; the frame, `Missing`, `StackMissing` and both refusals. Programs in lockstep for every rule (`tests/test_banks.py`) |
 | Interrupt unit | Every input |
 | Computer | Boot, every command, every application and a whole game of Snake, with parts of each in lockstep |
 | V16/OS | Boot, kernel and desktop in lockstep, and parts of programs. [SYSTEM.md](SYSTEM.md) lists the tests |

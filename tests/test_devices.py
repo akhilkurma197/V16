@@ -42,7 +42,7 @@ def expected_device(address):
         return 0
     if address >= 0xFC00:
         return 1
-    return 2 + (address - 0xF800) // 16 if address < 0xF8E0 else None
+    return 2 + (address - 0xF800) // 16 if address < 0xF900 else None     # blocks 14 and 15, MEMORY and FRAMES, end at F8FF
 
 
 def test_address_decoder_for_every_address():
@@ -80,9 +80,10 @@ def test_sequencer_starts_a_trap_from_fetch():
 
 
 def test_unused_addresses_read_zero_and_keep_nothing():
-    m = finish("LOADI R1, 77\nSTORE R1, [0xF8E0]\nLOAD R2, [0xF8E0]\nSTORE R1, [0xFBFE]\nLOAD R3, [0xFBFE]\n"
-               "STORE R1, [0xF806]\nLOAD R4, [0xF806]\nHALT")
-    assert registers(m)[2:5] == [0, 0, 0] and m.read(0xF800, 0x200) == [0] * 0x200
+    """F8E0-F8FF became the memory mapper's blocks (docs/MEMORY_BANKS.md); from F900 nothing answers, nor F8F4-F8FE."""
+    m = finish("LOADI R1, 77\nSTORE R1, [0xF900]\nLOAD R2, [0xF900]\nSTORE R1, [0xFBFE]\nLOAD R3, [0xFBFE]\n"
+               "STORE R1, [0xF806]\nLOAD R4, [0xF806]\nSTORE R1, [0xF8F4]\nLOAD R5, [0xF8F4]\nHALT")
+    assert registers(m)[2:6] == [0, 0, 0, 0] and m.read(0xF800, 0x200) == [0] * 0x200
 
 
 def test_device_access_takes_two_cycles_and_leaves_the_cache_alone():
