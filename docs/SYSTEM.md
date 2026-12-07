@@ -395,7 +395,8 @@ same on every laptop. How fast the laptop simulates them is another number, whic
 
 **Chess** knows all rules: castling, en passant, promotion, stalemate, repetition, fifty moves and too few pieces. It
 searches the moves ahead with alpha-beta and follows captures to their end: one move deep on Easy, two on Normal, up to 12
-seconds of thinking on Hard. It looks at about 170 to 200 positions a second.
+seconds of thinking on Hard. It looks at about 170 to 200 positions a second. T switches to two players at one board: both
+sides move by hand, U takes back one move, the end names the winner and no points are given.
 
 **Assembler and Compiler** translate on the V16 itself. [VC.md](VC.md) says how, and where they differ from the laptop's.
 

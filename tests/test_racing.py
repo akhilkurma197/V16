@@ -14,7 +14,7 @@ from v16 import system
 from v16.engine import Machine
 from v16.hardware import Hardware
 
-X, Y, H, U, V, R, GEAR, BRAKE, HURT, LAP, AT, OFF, ALONG, VX, VY, NEXT, DONE = 0, 2, 5, 6, 7, 8, 11, 13, 15, 20, 22, 23, 24, 31, 32, 36, 37
+X, Y, H, U, V, R, GEAR, BRAKE, HURT, LAP, AT, OFF, ALONG, VX, VY, NEXT, DONE = 0, 1, 8, 6, 9, 10, 23, 21, 31, 35, 2, 5, 4, 14, 15, 40, 3
 CAR = 50                                                   # words of a car in the V16's memory
 SAY_LATE = 7
 
@@ -198,7 +198,7 @@ def _corner(model: int, wet: int, speed: float, keys: list[list[str]]) -> list[f
     for k in range(75):
         r.hold(*keys[min(k, len(keys) - 1)])
         r.step()
-        if r.machine.read(r.symbols["G_CARS"] + 2 * 29)[0]:            # CRASH: it reached a barrier
+        if r.machine.read(r.symbols["G_CARS"] + 2 * 32)[0]:            # CRASH: it reached a barrier
             break
         c = r.car()
         slip.append(math.degrees(math.atan2(c["v"], max(1, c["u"]))))
@@ -220,10 +220,11 @@ def test_a_car_that_turns_in_off_the_gas_grips_and_straightens(model):
 
 @pytest.mark.parametrize("model", range(4))
 def test_the_handbrake_still_breaks_the_rear_loose(model):
-    """A drift is still there when it is asked for: handbrake and full lock at 25 m/s swing the rear out."""
+    """A drift is still there when it is asked for: handbrake and full lock at 25 m/s swing the rear out. Then full
+    opposite lock with the gas held: with assists the stability help keeps it a drift (about 15 degrees), not a spin."""
     for wet in (0, 1):
         slip = _corner(model, wet, 25, [["w", "a", " "]] * 12 + [["w", "d"]] * 12 + [["w"]])
-        assert max(map(abs, slip)) > 12, (wet, [round(s, 1) for s in slip])
+        assert 6 < max(map(abs, slip)) < 20, (wet, [round(s, 1) for s in slip])
 
 
 def test_grass_slows_and_the_barriers_hold_the_car():
@@ -530,7 +531,7 @@ def test_every_word_of_the_scene_is_written_by_the_racing_program():
             shows += 1
             for i in range(6):
                 c, ram = r.car(i), m.read(r.symbols["G_CARS"] + 2 * CAR * i, CAR)
-                assert [c[k] & 0xFFFF for k in ("x", "y", "h", "u", "v", "rpm", "lap", "at")] == [ram[k] for k in (X, Y, H, U, V, 10, LAP, AT)]
+                assert [c[k] & 0xFFFF for k in ("x", "y", "h", "u", "v", "rpm", "lap", "at")] == [ram[k] for k in (X, Y, H, U, V, 24, LAP, AT)]
     m.watch()
     assert 29 <= shows <= 31 and writes > shows * 190
 

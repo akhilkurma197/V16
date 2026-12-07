@@ -160,7 +160,7 @@ export class History {
       if (n >= 1 && n <= 4 && Math.abs(s.time - even) < 2 * STEP) next.time = s.time > even ? even + (s.time - even) / 8 : even;
     }
     if (next) {
-      this.states.push(next); if (this.states.length > 6) this.states.shift();
+      this.states.push(next); if (this.states.length > 40) this.states.shift();   // 1.3 s: room to catch up smoothly
       if (this.drawn) { const l = this.timing.leads; l.push((next.time - this.clock) / CYCLES); if (l.length > 600) l.splice(0, l.length - 600); }
     }
   }
@@ -181,10 +181,17 @@ export class History {
     let ahead = -Infinity;
     for (const [, c] of this.ahead) if (c > ahead) ahead = c;
     const want = (this.ahead.length ? Math.min(ahead + now * CYCLES, this.cycles + Math.min(60, now - this.arrived) * CYCLES) : this.cycles) - this.delay;
-    this.clock += Math.min(100, now - this.drawn) * CYCLES;
+    const passed = Math.min(100, now - this.drawn) * CYCLES;
+    this.clock += passed;
     this.drawn = now;
-    const gap = want - this.clock;
-    if (Math.abs(gap) > 4 * STEP) { this.clock = want; this.timing.restarts++; } else this.clock += gap * 0.02;   // gently: a picture runs at most a few % fast or slow
+    // Gently: a picture runs at most a few % fast or slow. Further off (the V16 fell behind and caught up, or ran ahead)
+    // the picture runs up to 30 % fast or slow until it is back (50 % when more than 0.2 s off), so the car never
+    // stands and then jumps, and never goes back. Only a whole second off (a hidden window, a pause) does it start
+    // again from where the V16 is.
+    const gap = want - this.clock, most = (Math.abs(gap) > 6 * STEP ? 0.5 : 0.3) * passed;
+    if (Math.abs(gap) > 30 * STEP) { this.clock = want; this.timing.restarts++; }
+    else if (Math.abs(gap) > 2 * STEP) this.clock += Math.max(-most, Math.min(most, gap * 0.1));
+    else this.clock += gap * 0.02;
     this.timing.pictures++;
     let late = false;
     if (this.clock >= last.time || all.length < 2) {
@@ -192,12 +199,13 @@ export class History {
       this.timing.held++;
       if (now - this.grown > 250) { this.delay = Math.min(2 * STEP, this.delay + 3 * CYCLES); this.grown = now; }
       this.calm = now; late = true;
+      this.clock = Math.min(this.clock, last.time + 0.75 * STEP);   // the picture waits where the car holds, and catches up after
     } else if (now - this.calm > 1000) { this.delay = Math.max(1.05 * STEP, this.delay - CYCLES); this.calm = now; }
     let i = all.length - 2;
     while (i > 0 && all[i].time > this.clock) i--;
     const a = all[i], b = all[i + 1];
     if (a.screen !== b.screen || a.cars.length !== b.cars.length) return this.placed(b);
-    if (late && (a.paused || b.steps - a.steps > 4)) return this.placed(b);
+    if (late && a.paused) return this.placed(b);
     const t = Math.max(0, Math.min(late ? 1.75 : 1, (this.clock - a.time) / (b.time - a.time)));
     return this.placed(this.between(a, b, t));
   }
@@ -210,9 +218,12 @@ export class History {
   }
 
   private between(a: State, b: State, t: number): State {
+    const steps = Math.max(1, b.steps - a.steps);
     return { ...b, cars: b.cars.map((c, k) => {
       const o = a.cars[k];
-      if (Math.hypot(c.x - o.x, c.y - o.y) > 12) return c;        // it was put back on the road
+      // Further than it could have driven in the steps between: it was put back on the road. (A fixed 12 m took the
+      // states either side of a stall of the server for that, and the car jumped.)
+      if (Math.hypot(c.x - o.x, c.y - o.y) > steps * (Math.max(Math.abs(o.u), Math.abs(c.u)) + 10) / 30 + 6) return c;
       return { ...c, x: mix(o.x, c.x, t), y: mix(o.y, c.y, t), z: mix(o.z, c.z, t), turn: around(o.turn, c.turn, t), u: mix(o.u, c.u, t), v: mix(o.v, c.v, t), r: mix(o.r, c.r, t),
         steer: mix(o.steer, c.steer, t), rpm: mix(o.rpm, c.rpm, t), push: mix(o.push, c.push, t), side: mix(o.side, c.side, t), slip: mix(o.slip, c.slip, t) };
     }), ghost: a.ghost && b.ghost ? { x: mix(a.ghost.x, b.ghost.x, t), y: mix(a.ghost.y, b.ghost.y, t), turn: around(a.ghost.turn, b.ghost.turn, t) } : b.ghost };

@@ -81,13 +81,15 @@ export function useMachine(source: string, breakpoints: number[]) {
     setMoment(moment);
   }, []);
 
-  /** The instruction is over: show the real state, with its last clock cycle still on the board. */
-  const settle = useCallback((next: Snapshot) => {
+  /** The instruction is over: show the real state, with its last clock cycle still on the board. `picture` false: the
+   *  side panel only. While the machine runs live, the frames of the loop are the pictures; a view fetched beside them
+   *  can come back after a newer frame, and publishing it would show the screen (and a race) a moment back in time. */
+  const settle = useCallback((next: Snapshot, picture = true) => {
     now.current.snap = next;
     now.current.pending = null;
     now.current.next = null;
     setSnap(next);
-    frames.publish({ ...next.computer, state: next.state, stop: "" });
+    if (picture) frames.publish({ ...next.computer, state: next.state, stop: "" });
     const step = next.hardware;
     look(step && { step, index: step.cycles.length - 1, edge: true, ms: 0 });
   }, [look]);
@@ -216,7 +218,7 @@ export function useMachine(source: string, breakpoints: number[]) {
       if (frame.stop !== "limit") break;
       if (time - looked > 400 && !viewing) {               // the rest of the interface follows more slowly
         looked = time;
-        viewing = api.view(n.memoryBase).then((next) => { if (n.running) { verify(next); settle(next); } }).catch(() => {}).finally(() => { viewing = null; });
+        viewing = api.view(n.memoryBase).then((next) => { if (n.running) { verify(next); settle(next, false); } }).catch(() => {}).finally(() => { viewing = null; });
       }
     }
     await viewing;

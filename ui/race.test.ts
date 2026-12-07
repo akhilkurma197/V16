@@ -119,3 +119,49 @@ test("on a hill that bends, the car climbs without flat spots between two pieces
     assert.ok(climb.every((c) => Math.abs(c / even - 1) < 0.1), `${off} m from the centre: climbs ${Math.min(...climb).toFixed(4)} to ${Math.max(...climb).toFixed(4)} a picture`);
   }
 });
+
+test("after the server stood still for a quarter of a second, the car catches up without a jump", () => {
+  seed = 13;
+  // every two seconds one answer takes 250 ms (Windows gave the server no time): the V16 then runs those 250 ms at once
+  const { moved, h } = race(() => 60000 + random() * 20000, (n) => (n % 120 === 60 ? 250 : 9 + random() * 14));
+  const each = 30 / 60, most = Math.max(...moved) / each;
+  assert.ok(moved.every((d) => d >= 0), "the car never goes back");
+  assert.ok(most < 1.45, `the longest move of one picture is ${(most * 100).toFixed(0)} % of the even pace`);
+  assert.ok(h.timing.restarts === 0, `the picture started again ${h.timing.restarts} times`);
+});
+
+test("after the server stood still for 0.6 s, the car catches up without a jump and never goes back", () => {
+  seed = 17;
+  const { moved, h } = race(() => 60000 + random() * 20000, (n) => (n % 150 === 75 ? 600 : 9 + random() * 14));
+  const each = 30 / 60, most = Math.max(...moved) / each;
+  assert.ok(moved.every((d) => d >= 0), "the car never goes back");
+  assert.ok(most < 1.6, `the longest move of one picture is ${(most * 100).toFixed(0)} % of the even pace`);
+  assert.ok(h.timing.restarts === 0, `the picture started again ${h.timing.restarts} times`);
+});
+
+test("the picture never shows the car further than three quarters of a step beyond the newest state", () => {
+  seed = 19;
+  // uneven steps, slow answers now and then, and two stalls: every picture is checked against what had arrived
+  const h = new History(), speed = 30;
+  const shown: [number, number, number][] = [];
+  for (let k = 1, x = 0; k <= 8 * 30 + 30; k++) { x += speed / 30; shown.push([k * STEP + 60000 + random() * 20000, k, x]); }
+  const answers: [number, number][] = [];
+  for (let n = 0, ask = 0; ask < 8000; n++) { const back = ask + (n % 100 === 50 ? 350 : n % 37 === 0 ? 45 : 9 + random() * 14); answers.push([back, ask * CYCLES]); ask = Math.max(ask + 1000 / 60, back); }
+  let next = 0, newest = -Infinity, worst = -Infinity, before: number | null = null, back = 0;
+  for (let t = 0; t < 8000; t += 1000 / 60) {
+    while (next < answers.length && answers[next][0] <= t) {
+      const [at, cycles] = answers[next++];
+      wall = at;
+      const last = [...shown].reverse().find((s) => s[0] <= cycles);
+      if (last) { h.take({ scene: { state: words(last[1], last[2], speed), time: last[0], shown: last[1] }, state: { cycles } } as never); newest = Math.max(newest, last[2]); }
+    }
+    wall = t;
+    const s = h.sample(t);
+    if (!s || t < 1000) continue;
+    worst = Math.max(worst, s.cars[0].x - newest);
+    if (before !== null && s.cars[0].x < before - 1e-6) back++;
+    before = s.cars[0].x;
+  }
+  assert.ok(worst <= 0.75 * speed / 30 + 1e-3, `the car was drawn ${worst.toFixed(3)} m beyond the newest state`);
+  assert.ok(back === 0, `the car went back ${back} times`);
+});

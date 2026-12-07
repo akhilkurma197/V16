@@ -224,8 +224,8 @@ export function build(t: Table, light: Light): World {
     if (night) board.emissiveMap = board.map;
     const b = add(new THREE.Mesh(panel(adverts, 8, 0.95, theme === CITY ? 1.06 : 0.02, 4, 2, theme === CITY ? 0.06 : -0.05), board)); b.castShadow = true;
     const arrow = art.arrows(), g = panel(turns, 4, 1.1, theme === CITY ? 1.1 : 0.95, 1, 1, 0.02), uv = g.attributes.uv;
-    turns.forEach(({ side }, k) => { if (side > 0) for (let v = 0; v < 4; v++) uv.setX(k * 4 + v, uv.getX(k * 4 + v)); });
-    // Arrows point where the road goes: against the outside.
+    // Arrows point where the road goes. The board on the right reads from the road back to front, so its arrow is turned.
+    turns.forEach(({ side }, k) => { if (side < 0) for (let v = 0; v < 4; v++) uv.setX(k * 4 + v, 1 - uv.getX(k * 4 + v)); });
     const m = std({ map: arrow, roughness: 0.6, side: both, emissiveMap: arrow, emissive: dusk ? "#ffffff" : "#000000", emissiveIntensity: night ? 0.45 : 0.15 });
     add(new THREE.Mesh(g, m)).castShadow = true;
   }

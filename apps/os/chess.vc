@@ -3,7 +3,7 @@
 //! folder: /PROGRAMS/GAMES
 //! icon: chess
 //! kind: Board
-//! keys: click a piece and its target, or arrows and Enter. U takes back, C changes sides, F turns the board, Esc leaves
+//! keys: click a piece and its target, or arrows and Enter. U takes back, C changes sides, F turns the board, T one or two players, Esc leaves
 
 use game;
 
@@ -250,6 +250,7 @@ int asked_to_stop() {                                 // the time is up, or a ke
 int history[LATEST], h_one[LATEST], h_two[LATEST], h_text[3200], played;      // moves, two sums of each position, notation
 int sum_one, sum_two;
 int human, turned, cursor, chosen, last_from, last_to, targets[128], wins;
+int two;                                              // two players at one board: both sides are asked, the board stays as it is
 
 void sums() {                                         // of everything that makes two positions equal
     int s, p;
@@ -376,6 +377,7 @@ void draw_all() {
     panel("CHESS");
     draw_board(); list();
     say(150, "U back", GREY); say(160, "C sides", GREY); say(170, "F turn", GREY);
+    say(180, two ? "T 1 player" : "T 2 players", GREY);
 }
 
 // ---- the player
@@ -426,14 +428,15 @@ int ask_move() {                                      // a move, -1 to leave, -2
             right = e == KEY_RIGHT ? 1 : e == KEY_LEFT ? -1 : 0;
             up = e == KEY_UP ? 16 : e == KEY_DOWN ? -16 : 0;
             if (right || up) {
-                s = cursor < 0 ? human ? 100 : 20 : cursor + (turned ? -right - up : right + up);
+                s = cursor < 0 ? (two ? side : human) ? 100 : 20 : cursor + (turned ? -right - up : right + up);
                 if (!(s & 0x88)) { old = cursor; cursor = s; if (old >= 0) square(old); square(s); }
             }
             if ((e == KEY_ENTER || e == ' ') && cursor >= 0) m = pick(cursor);
             e = upper(e);
             if (e == 'F') { turned = !turned; draw_board(); }
             if (e == 'C') { human = human ^ 8; turned = human != 0; return -2; }
-            if (e == 'U' && played > 1) { back_to(played - 2); return -2; }
+            if (e == 'U' && played > 1 - two) { back_to(played - 2 + two); return -2; }
+            if (e == 'T') { two = !two; return -2; }
         }
         if (e == PRESS && inside(X0, Y0, 8 * S, 8 * S)) {
             s = square_at();
@@ -444,9 +447,10 @@ int ask_move() {                                      // a move, -1 to leave, -2
             if (inside(X0, Y0, 8 * S, 8 * S)) { s = square_at(); if (s != held_from && targets[s]) m = pick(s); }
             held_from = -1;
         }
-        if (e == PRESS && inside(181, 148, 75, 10) && played > 1) { back_to(played - 2); return -2; }
+        if (e == PRESS && inside(181, 148, 75, 10) && played > 1 - two) { back_to(played - 2 + two); return -2; }
         if (e == PRESS && inside(181, 158, 75, 10)) { human = human ^ 8; turned = human != 0; return -2; }
         if (e == PRESS && inside(181, 168, 75, 10)) { turned = !turned; draw_board(); }
+        if (e == PRESS && inside(181, 178, 75, 10)) { two = !two; return -2; }
     }
     return m;
 }
@@ -472,17 +476,23 @@ int think() {                                         // deeper and deeper until
     return m;
 }
 int reasons[] = {"", "Checkmate", "Stalemate", "Repeated", "50 moves", "Too few"};
-int game() {                                          // 0 left, 1 lost, 2 won, 3 drawn
+int result_of(int e) {                                // e from ending_of: 1 lost, 2 won, 3 drawn; with two players 4 white won, 5 black won
+    if (e > 1) return 3;
+    if (two) return side ? 4 : 5;
+    return side == human ? 1 : 2;
+}
+int results[] = {"", "", "", "DRAW", "WHITE WINS", "BLACK WINS"};
+int game() {                                          // 0 left, else result_of
     int m, e;
-    turned = human != 0; chosen = -1; cursor = -1; clear(targets, 128);
+    turned = !two && human != 0; chosen = -1; cursor = -1; clear(targets, 128);
     back_to(0);
     draw_all();
     while (1) {
         e = ending_of();
         if (played >= LATEST - 2) e = 4;
-        if (e) { say(14, reasons[e], YELLOW); tone(330, 200); m = 0; while (m != KEY && m != PRESS) m = wait_event(); return e > 1 ? 3 : side == human ? 1 : 2; }
-        if (side == human) {
-            say(14, "Your move", WHITE);
+        if (e) { say(14, reasons[e], YELLOW); tone(330, 200); m = 0; while (m != KEY && m != PRESS) m = wait_event(); return result_of(e); }
+        if (two || side == human) {
+            say(14, two ? side ? "Black moves" : "White moves" : "Your move", WHITE);
             m = ask_move();
             if (m == -1) return 0;
             if (m == -2) { chosen = -1; clear(targets, 128); draw_all(); continue; }
@@ -492,6 +502,11 @@ int game() {                                          // 0 left, 1 lost, 2 won, 
         draw_board(); list();
     }
 }
+int again(int what) {                                 // the end of a game between two players: 2 to play again, 0 to leave
+    tone(660, 120);
+    message(what, "Enter: again   Esc: leave", YELLOW);
+    while (1) if (wait_event() == KEY) { if (ev_key == KEY_ESC) return 0; if (ev_key == KEY_ENTER) return 2; }
+}
 void main() {
     int r;
     load_best("/DATA/CHESS.HI");
@@ -500,7 +515,8 @@ void main() {
         while (r > 1) {
             prepare();
             r = game();
-            if (r > 1) { if (r == 2) score += 10 * difficulty; if (!over(r == 2)) r = 0; else human = human ^ 8; }
+            if (two) { if (r) r = again(results[r]); }                    // no points between two players
+            else if (r > 1) { if (r == 2) score += 10 * difficulty; if (!over(r == 2)) r = 0; else human = human ^ 8; }
         }
         if (r == 1) over(0);
     }

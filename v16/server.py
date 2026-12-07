@@ -1175,8 +1175,34 @@ if _ui.exists():
     app.mount("/", StaticFiles(directory=_ui, html=True))
 
 
+def keep_pace() -> None:
+    """The simulator must keep the time of a real computer. Windows takes a program without a window of its own for
+    background work: it may put it on its slowest cores, and wake it late. While the laptop's graphics are busy (a race
+    in high quality) that held answers back by up to half a second, and the race went on in jerks and slow motion.
+    So the server asks to run at full speed and a little ahead of background programs. Elsewhere this does nothing."""
+    import sys
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Throttling(ctypes.Structure):
+        _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+    kernel = ctypes.windll.kernel32
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    me = kernel.GetCurrentProcess()
+    off = Throttling(1, 0x1 | 0x4, 0)              # execution speed and timer resolution: not throttled
+    kernel.SetProcessInformation(me, 4, ctypes.byref(off), ctypes.sizeof(off))   # 4: ProcessPowerThrottling
+    kernel.SetPriorityClass(me, 0x8000)            # ABOVE_NORMAL_PRIORITY_CLASS
+    ctypes.windll.winmm.timeBeginPeriod(1)          # timers to the millisecond
+
+
 if __name__ == "__main__":
     import uvicorn
 
+    keep_pace()
     print(f"V16 simulator: http://127.0.0.1:{PORT}  (press Ctrl+C to stop)")
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")

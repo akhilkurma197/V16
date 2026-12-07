@@ -89,6 +89,43 @@ all six cars are bit for bit the same in all six runs before and after, compared
   (`rank()`) moved from the even steps to the odd ones. Neither changes the physics; the place shown changes one step
   (33 ms) later than before. The longest steps lost 5,000 cycles, and the late steps nearly vanished.
 
+Later, after the handling changes of section 4 had made a pile-up in Neon City in rain put the race 105.7 ms behind
+(it plays out differently, because the player's car drives differently: 57 steps of contact averaging 84,000
+cycles, damage +91; not the catch-up of the browser and not the scheduling), again without changing a number of the
+race:
+
+* The data that every step reads lies together. A car's first eight words are the ones read for the other cars (place,
+  point, laps done, along, off, speed, finish), two lines of the data cache instead of five; the direction words of
+  `face()`, `points`, `steps`, `many`, `wet`, `assists`, `lat`, `held_back`, `ux`, `uy` and `drifting` are side by
+  side. About 320 cycles. The 16-line cache holds 128 bytes and a car is 100, so most of the 860 misses of a step
+  remain.
+* `rank()` compares each pair of cars once: one is ahead, the other a place further back. Same places, half the work.
+* The scene: what was chosen and the keys cannot change during a race. They are written in the first two pictures of
+  a race (one for each page, SHOW swaps them) and then left; another program's table resets that.
+* `size_of()` (the sine table), `toward()` and `round_to()` are assembly, without words in memory and without saving
+  registers on the stack, and the first two are copied into the `fast` functions. Checked against the VC versions for
+  all 65,536 directions, 3,180 cases of `toward()` (edges included) and 79,800 of `round_to()`: no difference. About
+  1,500 cycles.
+* `bow()` and `shove()` are `fast`, so the multiplications of contact are in place: for the steps of a pile-up.
+
+Each step a car's direction is computed once already (`face()` keeps the last one; the rival's look and `drive()` use
+the same), and the rivals already decide on alternate steps, three and two. The motion fingerprints and the
+fingerprints of every published word except the twelve of sound are the same as before in all six runs. Sound may
+differ: `hear()` waits a step when a step is already late, so it follows the timing.
+
+| Track, weather | Mean busy, before | Now | p99 before | Now | Longest before | Now | Over 80,000 before | Now | Behind before | Now |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Harbour Ring, dry | 77,514 | 75,056 | 82,121 | 80,412 | 83,393 | 81,207 | 172 | 16 | 1.8 ms | 0.4 ms |
+| Harbour Ring, rain | 77,431 | 75,061 | 82,115 | 80,491 | 84,708 | 81,460 | 160 | 11 | 2.2 ms | 0.4 ms |
+| Neon City, dry | 77,648 | 75,330 | 84,808 | 83,148 | 90,643 | 87,609 | 194 | 60 | 44.8 ms | 12.5 ms |
+| Neon City, rain | 77,740 | 75,294 | 87,006 | 83,772 | 91,662 | 87,495 | 201 | 64 | 105.7 ms | 30.4 ms |
+| Alpine Pass, dry | 77,105 | 74,562 | 81,688 | 79,961 | 83,393 | 81,249 | 137 | 8 | 1.4 ms | 0.2 ms |
+| Alpine Pass, rain | 77,273 | 74,821 | 81,579 | 79,945 | 82,568 | 80,929 | 160 | 6 | 1.6 ms | 0.3 ms |
+
+The busy test of `tests/test_racing.py` (Neon City, rain, 600 steps): mean 76,894 → 74,399, longest 85,421 → 81,890,
+late 6,515 → 1,670 cycles. The Neon City pile-up still puts the race 30.4 ms behind once (before the handling changes:
+28.8 ms in a different pile-up); the browser holds about 33 ms of states in hand.
+
 Not done, because it would change the race: fewer rival decisions, a coarser physics step, fewer cars, shorter
 look-ahead. Not possible without the ISA: the V16 has no instruction for the upper 16 bits of a product, so `m8` splits a
 number into its two bytes and needs two multiplications, shifts and a correction of the sign for one 8.8 product. The rest is ordinary VC code, about 2.5 times as long as careful
@@ -136,6 +173,43 @@ missed 13 refreshes a second. It now also steps down after three seconds with th
 (longer than 1.5 times the usual time between pictures, so at 60, 120 or 144 Hz alike): high, medium, medium with one
 pixel for each dot, low. Where it got to is kept (`v16-race-auto` in the browser), so the next race starts there. The
 Rates line shows the missed refreshes and the setting. `ui/race.test.ts` checks the pacing without a browser.
+
+**Fewer missed refreshes, the same picture** (6 December 2026, the same window, Neon City, six cars, the test driver,
+25 s each, the processor otherwise idle: 10–20 % in all, mostly the game). High drew 48–49 pictures a second and missed
+10.6–12.5 refreshes a second; the server answered a frame request in up to 0.5 s and the race ran at 0.83–0.97 of its
+speed, so the car stood still in 2–13 % of the pictures and went backwards between pictures 5–29 times. Changes:
+
+* Windows lowers the power of a process without a window when the laptop is busy (EcoQoS), and the server then ran
+  40,000 cycles in up to 0.5 s instead of 17 ms. `keep_pace()` in `v16/server.py` turns that off for the server,
+  raises its priority a step and asks for 1 ms timers.
+* The same picture for less work: the glow (bloom) is worked out from a quarter of the pixels (it is a wide blur), the
+  smear of speed is skipped while it is zero, and a wheel's rim casts no shadow (it falls within the tyre's).
+* When the V16 falls behind and catches up, the picture never jumps or goes backwards: it runs on at most 0.75 of a
+  step past the newest state (where it was going), then waits, and afterwards runs at most 30 % fast (50 % when more
+  than 6 steps behind) until it is back (`History.sample`; it keeps 40 states, 1.3 s). It starts again only when a
+  second (30 steps) off. A car the V16 puts back on the road is drawn where it is put, not slid there. `ui/race.test.ts`
+  checks servers that stand still for 250 ms and 0.6 s: no step backwards, no step more than 1.45 or 1.6 times the
+  usual, no restart, never more than 0.75 step past the newest state.
+* The desktop fetches the side panel every 400 ms beside the frames, and its answer was published as a picture too.
+  One that came back after a newer frame took the race a moment back: the history of states was dropped and the car
+  drawn 0.1–2.6 m behind where it had been, 1 to 6 times in 25 s on high. While the machine runs, that answer now
+  updates only the side panel (`settle()` in `ui/src/useMachine.ts`); the frames are the only pictures. Measured with
+  every state and picture logged (about 45,000 pictures, high, 25 s to 5 minutes): no picture where the car went back
+  against its heading, no restart, no jump.
+* The chase camera follows the car's heading at 13/s (was 7.5) and 0.3 of its slip (was 0.55), so the car stays square
+  in the picture, and the push of gas and brakes moves it only slowly (a shift moved it 0.2 m in one picture).
+
+| Setting | Pictures a second | Missed refreshes a second | Longest picture | Car off its pace > 50 % | Backwards |
+|---|---|---|---|---|---|
+| Before, high (two runs) | 49.1, 48.2 | 10.6, 12.5 | 58, 89 ms | 4.4 %, 19.8 % | 5, 29 |
+| High (three runs) | 57.5, 54.4, 53.5 | 2.5, 5.4, 6.4 | 35, 60, 89 ms | 0.6 %, 7.0 %, 8.2 % | 0, 1, 0 |
+| High with two samples for edges instead of four (three runs) | 60.0, 58.9, 57.5 | 0, 1.0, 1.8 | 17.5, 62, 110 ms | 0.3 %, 2.9 %, 2.4 % | 0, 0, 1 |
+| Medium (two runs) | 59.5, 59.9 | 0.5, 0 | 33.5, 17.0 ms | 0.3 %, 0.5 % | 1, 0 |
+| Low | 59.9 | 0 | 17.5 ms | 0.3 % | 0 |
+
+High is limited by the graphics in the processor, which share its power: one run in a row after another gets worse
+as the laptop warms. Drawing the shadows every other picture helped only a little (29–32 missed refreshes in 20 s
+instead of 40–75) and makes each car's shadow trail it by a picture, so it is not done.
 
 **120 pictures a second.** The page has no frame cap: it draws on every `requestAnimationFrame`, so on a 120 Hz
 display it draws 120 pictures a second if a picture costs less than 8.3 ms. Measured (headless Edge, Neon City, hard
@@ -186,6 +260,35 @@ from a short loop. The hot functions (`m8`, `by_sin`, `by_cos`, `slip`) are `asm
 5. **Friction circle.** What an axle uses for driving or braking it cannot use to the side (`circle[]`). Without
    assists, a tyre asked for more than 7/8 of its grip spins or locks and keeps only 3/4. With assists, the car's
    computer gives less gas or brake, more so when the tyre is at an angle. These are the flags `SPINNING` and `LOCKED`.
+   The player's car with assists sets them only for the handbrake: a tyre the computer holds back is just below
+   sliding, so it gives no smoke, no squeal and no 900 extra rpm. Before, they were set in 37–60 of 60 steps of an
+   ordinary full-lock turn at 110 km/h, and the smoke, the jump of the revs and an upshift it could bring read as a
+   drift the car was not doing (its body slip was 3–5°). The rivals keep the flags, and their race is unchanged.
+   **Drifting with assists.** The help used to give the rear wheels only a quarter of their grip for driving once
+   they slid more than about 3°, so a drift could not be held with the gas: every slide straightened by itself. Now a
+   drift starts with the handbrake, or when the rear is flicked 8° out (a lift, a flick of the wheel), and lasts until
+   the rear grips again (less than 3° out); while it lasts and the gas is more than half pressed, the help lets the gas
+   keep the rear out, as a driver does with the throttle. Lifting or counter-steering ends it. Beyond 24° it is no
+   longer a drift and the help cuts the gas again to catch the car. A corner taken with the gas does not start one: a
+   full-lock turn at 110 km/h with the gas held slides 2.5–2.9° dry and 2.9–4.6° in rain, as before (it was 7–13° with
+   the gas holding the rear out from 3°). Instead of a cap on the slide, the player's car has a stability help that
+   brakes the way one wheel would: beyond about 10° of slide its turning is damped by an eighth each step (it does not
+   swing from one side to the other), beyond 15° turning that would make the slide larger is damped by a quarter, and
+   beyond 25° the tyres take the side speed (at most 256 a step), so it does not spin. Within 4 m of a barrier the side
+   speed is left alone: the barrier turns the car, and the help must not steer it in. Measured on the engine with the
+   car put back on the same spot each step (an endless skid pad):
+
+   * A scripted driver, four cars × 20, 28 and 36 m/s × dry and rain × a handbrake kick or a steering kick, then 2 s
+     aiming at 12° with steering and gas, then the gas lifted: 48 runs, no spin, 9 handbrake drifts held at 8° or more
+     (the steering kicks do not start a drift), all straight within 1.5 s of lifting, the most 16°. In rain the Falcon,
+     the Brute and the Apex hold 11–14° at 28 and 36 m/s (7–10° at 20); dry, 5–9° on average, as the drift fades over
+     about 2 s; the Rallye 4 (the most grip) 3–6°.
+   * The key sequences of a player (handbrake, left and gas, then opposite lock with gas, then nothing; full lock and
+     gas; full lock, then the gas lifted), four cars × 20, 28 and 36 m/s × dry and rain: the most 16.7° (84.8° before),
+     none beyond 45° (22 before), 69 of 72 straight within 1.5 s of letting go (61 before).
+   * The test driver at full pace, 600 steps on each track, dry and rain, each car: more than 6° of body slip 8.4 % of
+     the time (8.2 % before).
+   All of this is for the player's car with assists only; the rivals drive as before.
 6. **Side forces.** The slip angle of each axle (`slip()`) goes through a tyre curve (`tyre[]`): it grows, is best at
    about 7°, and falls. The rear tyres are wider (1/16 more grip, the front 1/16 less), and braking moves only half as
    much load to the front as it once did, so the rear keeps more grip than the front also off the gas: the cars
@@ -226,7 +329,7 @@ from a short loop. The hot functions (`m8`, `by_sin`, `by_cos`, `slip`) are `asm
    The test driver on the line at full pace (900 steps on each track, dry and rain, each car): more than 6° of body
    slip 15.5 % of the time before, 7.9 % now, and what is left is the driver on the grass or against a barrier;
    tyre smoke (rear slip above 0.12) 15.7 % → 7.6 %; it covers 5 % more road in the same time. The handbrake still
-   swings the rear out (15–54° at 25 m/s). Tried and not kept: a stability control that cuts the drive when the rear
+   swings the rear out; with assists, opposite lock and the gas held keep it a drift of 6–20° (item 5), not a spin. Tried and not kept: a stability control that cuts the drive when the rear
    slides more than the front (no clear change; the cause was not the gas), steering along the front axle's path
    instead of 8 m ahead (less effect than the grip), the front an eighth weaker (slower, and still sliding).
 
@@ -298,7 +401,8 @@ neither moves a car (the motion fingerprints are the same with and without it).
 Tried and not kept: `barrier` as `fast` (647 words for about 1 % in a pile-up), the car's direction from `unit()` in
 `barrier` (it made ordinary steps longer: `face()` there was usually already done by `drive()`), `shift_gears` as `fast`
 again (no gain), and the places (`rank`) waiting for a step that is not late (it moved the work to other steps and made
-the first 20 s later).
+the first 20 s later). Later: `barrier` as `fast` again (it no longer fits in program memory), and one function for both
+products of a rotation in `drive()` and `rival()` (165 cycles, not worth a second copy of the sine code).
 
 About 1,300 cycles more a step, for barriers measured where they are drawn and cars as turned boxes. Two things keep
 that from making the race late: the V16's own map (`draw_race()`, about 2,000 cycles, seen only when the laptop

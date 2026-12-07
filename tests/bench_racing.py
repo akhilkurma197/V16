@@ -15,7 +15,7 @@ def run(track=1, weather=1, level=2, steps=900, skill=1.15):
     m, s = r.machine, r.symbols
     sim, nxt = s["F_SIMULATE"], s["F_NEXT_STEP"]
     m.set_breakpoints({sim, nxt})
-    busy, starts, h, mo = [], [], hashlib.sha256(), hashlib.sha256()
+    busy, starts, h, mo, q = [], [], hashlib.sha256(), hashlib.sha256(), hashlib.sha256()
     def to(pc):
         while True:
             if m.run_cycles(400_000) == "breakpoint" and m.state()["pc"] == pc: return m.state()["cycles"]
@@ -23,14 +23,14 @@ def run(track=1, weather=1, level=2, steps=900, skill=1.15):
         r.drive(skill)                     # keys from the state published by the step before
         t0 = to(sim); starts.append(t0)
         busy.append(to(nxt) - t0)
-        w = r.state; h.update(bytes(str(w), "ascii"))
+        w = r.state; h.update(bytes(str(w), "ascii")); q.update(bytes(str(w[:52] + w[64:]), "ascii"))
         mo.update(bytes(str([{k: v for k, v in r.car(i, w).items() if k != "place"} for i in range(6)]), "ascii"))
     m.set_breakpoints(set())
     b = sorted(busy)
     lag = [(t - starts[0]) - 80000 * k for k, t in enumerate(starts)]
     return dict(track=track, weather=weather, mean=round(statistics.mean(busy)), p50=b[len(b)//2], p99=b[int(len(b)*.99)], max=b[-1],
                 over=sum(x > 80000 for x in busy), lag_ms=round(max(lag) / 2400, 1),
-                hurt=max(r.car(i)["hurt"] for i in range(6)), digest=h.hexdigest()[:16], motion=mo.hexdigest()[:16])
+                hurt=max(r.car(i)["hurt"] for i in range(6)), digest=h.hexdigest()[:16], motion=mo.hexdigest()[:16], quiet=q.hexdigest()[:16])
 if __name__ == "__main__" and len(sys.argv) == 2:
     tag = sys.argv[1]
     for tr in range(3):

@@ -279,7 +279,7 @@ export class CarModel {
     this.inside = put(b.frame, M.inside, this.shell, false); this.inside.visible = false; this.bent.push(this.inside);
     for (const [x, z] of [[s.front, -1], [s.front, 1], [s.rear, -1], [s.rear, 1]]) {
       const g = new THREE.Group(), w = wheel(s), roll = new THREE.Group();
-      put(w.rubber, M.rubber, roll); put(w.rim, M.rim, roll); if (z < 0) roll.rotation.y = Math.PI;
+      put(w.rubber, M.rubber, roll); put(w.rim, M.rim, roll, false);   // the rim's shadow falls within the tyre's if (z < 0) roll.rotation.y = Math.PI;
       const turn = new THREE.Group(); turn.add(roll); g.add(turn);
       g.position.set(x, s.wheel, z * (s.wide - s.tyre / 2 - 0.03)); this.group.add(g); this.wheels.push(g);
     }

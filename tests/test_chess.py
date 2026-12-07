@@ -157,3 +157,31 @@ def test_keys_and_time_to_think():
     b.type("<down><enter><up><up><enter>", 100)          # from e2 to e4
     b.run(8000)
     assert b["played"] == 2 and b.moves()[0] == "e4"
+
+
+def test_two_players_result():
+    mate = "sums(); h_one[0] = sum_one; h_two[0] = sum_two; played = 0; two = 1; i = result_of(ending_of()); puts(results[i]); putc('\n');"
+    assert run("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", mate) == ["WHITE", "WINS"]
+    assert run("7K/6q1/6k1/8/8/8/8/8 w - - 0 1", mate) == ["BLACK", "WINS"]
+    assert run("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", mate) == ["DRAW"]
+
+
+def test_two_players_at_one_board():
+    b = Board()
+    b.type("t", 300)
+    assert b["two"] == 1
+    b.move("e2", "e4")
+    assert b["played"] == 1 and b["side"] == 8                   # the processor did not answer
+    b.move("e7", "e5")
+    b.move("f1", "c4")
+    assert b["played"] == 3 and b.moves()[1] == "e5" and b["turned"] == 0
+    b.type("u", 1500)
+    assert b["played"] == 2 and b["side"] == 0                   # one move back, not two
+    for a, c in [("f1", "c4"), ("b8", "c6"), ("d1", "h5"), ("g8", "f6"), ("h5", "f7")]:
+        b.move(a, c, 600)
+    assert b["played"] == 7 and b.moves()[6].startswith("Qxf7")         # scholar's mate: white wins
+    b.type("<enter>", 500)
+    b.type("<enter>", 1500)                                      # again
+    assert b["played"] == 0 and b["score"] == 0 and b["two"] == 1
+    b.type("t", 300)
+    assert b["two"] == 0

@@ -18,6 +18,11 @@ use game;
 // ---------------------------------------------------------------- tables
 
 const CARS = 6, MOST = 400, HEAD = 32, RATE = 30, NONE = 0xFFFF;
+// The words that every car's step reads, side by side: four lines of the data cache instead of one each.
+int sin_high, sin_low, sin_minus, cos_high, cos_low, cos_minus;     // the direction given to face()
+int points, steps, many, wet, assists, lat, held_back, ux, uy, drifting;
+// steps: since the lights went green. lat, held_back: results of grip(). ux, uy: unit(). drifting: the player's car
+// is in a drift (drive()).
 int car_names[] = "Falcon GT\0\0\0\0\0\0\0Brute V8\0\0\0\0\0\0\0\0Rallye 4\0\0\0\0\0\0\0\0Apex LM\0\0\0\0\0\0\0\0";
 // What makes the cars different. docs/RACING.md says how the numbers follow from mass, power, grip and lengths.
 const GRIP = 0, DOWN = 1, DRAG = 2, FRONT = 3, TURN_F = 4, TURN_R = 5, ARM_F = 6, ARM_R = 7, STOP = 8, BIAS = 9, PULL = 10, UP_AT = 11, RED_AT = 12, WET = 13;
@@ -95,7 +100,14 @@ int limit(int v, int most) {                          // between -most and most
         "LIMIT_HIGH: MOV R0, R1"
         "RET";
 }
-fast int toward(int v, int to, int step) { return v < to - step ? v + step : v > to + step ? v - step : to; }
+int toward(int v, int to, int step) {                // v < to - step ? v + step : v > to + step ? v - step : to
+    asm "XOR  R0, R0, 0x8000; SUB  R3, R1, R2;   XOR  R3, R3, 0x8000; CMP R0, R3; JC TOWARD_UP"   // signed as unsigned
+        "ADD  R3, R1, R2;     XOR  R3, R3, 0x8000; CMP  R3, R0;         JC  TOWARD_DOWN"
+        "MOV  R0, R1;         RET"
+        "TOWARD_DOWN: NEG R2"
+        "TOWARD_UP: XOR R0, R0, 0x8000; ADD R0, R0, R2"
+        "RET";
+}
 int root(int n) {                                     // of a number without sign
     int r, bit;
     r = 0;
@@ -105,13 +117,16 @@ int root(int n) {                                     // of a number without sig
     }
     return r;
 }
-int faced = 1, sin_high, sin_low, sin_minus, cos_high, cos_low, cos_minus;
-fast int size_of(int h) {
-    int i, f;
-    h = h & 0x7FFF;
-    if (h & 0x4000) h = 0x8000 - h;
-    i = quarter16 + (h >> 8) * 2; f = h & 255;
-    return *i + ((i[1] - *i >> 3) * f >> 5);
+int faced = 1;
+// Sine of a direction, 32767 for a quarter turn: the table every 256 and a straight line between. In registers only,
+// so the functions that are fast have it in place.
+int size_of(int h) {
+    asm "AND  R0, R0, 0x7FFF; AND  R1, R0, 0x4000; JZ   SIZE_UP"
+        "NEG  R0;             ADD  R0, R0, 0x8000"                  // the second quarter mirrors the first
+        "SIZE_UP: SHR R1, R0, 7; AND R1, R1, 0xFFFE; AND R0, R0, 255"
+        "LOAD R2, [R1+G_QUARTER16]; LOAD R3, [R1+G_QUARTER16+2]"
+        "SUB  R3, R3, R2;     SHR  R3, 3;          MUL  R3, R3, R0;    SHR R3, 5"
+        "ADD  R0, R2, R3;     RET";
 }
 fast void face(int h) {                                    // the direction for by_sin() and by_cos()
     int s;
@@ -130,12 +145,18 @@ int track[3232];                                      // the file: 32 words of h
 int tx[400], ty[400];                                 // its direction at each point, 256 is 1
 int path[400], pace[400];                             // the fastest line, to the left of the centre, and how fast it can be driven
 int lx = 0x2000, ly = 0x2320;                         // the places of that line, 400 each, in the extra memory (SYSTEM.md)
-int points, loaded, line_ready, wet, track_names[51];
+int loaded, line_ready, track_names[51];
 int files[] = "/DATA/HARBOUR.TRK\0/DATA/NIGHT.TRK\0/DATA/ALPINE.TRK\0";
 
 int nth(int s, int n) { while (n) { if (!*s) n--; s += 2; } return s; }
 int point(int i) { asm "SHL R0, 4; ADD R0, R0, G_TRACK+64; RET"; }
-int round_to(int i) { return i >= points ? i - points : i < 0 ? i + points : i; }
+int round_to(int i) {                                // i >= points ? i - points : i < 0 ? i + points : i
+    asm "LOAD R1, [G_POINTS];  XOR  R2, R0, 0x8000; XOR  R3, R1, 0x8000; CMP R2, R3; JC ROUND_LOW"
+        "SUB  R0, R0, R1;      RET"
+        "ROUND_LOW: CMP R0, 0; JN ROUND_UP;         RET"
+        "ROUND_UP: ADD R0, R0, R1"
+        "RET";
+}
 
 int load_track(int n) {
     int i, p;
@@ -202,14 +223,16 @@ void find_pace(int s) {
 
 // ---------------------------------------------------------------- a car
 
-const X = 0, FX = 1, Y = 2, FY = 3, Z = 4, H = 5, U = 6, V = 7, R = 8, STEER = 9, RPM = 10, GEAR = 11, GAS = 12, BRAKE = 13, HAND = 14, HURT = 15;
-const PUSH = 16, SIDE = 17, SLIP_F = 18, SLIP_R = 19, LAP = 20, PLACE = 21, AT = 22, OFF = 23, ALONG = 24, FIN = 26, FIN_PART = 27, FLAGS = 28, CRASH = 29;
-const TYPE = 30, VX = 31, VY = 32, RX = 33, RY = 34, RR = 35, NEXT = 36, DONE = 37, SHIFT = 38, PASS = 39, STUCK = 40, SKILL = 41, SINCE = 42, SINCE_PART = 43;
-const FAST = 44, FAST_PART = 45, LAST = 46, LAST_PART = 47, UH = 25, UX = 48, UY = 49, CAR = 50;     // UH, UX, UY: unit() below
+// Grouped by use: the words read for the other cars (the pairs of the contact check, the rivals looking ahead, the
+// ranking) are the first eight, two lines of the data cache; then what drive() uses, in its order.
+const X = 0, Y = 1, AT = 2, DONE = 3, ALONG = 4, OFF = 5, U = 6, FIN = 7, H = 8, V = 9, R = 10, FLAGS = 11;
+const FX = 12, FY = 13, VX = 14, VY = 15, RX = 16, RY = 17, RR = 18, STEER = 19, GAS = 20, BRAKE = 21, HAND = 22, GEAR = 23;
+const RPM = 24, SHIFT = 25, TYPE = 26, SLIP_F = 27, SLIP_R = 28, PUSH = 29, SIDE = 30, HURT = 31, CRASH = 32, Z = 33, FIN_PART = 34, LAP = 35;
+const PLACE = 36, PASS = 37, STUCK = 38, SKILL = 39, NEXT = 40, UH = 41, UX = 42, UY = 43, SINCE = 44, SINCE_PART = 45, FAST = 46, FAST_PART = 47;
+const LAST = 48, LAST_PART = 49, CAR = 50;
 const BRAKING = 1, SPINNING = 2, LOCKED = 4, GRASS = 8, KERB = 16, WRONG = 32, OUT = 64, FINISHED = 128;
 int cars[300];
-int steps, going, assists, manual;                    // steps since the lights went green
-int lat, held_back;                                   // results of grip()
+int going, manual;
 
 int car_at(int i) { return cars + 100 * i; }
 
@@ -256,14 +279,13 @@ fast int hold(int angle, int most) {                       // the side force of 
 }
 
 void shift_gears(int c, int s, int u) {                // not fast: six calls a step; its words went to the rivals
-    int r, g;
+    int r, g, a;
     g = c[GEAR];
     r = m8(u, s[REVS + g]) * 4;
     if (c[SHIFT]) c[SHIFT]--;
     else if (!(manual && c == cars && !(c[FLAGS] & FINISHED))) {
-        if (r > s[UP_AT] && g < 5 && c[GAS] > 40) { c[GEAR] = g + 1; c[SHIFT] = 4; }
-        else if (g && m8(u, s[REVS - 1 + g]) * 4 < s[UP_AT] - 2100 + (c[GAS] >> 1)) { c[GEAR] = g - 1; c[SHIFT] = 2; }
-        r = m8(u, s[REVS + c[GEAR]]) * 4;
+        if (r > s[UP_AT] && g < 5 && c[GAS] > 40) { c[GEAR] = g + 1; c[SHIFT] = 4; r = m8(u, s[REVS + g + 1]) * 4; }
+        else if (g && (a = m8(u, s[REVS - 1 + g]) * 4) < s[UP_AT] - 2100 + (c[GAS] >> 1)) { c[GEAR] = g - 1; c[SHIFT] = 2; r = a; }
     }
     g = 900;                                          // the clutch slips until the wheels are fast enough
     if (!going) g = 900 + c[GAS] * 21;
@@ -317,12 +339,17 @@ fast void drive(int c) {
     if (u < 0) { f = -f; r = -r; }
     d = m8(t, s[PULL]);
     f = grip(front, d - f, help, c[SLIP_F]); front = m8(front, lat);
-    if (held_back) c[FLAGS] |= LOCKED;
+    if (held_back && !(assists && c == cars)) c[FLAGS] |= LOCKED;   // the player's tyres held back by the help are just below
     r = t - d - r;
-    if (c[HAND] && u > 100) { r = -(rear >> 1); rear = m8(rear, 84); c[FLAGS] |= LOCKED; }
+    if (c[HAND] && u > 100) { r = -(rear >> 1); rear = m8(rear, 84); c[FLAGS] |= LOCKED; if (c == cars) drifting = 1; }
     else {
-        r = grip(rear, r, help, c[SLIP_R]); rear = m8(rear, lat);
-        if (held_back) c[FLAGS] |= t > 400 ? SPINNING : LOCKED;
+        // A drift: the help lets the gas keep the rear out, as a driver does with the throttle. It starts with the
+        // handbrake or when the rear is flicked 8 degrees out, not in a corner taken with the gas, and lasts until the
+        // rear grips again (less than 3 degrees out): lifting or counter-steering ends it. Beyond 24 degrees it is no
+        // longer a drift, and the help cuts the gas again to catch it.
+        if (c == cars) { a = amount(c[SLIP_R]); drifting = a > 50 && a <= 460 && (drifting || a > 140); }
+        r = grip(rear, r, help, c == cars && assists && drifting && c[GAS] > 128 ? 0 : c[SLIP_R]); rear = m8(rear, lat);
+        if (held_back && !(assists && c == cars)) c[FLAGS] |= t > 400 ? SPINNING : LOCKED;   // sliding: no smoke, no revs
     }
 
     // along the car: push, air, rolling, hill
@@ -356,6 +383,23 @@ fast void drive(int c) {
         ay = limit(limit(a - v, 4000) * 8, front + rear);
     }
     c[SIDE] = ay;
+    // With help the car does not spin, as a stability system that brakes one wheel: beyond about 10 degrees of slide
+    // its turning is damped by an eighth each step (so it does not swing from one side to the other), beyond 15
+    // turning that would make the slide more by a quarter, and beyond 25 the tyres take the side speed. Below that the
+    // driver holds or ends a slide with throttle and steering. The side speed is left alone within 4 m of a barrier,
+    // which turns the car: it must not be steered into it.
+    if (c == cars && assists && u > 1000) {
+        d = (u >> 3) + (u >> 5);                      // about 10 degrees
+        if (v > d || v < -d) { a = half(half(half(c[R]))); c[R] = c[R] - a; }
+        d = (u >> 2) + (u >> 6);
+        if ((v > d && c[R] < 0) || (v < -d && c[R] > 0)) { a = half(half(c[R])); c[R] = c[R] - a; }
+        if (c[OFF] < p[LEFT] - 64 && c[OFF] > 64 - p[RIGHT]) {
+            d = (u >> 1) - (u >> 5);
+            a = v + sixteenth(ay);
+            a = a > d ? a - d : a < -d ? a + d : 0;
+            if (a) ay -= limit(a, 256) << 4;
+        }
+    }
 
     // forces change the speed, the speed changes the place
     a = c[RX] + by_cos(ax) - by_sin(ay); c[VX] = c[VX] + sixteenth(a); c[RX] = a & 15;
@@ -370,7 +414,6 @@ fast void drive(int c) {
 // The direction of a car as cosine and sine of 256 (ux, uy): 0.01 m at the size of a car, and each product is one m8(),
 // not a call of by_sin() with three multiplications. For contact, where a pile-up of six cars made the steps up to
 // 9,000 cycles longer (docs/RACING.md). Kept in the car (UH, UX, UY) while it keeps its direction.
-int ux, uy;
 void unit(int c) {                                    // of car c; kept in the car until its direction changes
     int s, h;
     h = c[H];
@@ -392,7 +435,7 @@ fast void hit(int c, int hard) {
 // corner of the car that reaches farthest to the side.
 // Near the edge: where the car is on the curve, and its farthest corner against the barriers. Gives the new distance
 // from the centre.
-int bow(int k, int e) {                                // how far the curve lies to the side e along from the point
+fast int bow(int k, int e) {                                // how far the curve lies to the side e along from the point
     e = e * e >> 4;                                    // (bend k over 16 m); e to 104, a corner beyond the point
     if (e > 256) return high(m8(m8(k, e >> 2), 51) << 2);
     return high(m8(m8(k, e), 51));
@@ -472,7 +515,7 @@ fast void locate(int c) {
 }
 
 // Two cars that overlap are moved apart and exchange the speed with which they meet. Directions are ux, uy of unit().
-void shove(int c, int by, int side) {
+fast void shove(int c, int by, int side) {
     if (side) { c[X] = c[X] - m8(by, uy); c[Y] = c[Y] + m8(by, ux); }
     else { c[X] = c[X] + m8(by, ux); c[Y] = c[Y] + m8(by, uy); }
 }
@@ -547,7 +590,7 @@ void put_on_road(int c, int i, int off) {
 const CIRCUIT = 0, TRIAL = 1, RUSH = 2;               // modes
 const SAY_GO = 1, SAY_LAP = 2, SAY_LAST = 3, SAY_CHECK = 4, SAY_BEST = 5, SAY_DONE = 6, SAY_LATE = 7, SAY_RESET = 8, SAY_SECTOR = 9;
 int mode, which, model, laps, weather, hour;          // what was chosen. weather: 0 dry, 1 rain. hour: 0 day, 1 evening, 2 night
-int many, count_down, say, said, left, allowed[3], order[6], split, over_at, award;
+int count_down, say, said, left, allowed[3], order[6], split, over_at, award;
 int sector_best[3], sector_start;
 
 void speak(int what) { say = what; said = steps; }
@@ -593,18 +636,21 @@ void passed(int c, int i, int past) {
 }
 
 fast void rank() {                                         // who is where
-    int i, j, c, n, o;
+    int i, j, c, o;
+    c = cars;
+    for (i = 0; i < many; i++) { c[PLACE] = 1; c += 2 * CAR; }
+    // Each pair once: one of the two is ahead (on a tie the car with the lower number), and the other one is a place
+    // further back. As fast as half of comparing every car with every other one, with the same places.
     c = cars;
     for (i = 0; i < many; i++) {
-        n = 1; o = cars;
-        for (j = 0; j < many; j++) {
-            if (j != i)
-                if (c[FIN]) { if (o[FIN] && (o[FIN] < c[FIN] || o[FIN] == c[FIN] && (o[FIN_PART] < c[FIN_PART] || o[FIN_PART] == c[FIN_PART] && j < i))) n++; }
-                else if (o[FIN] || o[DONE] > c[DONE] || o[DONE] == c[DONE] && (o[ALONG] > c[ALONG] || o[ALONG] == c[ALONG] && j < i)) n++;
+        o = c;
+        for (j = i + 1; j < many; j++) {
             o += 2 * CAR;
+            if (c[FIN] ? o[FIN] && (o[FIN] < c[FIN] || o[FIN] == c[FIN] && o[FIN_PART] < c[FIN_PART])
+                       : o[FIN] || o[DONE] > c[DONE] || o[DONE] == c[DONE] && o[ALONG] > c[ALONG]) c[PLACE]++;
+            else o[PLACE]++;
         }
-        c[PLACE] = n;
-        order[n - 1] = i;
+        order[c[PLACE] - 1] = i;
         c += 2 * CAR;
     }
 }
@@ -775,7 +821,7 @@ void ghost() {                                        // it drives the best lap 
 // SCENE_KIND F8D0, SCENE_AT F8D2, SCENE_DATA F8D4, SCENE_SHOW F8D6, SCENE_MARK F8D8
 const MENU = 0, KEYS = 1, WORKING = 2, RACE = 3, RESULT = 4;          // screens
 int mine;                                             // if SCENE_MARK is another number, another program wrote its table
-int screen, row, ready, waiting, voices[12], table_wanted;
+int screen, row, ready, waiting, voices[12], table_wanted, written;
 
 void send(int from, int words) { while (words) { *0xF8D4 = *from; from += 2; words--; } }
 void put(int v) { *0xF8D4 = v; }
@@ -790,14 +836,14 @@ void send_table() {                                   // what stays the same dur
     *0xF8D2 = 3664;
     for (i = 0; i < points; i++) *0xF8D4 = path[i] << 8 | pace[i] >> 7;
     *0xF8D8 = mine;
-    table_wanted = 0;
+    table_wanted = 0; written = 0;                    // another program may have used the pages too
 }
 // Sounds follow from the state of the cars: a pitch or a loudness for each of twelve voices.
 void hear() {                                         // not fast: it runs every other step, and the words it would take are needed
     int c, a, i, o, d, near, p, s;
     if (!(steps & 1)) return;                         // on the odd steps, where two rivals decide and not three
     c = cars; s = specs + 2 * SPEC * c[TYPE];
-    voices[0] = c[RPM] / 120 * s[CYLINDERS] + c[RPM] % 120 * s[CYLINDERS] / 120;       // ignitions in a second
+    voices[0] = (c[RPM] >> 3) * s[CYLINDERS] / 15;    // ignitions in a second (rpm x cylinders / 120: one division)
     voices[1] = 70 + (c[GAS] * 11 >> 4);
     a = larger(amount(c[SLIP_F]), amount(c[SLIP_R])) - 70;
     if (a < 0) a = 0;
@@ -819,7 +865,7 @@ void hear() {                                         // not fast: it runs every
     voices[8] = 0; voices[9] = 0; voices[10] = 0;
     if (p) {
         voices[8] = p[RPM] / 120 * specs[SPEC * p[TYPE] + CYLINDERS];
-        voices[9] = 255 - near / 7;
+        voices[9] = 255 - (near * 37 >> 8);            // near / 7 without a division
         face(c[H]);
         voices[10] = limit(by_cos(p[Y] - c[Y]) - by_sin(p[X] - c[X]), 127);
     }
@@ -830,14 +876,20 @@ fast void show() {
     int i, c, k;
     if (table_wanted || *0xF8D8 != mine) send_table();
     *0xF8D2 = 0;
-    *0xF8D4 = 1; *0xF8D4 = screen; *0xF8D4 = steps; *0xF8D4 = row; *0xF8D4 = mode; *0xF8D4 = which; *0xF8D4 = model; *0xF8D4 = laps;
-    *0xF8D4 = level; *0xF8D4 = weather; *0xF8D4 = hour; *0xF8D4 = count_down; *0xF8D4 = camera | behind << 3; *0xF8D4 = many;
+    *0xF8D4 = 1; *0xF8D4 = screen; *0xF8D4 = steps; *0xF8D4 = row;
+    // What was chosen, and the keys, stay the same during a race. Both pages of the scene have them after two pictures
+    // of it (SHOW swaps them), so from the third on they are left as they are.
+    if (written > 1) *0xF8D2 = 11;
+    else { *0xF8D4 = mode; *0xF8D4 = which; *0xF8D4 = model; *0xF8D4 = laps; *0xF8D4 = level; *0xF8D4 = weather; *0xF8D4 = hour; }
+    *0xF8D4 = count_down; *0xF8D4 = camera | behind << 3; *0xF8D4 = many;
     *0xF8D4 = paused | assists << 1 | manual << 2 | stick << 3 | show_line << 4 | going << 5;
     *0xF8D4 = ready; *0xF8D4 = kept[14]; send(cars + 2 * SINCE, 2); send(cars + 2 * LAST, 2); send(cars + 2 * FAST, 2);
     send(kept + 4 + 8 * which, 3);
     *0xF8D4 = left; *0xF8D4 = say; *0xF8D4 = said; *0xF8D4 = split; *0xF8D4 = award; *0xF8D4 = waiting;
     *0xF8D4 = mode == TRIAL && going ? ghost_x : 0x7FFF; *0xF8D4 = ghost_y; *0xF8D4 = ghost_h; *0xF8D4 = over_at;
-    send(order, 6); send(bound, 10); send(voices, 12);
+    send(order, 6);
+    if (written > 1) *0xF8D2 = 52; else send(bound, 10);
+    send(voices, 12);
     *0xF8D2 = 72;
     c = cars;
     for (i = 0; i < many; i++) {
@@ -848,6 +900,7 @@ fast void show() {
         c += 2 * CAR;
     }
     *0xF8D6 = 1;
+    written = screen == RACE ? written + (written < 2) : 0;
 }
 
 // ---------------------------------------------------------------- the V16's own picture
@@ -1053,7 +1106,8 @@ int grip_at(int s) {                                  // s: which car
 }
 void prepare() {
     int i, c, k, o;
-    screen = WORKING; wet = weather; many = mode == TRIAL ? 1 : CARS; table_wanted = 1; paused = 0; going = 0; say = 0; ready = 0;
+    faced = 1 + *quarter16;                           // no direction yet. *quarter16 is 0; asm alone does not keep a table
+    screen = WORKING; written = 0; wet = weather; many = mode == TRIAL ? 1 : CARS; table_wanted = 1; paused = 0; going = 0; say = 0; ready = 0;
     steps = 0; split = 0; over_at = 0; left = 0; award = 0; behind = 0; sector_start = 0; count_down = 0; ghost_n = 0;
     clear(sector_best, 3);
     clear(cars, CARS * CAR);

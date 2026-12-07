@@ -28,7 +28,7 @@ export class RaceView {
   private dust = new Particles(); private marks = new Marks(); private rain: Rain | null = null;
   private world: World | null = null; private key = ""; private lineKey: Table | null = null; private mood: Mood = mood(0, false); private env: THREE.WebGLRenderTarget | null = null;
   private cars: CarModel[] = []; private ghost: CarModel | null = null; private pit: Cockpit | null = null; private pitType = -1; private pools: THREE.Mesh[] = []; private halos: THREE.Sprite[] = []; private streaks: THREE.Mesh[] = [];
-  private yaw = 0; private eye = new THREE.Vector3(); private look = new THREE.Vector3(); private fov = 60; private cam = ""; private time = 0; private crashed = 0; private shake = 0; private size = { w: 2, h: 2 };
+  private yaw = 0; private lurch = 0; private eye = new THREE.Vector3(); private look = new THREE.Vector3(); private fov = 60; private cam = ""; private time = 0; private crashed = 0; private shake = 0; private size = { w: 2, h: 2 };
   quality: Quality = "high"; width = 0;
   fine = true;                                            // more pixels than dots where the screen has them (not on low)
 
@@ -40,14 +40,15 @@ export class RaceView {
     this.scene.add(this.sky.mesh, this.sun, this.sun.target, this.fill, this.beam, this.beam.target, this.dust.points, this.marks.mesh);
   }
 
-  set(quality: Quality, fine = true) {
+  /** `edges`: samples a pixel for smooth edges on high (two by default, four as an option; medium always two). */
+  set(quality: Quality, fine = true, edges = 2) {
     this.quality = quality; this.fine = fine;
     const s = this.sun.shadow, n = { low: 1024, medium: 2048, high: 3072 }[quality];
     s.mapSize.set(n, n); s.map?.dispose(); s.map = null;
     const reach = quality === "high" ? 70 : 48; Object.assign(s.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 10, far: 420 }); s.camera.updateProjectionMatrix();
-    this.composer?.dispose(); this.composer = null;
+    this.composer?.dispose(); this.composer = null; this.bloom = null; this.rush = null;
     if (quality !== "low") {
-      const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: quality === "high" ? 4 : 2 });
+      const target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: quality === "high" ? edges : 2 });
       this.composer = new EffectComposer(this.renderer, target);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.composer.addPass(this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.3, 0.5, 1));
@@ -62,6 +63,8 @@ export class RaceView {
     const most = { low: 1280 * 720, medium: 1920 * 1080, high: 2560 * 1440 }[this.quality], ratio = Math.min(devicePixelRatio, this.quality === "low" || !this.fine ? 1 : 2, Math.sqrt(most / Math.max(1, w * h)));
     this.renderer.setPixelRatio(ratio); this.renderer.setSize(w, h, false);
     this.composer?.setPixelRatio(ratio); this.composer?.setSize(w, h);
+    // The glow is a wide blur, so it is worked out from a quarter of the pixels (the pass halves this once more).
+    this.bloom?.setSize(Math.round(w * ratio / 2), Math.round(h * ratio / 2));
     this.camera.aspect = w / Math.max(1, h); this.camera.updateProjectionMatrix();
     this.dust.high(h * ratio); this.width = Math.round(w * ratio);
   }
@@ -148,7 +151,10 @@ export class RaceView {
     this.sun.target.position.copy(at); this.sun.position.copy(at).addScaledVector(this.mood.sun, 200);
     this.rain?.tick(this.camera.position, s.paused ? 0 : dt, new THREE.Color("#cfd8e2").multiplyScalar(bright + 0.16));
 
-    if (this.rush) this.rush.uniforms.amount.value = driving && !s.paused ? Math.min(0.11, Math.max(0, Math.abs(me.u) - 22) * 0.0019) : 0;
+    if (this.rush) {                                      // eight looks at each pixel: only while there is something to smear
+      this.rush.uniforms.amount.value = driving && !s.paused ? Math.min(0.11, Math.max(0, Math.abs(me.u) - 22) * 0.0019) : 0;
+      this.rush.enabled = this.rush.uniforms.amount.value > 0.001;
+    }
     if (this.bloom) { this.bloom.strength = [0.1, 0.22, 0.42][s.hour]; this.bloom.threshold = [1.3, 1.1, 0.95][s.hour]; }
     this.renderer.info.reset();
     if (this.composer) this.composer.render(dt); else this.renderer.render(this.scene, this.camera);
@@ -204,9 +210,12 @@ export class RaceView {
     let want = 60, soft = 0;
     cam.up.set(0, 1, 0);
     if (kind === "chase" || kind === "far") {
-      const near = kind === "chase", drift = fast > 4 ? Math.max(-0.5, Math.min(0.5, Math.atan2(me.v, Math.abs(me.u)))) : 0, target = me.turn + drift * 0.55;
-      this.yaw = cut ? target : turnTo(this.yaw, target, 1 - Math.exp(-dt * 7.5));
-      const back = (near ? 5.5 : 8.6) + fast * 0.012 - Math.max(-0.5, Math.min(0.5, me.push * 0.03)), high = near ? 1.82 : 3, way = s.back ? -1 : 1, a = Math.cos(this.yaw), b = Math.sin(this.yaw);
+      const near = kind === "chase", drift = fast > 4 ? Math.max(-0.5, Math.min(0.5, Math.atan2(me.v, Math.abs(me.u)))) : 0, target = me.turn + drift * 0.3;
+      // Close behind the car, so it stays square in the picture and does not seem to slide; the push of gas and brakes
+      // moves the camera only slowly, so kerbs and shifts do not make it bob.
+      this.yaw = cut ? target : turnTo(this.yaw, target, 1 - Math.exp(-dt * 13));
+      this.lurch = cut ? me.push : this.lurch + (me.push - this.lurch) * (1 - Math.exp(-dt * 3));
+      const back = (near ? 5.5 : 8.6) + fast * 0.012 - Math.max(-0.5, Math.min(0.5, this.lurch * 0.03)), high = near ? 1.82 : 3, way = s.back ? -1 : 1, a = Math.cos(this.yaw), b = Math.sin(this.yaw);
       this.eye.set(me.x - a * back * way, me.z + high - Math.sin(this.slope(me)) * back * 0.75 * way, -(me.y - b * back * way));
       this.look.set(me.x + a * 5 * way, me.z + (near ? 0.92 : 1), -(me.y + b * 5 * way));
       want = 56 + Math.min(24, fast * 0.3); soft = 0.35;

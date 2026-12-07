@@ -11,9 +11,12 @@ import { History, SCREEN, missedPictures, type State, type Table } from "./scene
 import { RaceSound } from "./sound";
 import { RaceView, type Quality } from "./view";
 
-type Wish = Quality | "auto";
+type Wish = Quality | "auto" | "sharpest";
 
-const WISHES: Wish[] = ["auto", "high", "medium", "low"], NAMES: Record<Wish, string> = { auto: "Automatic", high: "High", medium: "Medium", low: "Low" };
+const WISHES: Wish[] = ["auto", "sharpest", "high", "medium", "low"], NAMES: Record<Wish, string> = { auto: "Automatic", sharpest: "High, sharpest edges", high: "High", medium: "Medium", low: "Low" };
+// High smooths edges with two samples a pixel: on a laptop whose graphics share the processor's power, four missed
+// 2.5 to 6.4 refreshes a second. "High, sharpest edges" keeps four for a faster graphics card.
+const choose = (v: RaceView, w: Exclude<Wish, "auto">) => w === "sharpest" ? v.set("high", true, 4) : v.set(w);
 const stored = (): Wish => { const v = localStorage.getItem("v16-race-quality") as Wish; return WISHES.includes(v) ? v : "auto"; };
 // Where the automatic setting got to on this laptop, so the next race does not start with seconds of missed pictures.
 const AUTO = "v16-race-auto", LEVELS = ["high", "medium", "medium coarse", "low"];
@@ -39,14 +42,14 @@ export default function RaceScreen({ surface, shown, active, machine, sound, imm
   useEffect(() => {
     if (plain) return;
     let v: RaceView;
-    try { v = view.current = new RaceView(canvas.current!); } catch (e) { setBroken(String(e instanceof Error ? e.message : e)); setPlain(true); return; }
-    if (live.current.wish === "auto") { const [q, coarse] = remembered().split(" "); v.set(q as Quality, !coarse); } else v.set(live.current.wish);
+    try { v = view.current = new RaceView(canvas.current!); (window as unknown as { __v16view?: RaceView }).__v16view = v; } catch (e) { setBroken(String(e instanceof Error ? e.message : e)); setPlain(true); return; }
+    if (live.current.wish === "auto") { const [q, coarse] = remembered().split(" "); v.set(q as Quality, !coarse); } else choose(v, live.current.wish);
     const box = host.current!, measure = () => { if (box.clientWidth) v.resize(box.clientWidth, box.clientHeight); }, watch = new ResizeObserver(() => { measure(); still(); });
     const still = () => { const s = past.current.newest, t = past.current.table; if (s && t && !live.current.shown) v.frame(s, t, 0, true); };
     watch.observe(box); measure();
     return () => { watch.disconnect(); v.dispose(); view.current = null; };
   }, [plain]);
-  useEffect(() => { if (view.current && wish !== "auto") view.current.set(wish); localStorage.setItem("v16-race-quality", wish); }, [wish]);
+  useEffect(() => { if (view.current && wish !== "auto") choose(view.current, wish); localStorage.setItem("v16-race-quality", wish); }, [wish]);
 
   // States arrive, pictures leave.
   useEffect(() => {
