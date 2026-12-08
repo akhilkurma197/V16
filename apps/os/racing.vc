@@ -748,6 +748,9 @@ void driver(int c) {                                // once a step, so the small
     c[HAND] = held(bound[4]);
     behind = held(bound[9]);
     a = m8(most_steer[amount(c[U]) >> 9], s);
+    // From 26 m/s the key turns the wheels 1.15 x further: with the table alone a held key brought the front tyres to
+    // 4-5 degrees of slip there, short of their best 7. Not in rain from 40 m/s, where the rear has less to give.
+    if (c[U] >= 3550 && !(wet && c[U] >= 5461)) a += m8(a, 38);   // 26 and 40 m/s
     if (c[U] > 1000) a += m8(slip(c[V] + m8(c[R], 130), c[U]), assists ? 190 : 110);          // the wheels turn into a slide by themselves
     a = limit(a, 512);
     c[STEER] = toward(c[STEER], a, (amount(a - c[STEER]) >> 2) + 8);
